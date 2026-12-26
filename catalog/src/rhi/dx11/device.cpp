@@ -172,7 +172,7 @@ public:
             Check(device->CreateTexture3D(&m, from.empty() ? nullptr : from.data(), &made), NoMemory(t.debugName));
             out.texture = made;
         } else {
-            const D3D11_TEXTURE2D_DESC m{t.width, t.height, t.mipLevels, t.depthOrArraySize, ResourceFormat(t), {t.sampleCount, 0}, D3D11_USAGE_DEFAULT, bind, 0, levels ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0u};
+            const D3D11_TEXTURE2D_DESC m{t.width, t.height, t.mipLevels, t.depthOrArraySize, ResourceFormat(t), {t.sampleCount, 0}, D3D11_USAGE_DEFAULT, bind, 0, (levels ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0u) | (t.shared ? D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE : 0u)};
             ComPtr<ID3D11Texture2D> made;
             Check(device->CreateTexture2D(&m, from.empty() ? nullptr : from.data(), &made), NoMemory(t.debugName));
             out.texture = made;
@@ -305,6 +305,20 @@ public:
         DXGI_QUERY_VIDEO_MEMORY_INFO info{};
         if (adapter) adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
         return {info.Budget, info.CurrentUsage};
+    }
+    void* ShareTexture(RHITextureHandle h) override {
+        ComPtr<IDXGIResource1> resource;
+        HANDLE shared = nullptr;
+        Check(textures[h].texture.As(&resource), "a shared picture");
+        Check(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &shared), "a shared picture");
+        return shared;
+    }
+    uint64_t GetAdapterLuid() const override {
+        ComPtr<IDXGIDevice> own;
+        ComPtr<IDXGIAdapter> card;
+        DXGI_ADAPTER_DESC a{};
+        if (FAILED(device.As(&own)) || FAILED(own->GetAdapter(&card)) || FAILED(card->GetDesc(&a))) return 0;
+        return uint64_t(static_cast<uint32_t>(a.AdapterLuid.HighPart)) << 32 | a.AdapterLuid.LowPart;
     }
     long GetRemovedReason() const override { return device->GetDeviceRemovedReason(); }
 

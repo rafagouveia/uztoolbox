@@ -471,6 +471,13 @@ void Context::flush() {
     draws_ = 0;
     forget();
 }
+void Context::hand_over(std::initializer_list<Texture*> textures) {
+    no_targets();
+    for (auto* t : textures) want(*t, 0, t->desc_.mipLevels, 0, 1, State::Common);
+    ready();
+    flush();
+    device_.rhi().WaitIdle();
+}
 void Context::finish() {
     flush();
     device_.rhi().WaitIdle();

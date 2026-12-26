@@ -135,6 +135,7 @@ public:
 
     Ref<Texture> texture(uz::RHITextureDesc desc, std::span<const uz::RHISubresourceData> data = {});
     Ref<View> view(Texture* of, Usage usage, Part part = {}, Format format = Format::Unknown, bool read_only = false);
+    void* share(Texture* of) const { return rhi_->ShareTexture(of->handle_); }   // for another device: a handle of Windows, to be closed; `of` was made with desc.shared
     Ref<View> view(Buffer* of, Usage usage = Usage::ShaderResource);
     Ref<Buffer> constants(std::size_t bytes);
     Ref<Buffer> buffer(std::size_t bytes, uz::RHIBufferUsage usage, const void* data, std::uint32_t stride = 0, const char* name = "a buffer");       // on the card; changed with Context::update()
@@ -227,6 +228,7 @@ public:
     std::vector<std::uint8_t> read(Texture* texture, int x, int y, int width, int height);   // waits for the card
 
     void flush();                                               // what was drawn goes to the card
+    void hand_over(std::initializer_list<Texture*> textures);   // to another device: the card is done with them, and they are in the state it expects
     void finish();                                              // and is done: what nobody holds any more is gone from it
 
 private:

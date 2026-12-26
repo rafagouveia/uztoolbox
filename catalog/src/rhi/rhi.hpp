@@ -78,6 +78,7 @@ struct RHITextureDesc {
     uint8_t sampleCount = 1;                              // +
     float clearColor[4] = {0, 0, 0, 0};                   // + what it is mostly cleared to; of a depth always 1
     bool alsoSrgb = false;                                // + RGBA8Unorm whose views may read and write it as sRGB
+    bool shared = false;                                  // + another device of this computer may open it: ShareTexture()
     const char* debugName = "a picture";
 };
 struct RHISubresourceData { const void* data = nullptr; uint32_t rowPitch = 0, slicePitch = 0; uint16_t mipLevel = 0, arraySlice = 0; };   // +
@@ -210,10 +211,13 @@ public:
     virtual std::unique_ptr<IRHISwapChain> CreateSwapChain(const RHISwapChainDesc& desc) = 0;
     // + Waits for the card. The texture is in the state CopySrc, and what draws it was submitted. Rows without a gap.
     virtual std::vector<uint8_t> ReadTexture(RHITextureHandle texture, uint32_t x, uint32_t y, uint32_t width, uint32_t height) = 0;
+    // + A handle of Windows for a texture that was made `shared`; whoever asks closes it. The other device may use the texture while it is in the state Common and the card is done with it here.
+    virtual void* ShareTexture(RHITextureHandle texture) = 0;
     virtual void WaitIdle() = 0;                               // and what was destroyed is gone
     virtual void Trim() = 0;                                   // + the driver gives back what it keeps for later
 
     virtual std::string GetAdapterName() const = 0;
+    virtual uint64_t GetAdapterLuid() const = 0;               // + the number Windows has given the card
     virtual const char* GetFeatureLevel() const = 0;           // for people: "Direct3D 12, Shader Model 6.6"
     virtual RHIBackend GetBackend() const = 0;
     virtual RHIMemoryBudget GetMemoryBudget() const = 0;

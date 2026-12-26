@@ -189,6 +189,11 @@ public:
     IRHICommandList& GetCommandList() override { return *list; }
     std::unique_ptr<IRHISwapChain> CreateSwapChain(const RHISwapChainDesc& s) override { return std::make_unique<SwapChain>(*this, s); }
     std::vector<uint8_t> ReadTexture(RHITextureHandle h, uint32_t x, uint32_t y, uint32_t width, uint32_t height) override;
+    void* ShareTexture(RHITextureHandle h) override {
+        HANDLE shared = nullptr;
+        Check(device->CreateSharedHandle(textures[h].texture.Get(), nullptr, GENERIC_ALL, nullptr, &shared), "a shared picture");
+        return shared;
+    }
     void WaitIdle() override { Wait(done.Get(), submits - 1); WaitForCopies(); Collect(); }
     void Trim() override {
         const std::lock_guard hold(pages_lock);
@@ -200,6 +205,10 @@ public:
         char name[256]{};
         WideCharToMultiByte(CP_UTF8, 0, a.Description, -1, name, sizeof name - 1, nullptr, nullptr);
         return name;
+    }
+    uint64_t GetAdapterLuid() const override {
+        const LUID id = device->GetAdapterLuid();
+        return uint64_t(static_cast<uint32_t>(id.HighPart)) << 32 | id.LowPart;
     }
     const char* GetFeatureLevel() const override { return "Direct3D 12, Shader Model 6.6"; }
     RHIBackend GetBackend() const override { return RHIBackend::DX12; }
@@ -483,7 +492,7 @@ RHITextureHandle Device::CreateTexture(const RHITextureDesc& t, std::span<const 
     const auto heap = HeapOf(D3D12_HEAP_TYPE_DEFAULT);
     Tex out;
     out.desc = t;
-    Check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &m, D3D12_RESOURCE_STATE_COMMON, depth || (target && data.empty()) ? &clear : nullptr, IID_PPV_ARGS(&out.texture)), NoMemory(t.debugName));
+    Check(device->CreateCommittedResource(&heap, t.shared ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE, &m, D3D12_RESOURCE_STATE_COMMON, depth || (target && data.empty()) ? &clear : nullptr, IID_PPV_ARGS(&out.texture)), NoMemory(t.debugName));
     if (!data.empty()) {
         struct Part { D3D12_PLACED_SUBRESOURCE_FOOTPRINT at; UINT rows, index; UINT64 row; };
         std::vector<Part> parts;
