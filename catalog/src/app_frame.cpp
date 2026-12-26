@@ -158,6 +158,7 @@ void App::ui() {
         if (!window_open_) bar_ends("toolbar", tools);
         middle({f.model.at.x, f.model.at.y + bar}, {f.model.size.x, f.model.size.y - bar});
         clips = clips && renderer_.model();
+        clips = clips && !arriving();   // the clips of the last model
         if (f.below.there() && (clips || in_effect())) clips ? clip_bar(f.below.at, f.below.size.x, bar) : effect_bar(f.below.at, f.below.size.x, bar);
         if (clips && f.below.size.y > bar) clip_names({f.below.at.x, f.below.at.y + bar}, {f.below.size.x, f.below.size.y - bar});
     }

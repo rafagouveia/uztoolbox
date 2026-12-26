@@ -389,7 +389,7 @@ void App::toolbar(ImVec2 at, float width, float height) {
         ImGui::End();
         return;
     }
-    ImGui::BeginDisabled(!renderer_.model());
+    ImGui::BeginDisabled(!renderer_.model() || arriving());
     std::vector<Mode> modes{Mode::Textured, Mode::Clay, Mode::Wire};
     std::vector<Choice> shown{{Icon::Textured, "textured", "The model in its paint, in the studio."}, {Icon::Clay, "clay", "The form alone, without its paint."}, {Icon::Wire, "wire", "Its triangles."}};
     if (!in_scene()) { modes.push_back(Mode::Uv); shown.push_back({Icon::Uv, "UV", "How the maps lie on it, laid flat."}); }
@@ -526,8 +526,20 @@ void App::middle(ImVec2 at, ImVec2 size) {
     column("view", at, size, ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
+    if (opening_ && another_ && !effect_ && !shown_.effect.empty() && tab_ == Tab::Model) {   // an effect: nothing else is on the card, and its steps would only flash by
+        wake();
+        arrival(at, size);
+        ImGui::End();
+        return;
+    }
     if (in_screenshots() || (in_process() && !on_model())) {
         in_screenshots() ? screenshots_view(at, size) : process_view(at, size);
+        ImGui::End();
+        return;
+    }
+    if (opening_ && another_) wake();   // the sign comes, and turns, by itself
+    if (arriving()) {
+        arrival(at, size);
         ImGui::End();
         return;
     }
@@ -580,6 +592,28 @@ void App::middle(ImVec2 at, ImVec2 size) {
     }
     piece_list(at, size);
     ImGui::End();
+}
+
+// Another model is being read: its small picture, its name and a sign that turns, in place of the last model.
+void App::arrival(ImVec2 at, ImVec2 size) {
+    auto* draw = GetWindowDrawList();
+    const auto found = find(*library_, open_id());
+    const auto* face = found.model ? tile(*found.entry, *found.model) : nullptr;
+    const float side = std::min(px(128), std::min(size.x, size.y) * .4f), line = ImGui::GetTextLineHeight(), radius = px(8);
+    const float x = std::round(at.x + size.x / 2);
+    float y = std::round(at.y + (size.y - side - line * 2 - px(24)) / 2);
+    if (face && face->texture.picture) draw->AddImageRounded(reinterpret_cast<ImTextureID>(face->texture.picture.get()), {x - side / 2, y}, {x + side / 2, y + side}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 150), px(6));
+    else draw->AddRectFilled({x - side / 2, y}, {x + side / 2, y + side}, kRaised, px(6));
+    y += side + px(14);
+    ImGui::PushFont(bold(), 0);
+    const auto name = clipped(shown_name_ + (several_ ? kDot + shown_.name : std::string()), size.x - px(40));
+    draw->AddText({std::round(x - ImGui::CalcTextSize(name.c_str()).x / 2), y}, kText, name.c_str());
+    ImGui::PopFont();
+    y += line + px(10);
+    const char* words = "loading\xe2\x80\xa6";
+    const float wide = radius * 2 + px(8) + ImGui::CalcTextSize(words).x, left = std::round(x - wide / 2);
+    work_sign(draw, {left + radius, y + line / 2}, radius, false);
+    draw->AddText({left + radius * 2 + px(8), y}, kDim, words);
 }
 
 void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
@@ -979,7 +1013,7 @@ void App::data_column(ImVec2 at, ImVec2 size) {
         return;
     }
 
-    const auto* model = renderer_.model();
+    const auto* model = arriving() ? nullptr : renderer_.model();   // the numbers of the last one do not belong to this name
     if (model) {
         const bool scene = in_scene(), alone = view_.only >= 0, own = alone && on_own_file();
         const auto of = alone ? object_counts(view_.only) : Counted{"", shown_.triangles, shown_.vertices, {}};

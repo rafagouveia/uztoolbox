@@ -184,6 +184,8 @@ public:
     // ---- drawing
     void draw_frame(gpu::View* target, int width, int height, float seconds);   // interface and model
     bool wants_frame() const { return frames_ > 0; }
+    static inline ULONGLONG loading_after = 150;   // milliseconds: a model that is there sooner takes the place of the last one without a sign in between
+    bool arriving() const { return opening_ && another_ && GetTickCount64() - asked_ >= loading_after; }   // another model is on its way: the last one is not shown under its name
     bool animating() const;
     void wake(int frames = 3) { frames_ = std::max(frames_, frames); }
     void set_scale(float scale);
@@ -245,6 +247,7 @@ private:
     std::filesystem::path glb_file(const Listed& model) const { return root_ / wide(model.glb); }
 
     void ui();
+    void arrival(ImVec2 at, ImVec2 size);        // app_ui.cpp
     void say_what_is_open();
     void side_keys();
     void activity_bar(ImVec2 at, ImVec2 size);   // app_activity.cpp
@@ -412,6 +415,8 @@ private:
     std::string coming_;                         // what is being read for the card: the key of a look, or kScene
     std::atomic<int> own_load_{0};
     bool opening_ = false;                       // another model, or a newer scene, is being read
+    bool another_ = false;                       // it is another model, not a newer version of the one that is seen
+    ULONGLONG asked_ = 0;                        // when it was asked for
     int warm_ = 0;                               // pictures still to draw before the time of one is worth reading
     unsigned maps_off_ = 0;                      // kept while the owner moves between models
     int frames_ = 3;

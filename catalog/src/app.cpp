@@ -439,6 +439,8 @@ void App::show(const Entry& entry, const Listed& model, bool keep) {
     ++level_load_;
     ++own_load_;
     coming_.clear();
+    another_ = !keep || (opening_ && another_);   // a newer version of one that is not there yet
+    if (!keep) asked_ = GetTickCount64();
     opening_ = true;
     level_ = 0;
     shown_name_ = entry.name;

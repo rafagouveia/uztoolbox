@@ -2910,10 +2910,16 @@ void test_heavy(const fs::path& all) {
     const auto differ = [](const std::vector<Pixel>& a, const std::vector<Pixel>& b) { int n = 0; for (std::size_t i = 0; i < a.size(); ++i) n += apart(a[i], b[i]) > 3; return n; };
     const auto red = middle();
     const auto leaves = [&] { for (int i = 0; i < 5000 && !app.renderer().away(); ++i) { Sleep(1); app.poll(); } return app.renderer().away(); };
+    const auto after = std::exchange(App::loading_after, 60000);
     app.open("Demons/Blue");
-    CHECK(leaves() && app.renderer().model());
+    CHECK(leaves() && app.renderer().model() && !app.arriving());
     hand.frame();
     CHECK(differ(middle(), red) == 0);   // still seen
+    App::loading_after = 0;              // it takes long: the last model is not shown under the name of the next one
+    CHECK(app.arriving());
+    hand.frame();
+    CHECK(app.wants_frame() && differ(middle(), red) > 1000);   // the sign turns by itself
+    App::loading_after = after;
     app.open("Demons/Red");              // and wanted again, before the other one was there
     hand.settle();
     CHECK(!app.renderer().away() && app.open_id() == "Creatures/Demons/Red/00-Body" && differ(middle(), red) == 0);
