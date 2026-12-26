@@ -286,6 +286,28 @@ public:
         context->Unmap(copy.Get(), 0);
         return out;
     }
+    struct Reading final : IRHIReading {
+        Device& d;
+        ComPtr<ID3D11Texture2D> copy;
+        bool mapped = false;
+        Reading(Device& device, RHIFormat format, uint32_t width, uint32_t height) : d(device) {
+            const D3D11_TEXTURE2D_DESC m{width, height, 1, 1, ToDxgi(format), {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+            d.Check(d.device->CreateTexture2D(&m, nullptr, &copy), "read back");
+        }
+        ~Reading() override { Unmap(); }
+        void Copy(RHITextureHandle texture) override { d.context->CopySubresourceRegion(copy.Get(), 0, 0, 0, 0, d.textures[texture].texture.Get(), 0, nullptr); }
+        const uint8_t* Map(uint32_t& rowPitch, bool wait) override {
+            D3D11_MAPPED_SUBRESOURCE at{};
+            const HRESULT hr = d.context->Map(copy.Get(), 0, D3D11_MAP_READ, wait ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &at);
+            if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return nullptr;
+            d.Check(hr, "read back");
+            mapped = true;
+            rowPitch = at.RowPitch;
+            return static_cast<const uint8_t*>(at.pData);
+        }
+        void Unmap() override { if (std::exchange(mapped, false)) d.context->Unmap(copy.Get(), 0); }
+    };
+    std::unique_ptr<IRHIReading> CreateReading(RHIFormat format, uint32_t width, uint32_t height) override { return std::make_unique<Reading>(*this, format, width, height); }
     void WaitIdle() override { context->Flush(); }
     void Trim() override {
         ComPtr<IDXGIDevice3> driver;

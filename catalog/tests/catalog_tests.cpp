@@ -3869,6 +3869,8 @@ void test_restless(const fs::path& work) {
     }
 }
 
+#include "film_test.inl"
+
 int main(int count, char** list) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // what was found before a crash is worth reading
     if (fall::reader()) return 0;   // one of its own processes has fallen
@@ -3888,7 +3890,7 @@ int main(int count, char** list) {
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
     const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
-                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
+                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;
         const int before = failures;

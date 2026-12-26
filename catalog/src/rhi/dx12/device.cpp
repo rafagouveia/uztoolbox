@@ -189,6 +189,7 @@ public:
     IRHICommandList& GetCommandList() override { return *list; }
     std::unique_ptr<IRHISwapChain> CreateSwapChain(const RHISwapChainDesc& s) override { return std::make_unique<SwapChain>(*this, s); }
     std::vector<uint8_t> ReadTexture(RHITextureHandle h, uint32_t x, uint32_t y, uint32_t width, uint32_t height) override;
+    std::unique_ptr<IRHIReading> CreateReading(RHIFormat format, uint32_t width, uint32_t height) override;
     void* ShareTexture(RHITextureHandle h) override {
         HANDLE shared = nullptr;
         Check(device->CreateSharedHandle(textures[h].texture.Get(), nullptr, GENERIC_ALL, nullptr, &shared), "a shared picture");
@@ -662,6 +663,42 @@ RHIPipelineHandle Device::CreateComputePipeline(const RHIComputePipelineDesc& p)
     Check(device->CreateComputePipelineState(&m, IID_PPV_ARGS(&out.state)), "a way to compute");
     return pipelines.Add(std::move(out));
 }
+
+struct Reading final : IRHIReading {
+    Device& d;
+    ComPtr<ID3D12Resource> copy;
+    D3D12_SUBRESOURCE_FOOTPRINT print;
+    const uint8_t* at = nullptr;    // it stays mapped: this memory is the program's
+    uint64_t of = 0;                // the submission that fills it
+    Reading(Device& device, RHIFormat format, uint32_t width, uint32_t height)
+        : d(device), print{ToDxgi(format), width, height, 1, static_cast<UINT>(Up(width * BytesPerTexel(format), D3D12_TEXTURE_DATA_PITCH_ALIGNMENT))} {
+        const auto heap = HeapOf(D3D12_HEAP_TYPE_READBACK);
+        const auto bytes = BytesOf(uint64_t(print.RowPitch) * height);
+        d.Check(d.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bytes, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&copy)), "read back");
+        void* mapped = nullptr;
+        d.Check(copy->Map(0, nullptr, &mapped), "read back");
+        at = static_cast<const uint8_t*>(mapped);
+    }
+    ~Reading() override { d.Later(copy); }
+    void Copy(RHITextureHandle texture) override {
+        const D3D12_TEXTURE_COPY_LOCATION from{d.textures[texture].texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        D3D12_TEXTURE_COPY_LOCATION to{copy.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        to.PlacedFootprint.Footprint = print;
+        d.list->list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        of = d.submits;
+    }
+    const uint8_t* Map(uint32_t& rowPitch, bool wait) override {
+        if (d.done->GetCompletedValue() < of) {
+            if (!wait) return nullptr;
+            d.Wait(d.done.Get(), of);
+        }
+        d.Check(d.device->GetDeviceRemovedReason(), "read back");
+        rowPitch = print.RowPitch;
+        return at;
+    }
+    void Unmap() override {}
+};
+std::unique_ptr<IRHIReading> Device::CreateReading(RHIFormat format, uint32_t width, uint32_t height) { return std::make_unique<Reading>(*this, format, width, height); }
 
 std::vector<uint8_t> Device::ReadTexture(RHITextureHandle h, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
     const Tex& t = textures[h];

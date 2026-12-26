@@ -139,6 +139,7 @@ void App::ui() {
     if (!(renderer_.model() && in_area() && !in_screenshots() && (!in_process() || on_model())) && renderer_.leave_day()) model_changed_ = true;   // so are the shadows of a model that is not looked at
     const auto screen = ImGui::GetIO().DisplaySize;
     side_keys();
+    tend_film();
     const float left = std::round(px(list_ ? 300 : kGrip)), right = std::round(px(panel_ ? 340 : kGrip)), bar = std::round(ImGui::GetFrameHeight() + px(12));
     const float width = std::max(px(120), screen.x - left - right), top = bar;
     if (render && full_) {   // nothing but the picture, and the controls over it
@@ -655,6 +656,10 @@ void App::toolbar(ImVec2 at, float width, float height) {
         beside();
         if (icon_switch({Icon::Grid, "grid"}, view_.grid)) view_.grid = !view_.grid;
     }
+    if (mode() == Mode::Cinematic) {
+        beside();
+        film_switch();
+    }
     if (has_pieces()) {
         beside();
         pieces_switch();
@@ -763,6 +768,7 @@ void App::middle(ImVec2 at, ImVec2 size) {
     if (in_render()) render_view(at, size);
     else if (in_effect()) effect_view(at, size);
     else if (renderer_.model()) {
+        film_part(at, size);
         ImGui::SetNextItemAllowOverlap();   // the levels of detail lie on it
         ImGui::InvisibleButton("model", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
         const auto& io = ImGui::GetIO();
@@ -795,6 +801,7 @@ void App::middle(ImVec2 at, ImVec2 size) {
         if (in_scene()) object_names(at, size);
         counts(at, size.x);
         work_caption(at, size);
+        film_line(at, size);
     } else if (whole_.picture) {
         const float edge = px(14);
         pan_picture("whole", {at.x + edge, at.y + edge}, {size.x - edge * 2, size.y - edge * 2}, whole_, whole_pan_, {1, 1, 1, 1});
@@ -808,16 +815,17 @@ void App::middle(ImVec2 at, ImVec2 size) {
 
 void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
     View now = asked;
-    const int w = static_cast<int>(size.x), h = static_cast<int>(size.y);
+    const ImVec2 drawn = film_size(size), to{at.x + std::floor(size.x), at.y + std::floor(size.y)};
+    const int w = static_cast<int>(drawn.x), h = static_cast<int>(drawn.y);
     if (renderer_.away()) {   // the next model is on its way to the card
-        if (drawn_ && !model_changed_) GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, {at.x + w, at.y + h});
+        if (drawn_ && !model_changed_) GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, to);
         return;
     }
     const bool swings = [&] { const Tempo::In part(tempo_, Tempo::Cloth); return renderer_.move_cloth(now, passed_, animating() ? speed : 0); }();
     const bool moved = !(now == drawn_view_), resized = w != drawn_width_ || h != drawn_height_;
     const bool solid = now.mode != Mode::Wire && now.mode != Mode::Uv;   // lines one pixel wide are not worth enlarging
     const bool held = drawn_scale_ < 1 && in_hand;   // a hand that rests for a moment is still turning the model
-    const float scale = solid && !model_changed_ && !resized && (moved || held) ? kUpscales[upscale_].scale : 1;
+    const float scale = solid && !model_changed_ && !resized && (moved || held) && !filming() ? kUpscales[upscale_].scale : 1;   // a film is always drawn in full
     renderer_.studio_step = 1;   // at rest a round of its lamps is added to a portrait with every picture, until it is as soft as it gets
     renderer_.studio_moves = moved || held;
     if (model_changed_) warm_ = 4;   // the first pictures bring the maps to the card: their time says nothing about the model
@@ -847,7 +855,8 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
         if (warm_ > 0 && warm_--) wake();
     }
     if (swings && !animating()) wake(2);   // the clip stands, the cloth not yet
-    GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, {at.x + w, at.y + h});
+    film_picture();
+    GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, to);
 }
 
 // The middle is the last thing used here: its hover and its clicks are those of the scene.

@@ -22,6 +22,8 @@
 //                                                        the tour goes on with a sign that turns, a list that is read again, other models and the pictures of their steps
 //   UzCatalog --bench N --report out.json [as for a picture]     no window: what a picture of that view costs on the processor and on the card, over N of them while the camera turns
 //   UzCatalog --restless N [--seed S] [--filter WORDS]   no window: N steps through whatever there is, in any order
+//   UzCatalog --hidden-run S --report out.json --record FILE.mp4 [--seconds N] --mode cinematic --model ID [--clip NAME] [--eye ...] [--upscale quality]   without showing it: the camera goes round, first
+//             unrecorded, then a film of it is taken; the report has the time of a picture in both, and what the film is
 //   UzCatalog --crash-test memory|worker|terminate|throw|purecall|parameter|stack|heap|card [--hidden-run 1]    falls on purpose: its log is in Pipeline/panel/cache/crash
 //   any of them with --backend d3d11|d3d12     how it talks to the video card (d3d12 when not said); with [--card-debug | --card-validate]: what the debug layer of Direct3D finds goes to stderr, and without a window the program ends with 3
 // Whoever falls starts the program again with --fell LOG and what belongs to it (fall.hpp); --again opens the window too.
@@ -63,7 +65,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
+    static const std::set<std::string> valued{"hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -461,6 +463,12 @@ int without_window(const std::filesystem::path& root, const Arguments& a) {
     return code;
 }
 
+Filming filming_of(const Arguments& a) {
+    Filming out{wide(a.get("record")), std::stod(a.get("seconds", "10"))};
+    for (int i = 0; i < static_cast<int>(std::size(kUpscales)); ++i) if (a.get("upscale") == kUpscales[i].name) out.upscale = i;
+    return out;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
@@ -489,7 +497,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Renderer::wanted.debug = a.has("card-debug") || a.has("card-validate");
         std::pair<int, int> inside{};
         if (const auto s = a.get("size"); a.has("hidden-run") && !s.empty()) inside = {std::stoi(s), std::stoi(s.substr(s.find('x') + 1))};
-        const int code = windowless ? without_window(root, a) : run_window(root, a.get("model"), std::stod(a.get("hidden-run", "0")), wide(a.get("report")), a.has("tab") ? std::optional(tab_of(a)) : std::nullopt, a.get("moves"), a.has("tour"), a.get("crash-test"), a.has("mode") ? std::optional(mode_of(a, "")) : std::nullopt, inside, a.get("clip"), a.has("eye") ? eye_of(a) : std::vector<float>());
+        const int code = windowless ? without_window(root, a) : run_window(root, a.get("model"), std::stod(a.get("hidden-run", "0")), wide(a.get("report")), a.has("tab") ? std::optional(tab_of(a)) : std::nullopt, a.get("moves"), a.has("tour"), a.get("crash-test"), a.has("mode") ? std::optional(mode_of(a, "")) : std::nullopt, inside, a.get("clip"), a.has("eye") ? eye_of(a) : std::vector<float>(), filming_of(a));
         fall::over();
         return code;
     } catch (const std::exception& e) {

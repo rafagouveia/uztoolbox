@@ -12,6 +12,7 @@ enum class Icon {
     Play, Pause, Speed, Sound, Muted,
     Return, Controls, FullScreen, Photograph, Edit, Done,
     Pieces, Shown, Hidden,                          // what the model is made of; the eye of one of them, open and closed
+    Record, Halt, Folder,                           // a film of what is seen
     Count
 };
 const char* name_of(Icon icon);

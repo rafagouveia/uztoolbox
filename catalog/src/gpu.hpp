@@ -137,6 +137,7 @@ public:
     Ref<View> view(Texture* of, Usage usage, Part part = {}, Format format = Format::Unknown, bool read_only = false);
     void* share(Texture* of) const { return rhi_->ShareTexture(of->handle_); }   // for another device: a handle of Windows, to be closed; `of` was made with desc.shared
     Ref<View> view(Buffer* of, Usage usage = Usage::ShaderResource);
+    std::unique_ptr<uz::IRHIReading> reading(Format format, int width, int height) const { return rhi_->CreateReading(format, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)); }
     Ref<Buffer> constants(std::size_t bytes);
     Ref<Buffer> buffer(std::size_t bytes, uz::RHIBufferUsage usage, const void* data, std::uint32_t stride = 0, const char* name = "a buffer");       // on the card; changed with Context::update()
     Ref<Buffer> written(std::size_t bytes, uz::RHIBufferUsage usage, std::uint32_t stride = 0);   // by the program, as a whole and often: Context::write()
@@ -226,6 +227,7 @@ public:
     void update(Buffer* buffer, std::size_t first, const void* data, std::size_t bytes);   // of buffer()
     void update(Texture* texture, int x, int y, int width, int height, const void* data, std::uint32_t row);
     std::vector<std::uint8_t> read(Texture* texture, int x, int y, int width, int height);   // waits for the card
+    void copy(uz::IRHIReading& to, Texture* from);              // does not wait: it is there after some more pictures
 
     void flush();                                               // what was drawn goes to the card
     void hand_over(std::initializer_list<Texture*> textures);   // to another device: the card is done with them, and they are in the state it expects

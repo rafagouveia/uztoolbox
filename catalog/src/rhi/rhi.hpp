@@ -181,6 +181,14 @@ public:
     virtual bool GenerateMips(RHIViewHandle) { return false; }   // + false: the caller draws them
 };
 
+class IRHIReading {   // + memory of the program for one picture of the card that is fetched without waiting; by the thread that draws, but what Map() gives is read by any
+public:
+    virtual ~IRHIReading() = default;
+    virtual void Copy(RHITextureHandle texture) = 0;       // with the list that is recorded; the texture is in the state CopySrc, and of this size and format. Not while it is mapped
+    virtual const uint8_t* Map(uint32_t& rowPitch, bool wait) = 0;   // nullptr: the card is not done yet; wait: until it is, what was copied being submitted
+    virtual void Unmap() = 0;
+};
+
 class IRHISwapChain {
 public:
     virtual ~IRHISwapChain() = default;
@@ -211,6 +219,7 @@ public:
     virtual std::unique_ptr<IRHISwapChain> CreateSwapChain(const RHISwapChainDesc& desc) = 0;
     // + Waits for the card. The texture is in the state CopySrc, and what draws it was submitted. Rows without a gap.
     virtual std::vector<uint8_t> ReadTexture(RHITextureHandle texture, uint32_t x, uint32_t y, uint32_t width, uint32_t height) = 0;
+    virtual std::unique_ptr<IRHIReading> CreateReading(RHIFormat format, uint32_t width, uint32_t height) = 0;   // +
     // + A handle of Windows for a texture that was made `shared`; whoever asks closes it. The other device may use the texture while it is in the state Common and the card is done with it here.
     virtual void* ShareTexture(RHITextureHandle texture) = 0;
     virtual void WaitIdle() = 0;                               // and what was destroyed is gone

@@ -23,6 +23,9 @@ namespace catalog {
 
 class UiDraw;
 
+class Recorder;
+std::string film_name(const std::string& model, const std::string& clip, int hour, int minute);   // of its file, without the end
+
 enum class Tab { Model, Process, Screenshots, Render };
 
 inline constexpr float kFlight = .9f;   // seconds the camera is on its way to where a photograph was taken
@@ -187,6 +190,16 @@ public:
     Tempo& tempo() { return tempo_; }            // of the drawing thread
     void take_pointed(std::optional<Pointed> pointed);   // opens what a session shows, then its camera goes there; asked once a second
     bool pointed_at() const { return aimed_ && !aiming_; }
+    // ---- a film of what is seen (app_record.cpp)
+    bool can_record() const;                     // a model in the cinematic light
+    void start_film(const std::filesystem::path& file, double most = 60);   // seconds, then it ends by itself
+    void end_film();
+    bool filming() const;
+    bool film_busy() const { return film_ != nullptr; }   // or it is being closed
+    double film_seconds() const;
+    struct FilmTold { std::filesystem::path file; double seconds = 0; int pictures = 0, repeated = 0; bool by_card = false; std::string error; };
+    const FilmTold& film_told() const { return film_told_; }   // the last one
+
     // ---- the pieces of the open model (app_pieces.cpp)
     bool has_pieces() const { return pieces_.size() > 1; }
     const std::vector<Piece>& pieces() const { return pieces_; }
@@ -278,6 +291,14 @@ private:
     void renew_set();
     void fly(const Lens& to);
     void gallery(ImVec2 at, ImVec2 size, const std::vector<Shot>& pictures);   // all at once, as large as they fit
+    void film_now();
+    void tend_film();
+    void tell_film(const std::string& what);
+    void film_part(ImVec2& at, ImVec2& size) const;
+    ImVec2 film_size(ImVec2 size) const;         // of the picture that is drawn
+    void film_picture();
+    void film_switch();
+    void film_line(ImVec2 at, ImVec2 size);
     const PieceChoice& piece_choice() const;
     void list_pieces();                          // of what is on the card now, and what of it is left out
     void choose_pieces(PieceChoice choice);
@@ -337,6 +358,14 @@ private:
     std::atomic<int> level_load_{0};
     std::atomic<int> load_{0};                   // the newest request; older ones stop
     std::string status_;
+
+    std::unique_ptr<Recorder> film_;             // while one is taken, and until it is closed
+    bool film_ending_ = false, film_own_ = false;   // own: the owner takes it; it goes to the clipboard
+    double film_most_ = 60, film_since_ = 0;
+    std::string film_note_;
+    ULONGLONG film_note_until_ = 0;
+    std::filesystem::path film_kept_;
+    FilmTold film_told_;
 
     std::vector<Piece> pieces_;
     std::map<std::string, PieceChoice> choices_;   // by model, until the program ends: a newer version of it is opened with the same ones hidden
@@ -484,7 +513,8 @@ void settle(App& app);                                  // without a window: unt
 Picture picture_of(App& app, int width, int height, int soon = 0);    // the whole interface without a window, once everything in it is there
 
 void stand_at(Camera& camera, const std::vector<float>& eye);   // yaw, pitch in degrees, zoom[, x, y, z from where it looks now]
-int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab = {}, const std::string& moves = {}, bool tour = false, const std::string& crash_test = {}, std::optional<Mode> mode = {}, std::pair<int, int> inside = {}, const std::string& clip = {}, const std::vector<float>& eye = {});   // moves: a clip of the players, or "game"; tour: the hidden run goes on to what is hard on the drawing
+struct Filming { std::filesystem::path file; double seconds = 10; int upscale = -1; };   // of a hidden run: a film while the camera goes round; upscale: one of kUpscales, else as it was left
+int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab = {}, const std::string& moves = {}, bool tour = false, const std::string& crash_test = {}, std::optional<Mode> mode = {}, std::pair<int, int> inside = {}, const std::string& clip = {}, const std::vector<float>& eye = {}, const Filming& film = {});   // moves: a clip of the players, or "game"; tour: the hidden run goes on to what is hard on the drawing
 
 // Opens whatever the list has, in any order, and seldom waits for it: tabs, pieces, levels, photographs, new lists. What falls only now and then falls here.
 struct Restless { int opened = 0, lists = 0, pictures = 0, refused = 0; std::uint64_t most = 0; };   // most: bytes on the card

@@ -464,6 +464,12 @@ std::vector<std::uint8_t> Context::read(Texture* t, int x, int y, int width, int
     return device_.rhi().ReadTexture(t->handle_, x, y, width, height);
 }
 
+void Context::copy(uz::IRHIReading& to, Texture* from) {
+    want(*from, 0, from->desc_.mipLevels, 0, 1, State::CopySrc);
+    ready();
+    to.Copy(from->handle_);
+}
+
 void Context::flush() {
     list_.End();
     list_.Execute();

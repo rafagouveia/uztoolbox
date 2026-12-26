@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "recorder.hpp"
 #include "vfx.hpp"
 #include "fall.hpp"
 #include "follow.hpp"
@@ -868,7 +869,7 @@ void App::look_for_work(bool beside) {
             const Tempo::In part(tempo_, Tempo::Work);
             looking_ = false;
             take_jobs(std::move(found));
-            if (window_) take_pointed(std::move(pointed));   // a picture made without a window shows what it was asked for
+            if (window_ && !kept_.empty() && !film_) take_pointed(std::move(pointed));   // a run that is not seen shows what it was asked for; a film is not cut off
         };
     });
 }
@@ -1421,7 +1422,7 @@ void stand_at(Camera& c, const std::vector<float>& eye) {
     if (eye.size() == 6) c.target = {c.target.x + eye[3], c.target.y + eye[4], c.target.z + eye[5]};
 }
 
-int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::optional<Mode> looks, std::pair<int, int> wanted_size, const std::string& wanted_clip, const std::vector<float>& eye) {
+int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::optional<Mode> looks, std::pair<int, int> wanted_size, const std::string& wanted_clip, const std::vector<float>& eye, const Filming& film) {
     const bool hidden = hidden_seconds > 0;   // the same program with a window that is never shown, to measure it
     ImGui_ImplWin32_EnableDpiAwareness();
     const auto instance = GetModuleHandleW(nullptr);
@@ -1484,6 +1485,7 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     const auto then = hidden ? wanted.find('>') : std::string::npos;   // FIRST>SECOND: what the first one leaves behind is measured on the second
     try { app.open(wanted.empty() ? last : wanted.substr(0, then)); } catch (const std::exception&) { app.open(""); }
     if (tab) app.show_tab(*tab);
+    else if (!film.file.empty()) app.show_tab(Tab::Model);   // a creature in work opens on its steps
     if (looks) app.show_mode(*looks);
     if (!moves.empty()) {
         app.show_area("Players");
@@ -1516,6 +1518,13 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     bool unseen = false, unseen_run = false;
     std::vector<const char*> names{"playing", "idle", "minimised"};   // hidden runs: as long with the clip playing, idle and minimised
     if (tour) names.insert(names.end(), {"sign", "list", "models", "steps"});   // and with a sign that turns; then also the list read again, another model, the pictures of another step, every two seconds
+    const bool films = hidden && !film.file.empty();
+    if (films) {
+        names = {"playing", "filming"};
+        hidden_seconds = std::max(hidden_seconds, (film.seconds + 1) * 2);
+        if (film.upscale >= 0) app.set_upscale(film.upscale);
+    }
+    float yaw = 0;   // where the camera of a film begins
     nlohmann::json phases = nlohmann::json::array();
     std::vector<std::pair<std::string, int>> stops;   // of the last two: what is opened, and the step
     std::size_t stop = 0;
@@ -1524,6 +1533,11 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
         app.playing = kind != "idle" && kind != "sign" && kind != "list";
         unseen_run = kind == "minimised";
         if (tour && phase < 3) app.pretend({});
+        if (films && kind == "playing") yaw = app.view().camera.yaw;
+        if (kind == "filming") {
+            app.start_film(film.file, film.seconds);
+            if (!app.film_busy()) throw std::runtime_error("only a model in the cinematic light is filmed (--mode cinematic): " + app.open_id() + " is in " + kModes[static_cast<int>(app.view().mode)] + (app.renderer().model() ? "" : ", without a model") + (app.in_process() ? ", its steps are shown" : "") + (app.in_area() ? "" : ", in another area"));
+        }
         if (kind == "sign") app.pretend({{app.open_id(), "", "a sign that is measured", {}, 0, static_cast<double>(std::time(nullptr)), false, {}}});
         stops.clear();
         stop = 0;
@@ -1603,6 +1617,7 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
             unseen = IsIconic(shell.window);
         }
         if (hidden && born && !phase && app.in_render()) { app.lens().turn(.01f, 0); app.wake(); }   // what moves there is the camera
+        if (films && born) { app.view().camera.yaw = std::remainder(yaw + static_cast<float>(since(born)) * .5f, 6.2831853f); app.wake(); }   // half a turn in six seconds
         const bool draw = !unseen && (app.wants_frame() || app.animating() || app.signs());
         if (unseen) app.sounds().hush();   // nothing is heard of what nobody sees
         DWORD wait = app.next_deadline();
@@ -1636,6 +1651,13 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
         app.tempo().turned(drew, !unseen && (app.animating() || app.signs()));
     }
     CloseHandle(timer);
+    if (films) {
+        app.end_film();
+        for (int i = 0; i < 1000 && app.film_busy(); ++i) { Sleep(5); app.poll(); shell.frame(); }
+        const auto& f = app.film_told();
+        if (f.file.empty() || !f.error.empty()) throw std::runtime_error("no film: " + (app.film_busy() ? "it does not come to its end" : f.error));
+        phases.push_back({{"phase", "film"}, {"seconds", f.seconds}, {"pictures", f.pictures}, {"repeated", f.repeated}, {"encoded_by_card", f.by_card}, {"bytes", std::filesystem::file_size(f.file)}});
+    }
     std::ofstream(report) << nlohmann::json{{"screen_hz", hertz}, {"window", {shell.width, shell.height}}, {"card", card_name}, {"api", card_api}, {"process", GetCurrentProcessId()},
                                            {"model_on_screen_s", model_ready}, {"phases_from_s", measured_from}, {"phases", phases}}.dump(1);
     return 0;

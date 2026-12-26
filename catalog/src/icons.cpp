@@ -255,6 +255,15 @@ void paint(const Pen& p, Icon icon) {
         p.arc(9.5f, 1.8f, 10.2f, 33, 147);
         for (const auto& [x, y, to_x, to_y] : {std::array{4.6f, 10.6f, 2.9f, 13.6f}, {9.5f, 12, 9.5f, 15.6f}, {14.4f, 10.6f, 16.1f, 13.6f}}) p.lines({{x, y}, {to_x, to_y}}, false);
         break;
+    case Icon::Record:   // the red dot of every camera, in the corners of its finder
+        for (const float x : {1.6f, 17.4f}) for (const float y : {3.2f, 15.8f}) p.lines({{x + (x < 9 ? 4.2f : -4.2f), y}, {x, y}, {x, y + (y < 9 ? 3.6f : -3.6f)}}, false);
+        p.draw->AddCircleFilled(p.at(9.5f, 9.5f), 4.2f * p.scale, IM_COL32(0xe0, 0x3c, 0x31, p.ink >> IM_COL32_A_SHIFT));
+        break;
+    case Icon::Halt:
+        p.ring(9.5f, 9.5f, 7.6f);
+        p.draw->AddRectFilled(p.at(6.2f, 6.2f), p.at(12.8f, 12.8f), p.ink, p.scale);
+        break;
+    case Icon::Folder: p.lines({{2, 16}, {2, 3.5f}, {7.4f, 3.5f}, {9.4f, 6}, {17, 6}, {17, 16}}, true); break;
     case Icon::Count: break;
     }
 }
@@ -291,7 +300,7 @@ bool pressed(const Choice& what, ImU32 ground, ImU32 ink, bool filled) {
 const char* name_of(Icon icon) {
     static const char* const names[] = {"textured", "clay", "wire", "UV", "render", "cinematic", "front", "three quarters", "side", "back", "above", "sun", "evening", "overcast",
                                         "skeleton", "grid", "cloth", "follow", "feet", "way", "play", "pause", "speed", "sound", "muted",
-                                        "back to the view", "controls", "full screen", "take a picture", "change the scene", "done", "pieces", "shown", "hidden"};
+                                        "back to the view", "controls", "full screen", "take a picture", "change the scene", "done", "pieces", "shown", "hidden", "record", "stop", "open the folder"};
     static_assert(std::size(names) == static_cast<std::size_t>(Icon::Count));
     return names[static_cast<int>(icon)];
 }
