@@ -31,6 +31,10 @@ float3 hair_lamp(float3 t, float3 n, float3 v, float3 l, float3 colour, float ro
 // Hair of the second kind ({"hair": 2}): its ORM picture says more of each hair. way: from root (0) to tip (1), its green; own: the number of the hair, its blue.
 struct Strand { float way, own; };
 
+// How open a place lies inside the whole mass, 1 at its outside: the last number of the tangent, which hair needs for nothing else. The tool that lays the cards counts it (Pipeline/hair/long_hair.py); hair without it has 1 there.
+// Between two locks one looks into the dark: without this all hair of one colour is one flat grey.
+float hair_open(float w) { return abs(w); }
+
 // Two shines whose places differ from hair to hair, a darker root, and light that comes through thin ends. look: the first shine, the second, what is mirrored of the light round about, how far the number moves the shines.
 float3 hair_lamp_strand(float3 t, float3 n, float3 v, float3 l, float3 colour, float rough, Strand s, float4 look) {
     const float lean = (s.own - .5) * look.w, other = frac(s.own * 7.31);

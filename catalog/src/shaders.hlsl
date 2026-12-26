@@ -140,8 +140,8 @@ float3 hair_in_studio(Lit i, float3 n, float3 colour) {
     [branch] if (maps & MAP_STRAND) {
         const Strand s = strand_of(i.uv);
         const float3 t = normalize(i.tangent.xyz);
-        const float deep = maps & MAP_AO ? aoMap.Sample(aniso, i.uv).r : 1;
-        return key * keyShadow(i.shadow) * hair_lamp_strand(t, n, viewDir, keyDir, colour, roughness, s, lineColor) + lerp(floorFill, sky, n.y * .5 + .5) * colour * deep
+        const float open = hair_open(i.tangent.w), deep = (maps & MAP_AO ? aoMap.Sample(aniso, i.uv).r : 1) * open;
+        return key * keyShadow(i.shadow) * open * hair_lamp_strand(t, n, viewDir, keyDir, colour, roughness, s, lineColor) + lerp(floorFill, sky, n.y * .5 + .5) * colour * deep
              + hair_round_strand(t, n, viewDir, floorFill, sky, deep, s, lineColor);
     }
     const float hollow = maps & MAP_AO ? aoMap.Sample(aniso, i.uv).r : 1;

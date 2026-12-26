@@ -303,6 +303,8 @@ float3 on_eye(Stood i, float3 n, float3 v, float4 parts, float3 back, float arou
 }
 float3 on_hair(Stood i, float3 n, float3 v, float3 colour, float hollow, float4 parts, float3 back, float turn) {
     const float3 t = normalize(i.tangent.xyz);
+    const float open = maps & MAP_STRAND ? hair_open(i.tangent.w) : 1;
+    hollow *= open;
     float3 falls = hollow * open_sky(n) * parts.rgb + lerp(hollow, 1, .5) * back * PI;
     float3 light = colour * (hollow * open_sky(n) * parts.rgb / PI + lerp(hollow, 1, .5) * back);
     const float3 over = normalize(n + t * -.25);
@@ -310,7 +312,7 @@ float3 on_hair(Stood i, float3 n, float3 v, float3 colour, float hollow, float4 
     [branch] if (maps & MAP_STRAND) s = strand_of(i.uv);
     light += (maps & MAP_STRAND ? hair_lamp_strand(t, n, v, over, colour, roughness, s, lineColor) : hair_lamp(t, n, v, over, colour, roughness, hair_own(i.uv))) * open_sky(over) * parts.rgb * hollow * .8;   // the sky as one wide lamp over the lock
     [branch] if (any(sunLight > 0)) {
-        const float3 sun = sunLight * sun_seen(i.at, n, turn, i.clip.xy);
+        const float3 sun = sunLight * sun_seen(i.at, n, turn, i.clip.xy) * open;
         falls += sun * saturate(dot(n, sunWay) * .6 + .4);
         light += sun * (maps & MAP_STRAND ? hair_lamp_strand(t, n, v, sunWay, colour, roughness, s, lineColor) : hair_lamp(t, n, v, sunWay, colour, roughness, hair_own(i.uv)));
     }
