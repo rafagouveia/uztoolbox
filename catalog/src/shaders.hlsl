@@ -218,7 +218,7 @@ float3 skin_bent(Lit i, float3 flat_, float2 m) {
 }
 static const float SKIN_SKY = gather.x > 0 ? sky : .15, SKIN_FLOOR = gather.x > 0 ? floorFill : .08, SKIN_SHEEN = gather.x > 0 ? gather.y : 3.6, SKIN_CRISP = 2.2;   // the light from round about that skin gets there: three times that of other things, or its shade is black and it looks like plastic (owner 2026-12-26)
 static const float3 SKIN_DETAIL = float3(.63, .98, 1.15);   // how much of the fine relief is seen in the light of each colour: red has gone the farthest
-static const float FABRIC_SKY = .28, FABRIC_FLOOR = .20;   // the same for cloth beside it that is marked (extras.fabric): dark trunks were a black hole between the legs
+static const float FABRIC_SKY = .28, FABRIC_FLOOR = .20;   // the same for cloth beside skin that is marked (extras.fabric), chosen by eye: with the light of the skin dark trunks were still a black hole between the legs
 float skin_lamp(float3 n, float seen) { return keyIrradiance * seen * saturate((dot(n, keyDir) + .12) / 1.12) + PI * lerp(SKIN_FLOOR, SKIN_SKY, n.y * .5 + .5); }
 float3 skin_in_studio(Lit i, float3 flat_, float3 n, float3 colour, float rough, float hollow) {
     const float mirrors = skin_mirrors(i.uv);
