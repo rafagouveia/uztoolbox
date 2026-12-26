@@ -18,30 +18,47 @@ cbuffer Many : BLOCK(2) {
 BOUND Texture2D<float> maps_of SLOT(6);
 
 float2 in_tile(float2 tile, float2 uv) { const float edge = 1.5 / many.z; return (tile + clamp(uv, edge, 1 - edge)) / many.y; }
-// Eight and sixteen places even over a disc, turned from pixel to pixel: what is left of the steps is a fine grain.
-float2 disc(int i, int n, float turn) { const float a = i * 2.39996323 + turn; return sqrt((i + .5) / n) * float2(cos(a), sin(a)); }
-static const float FAR = .30, SLACK = .35;      // metres behind a thing beyond which its shadow gets no wider; how much deeper a place may lie for each metre to the side before it counts as covered (its own slope)
-float seen_from(Panel l, float3 at, float3 n, float2 pixel, int most = 16) {   // most: how often it is looked; hair is so fine that half of it does
+// Six and twelve places even over a disc. The four pixels of a square each take others, so that together they have looked at four times as many, and by_four() gives all four what they saw together. Squares are turned
+// against one another. One pixel alone showed its steps as dots in soft shadows on skin.
+float2 disc(int i, int n, float2 own) { const float a = i * 2.39996323 + own.x; return sqrt((i + own.y) / n) * float2(cos(a), sin(a)); }
+float2 looks_at(float2 pixel) {
+    const uint2 at = uint2(pixel);
+    const uint one = (at.x & 1) + (at.y & 1) * 2;
+    return float2(6.2831853 * frac(52.9829189 * frac(dot(float2(at >> 1), float2(.06711056, .00583715)))) + one * 1.5707963, (one + .5) / 4);
+}
+float by_four(float x, float2 pixel) {
+    const uint2 at = uint2(pixel) & 1;
+    x += ddx_fine(x) * (at.x ? -.5 : .5);
+    return x + ddy_fine(x) * (at.y ? -.5 : .5);
+}
+static const float FAR = .30, STEEP = 3, LEAST = .06;        // metres behind a thing beyond which its shadow gets no wider; how steep a place may be in its own shadow map, metres deeper for each to the side; what is still allowed on top, for a place that is round
+float seen_from(Panel l, float3 at, float3 n, float2 pixel, int most = 12) {   // most: how often it is looked; hair is so fine that half of it does
     const int first = most / 2;
     const float4 p = mul(float4(at + n * normalBias, 1), l.to);
     const float2 uv = float2(p.x * .5 + .5, .5 - p.y * .5);
     if (any(uv < 0) || any(uv > 1)) return 1;
-    const float z = p.z + shadowBias, turn = 6.2831853 * frac(52.9829189 * frac(dot(pixel, float2(.06711056, .00583715))));
+    const float z = p.z + shadowBias;
+    const float2 own = looks_at(pixel);
     const float2 reach = FAR * l.wide / l.across;
+    // the place is a flat piece round this point: how much deeper it is farther to the side (uv), so that it does not cover itself and what lies close before it still does
+    const float3 right = float3(l.to._11, l.to._21, l.to._31) * l.across * .5, high = float3(l.to._12, l.to._22, l.to._32) * l.across * .5;
+    float2 slope = float2(dot(n, right), -dot(n, high)) / max(dot(n, l.way), .05);
+    slope *= min(1, STEEP / max(length(slope), 1e-4)) * l.across * many.w;
     float sum = 0, found = 0;
     [loop] for (int i = 0; i < first; ++i) {
-        const float2 off = disc(i, first, turn) * reach;
+        const float2 off = disc(i, first, own) * reach;
         const float d = maps_of.SampleLevel(bilinear, in_tile(l.tile, uv + off), 0);
-        if (z - length(off) * l.across * SLACK * many.w > d) { sum += d; found += 1; }
+        if (z + dot(off, slope) - length(off) * l.across * LEAST * many.w > d) { sum += d; found += 1; }
     }
     const float2 texel = 1.5 / many.z;
     const float2 size = found > 0 ? clamp((z - sum / found) / many.w * l.wide / l.across, texel, reach) : texel;
     float open = 0;
-    [loop] for (int k = 0; k < most; ++k) {
-        const float2 off = disc(k, most, turn) * size;
-        open += dot(z - length(off) * l.across * SLACK * many.w <= maps_of.GatherRed(bilinear, in_tile(l.tile, uv + off)), .25);
+    const int looks = found > 0 ? most : 4;      // nothing before it: only what touches it is still looked for, in a texel or two
+    [loop] for (int k = 0; k < looks; ++k) {
+        const float2 off = disc(k, looks, own) * size;
+        open += dot(z + dot(off, slope) - length(off) * l.across * LEAST * many.w <= maps_of.GatherRed(bilinear, in_tile(l.tile, uv + off)), .25);
     }
-    return open / most;
+    return open / looks;
 }
 float through(Panel l, float3 at, float3 flat_) {      // light_through of shaders.hlsl
     [branch] if (l.has <= 0) return 0;
@@ -67,7 +84,9 @@ float4 PSManyUnder(Lit i, bool front : SV_IsFrontFace) : SV_Target {
         if (l.rest <= 0) continue;
         const float3 falls = saturate((dot(n, l.way) + wrap) / (1 + wrap));
         float3 own = through(l, i.at, flat_) * exp(-.0005 / SKIN_DEPTH + .0005 / SKIN_DEPTH.r);
-        [branch] if (falls.r > 0) own += falls * seen_from(l, i.at, flat_, i.clip.xy);
+        float seen = 0;
+        [branch] if (dot(flat_, l.way) > -.3) seen = seen_from(l, i.at, flat_, i.clip.xy);
+        own += falls * by_four(seen, i.clip.xy);
         light += l.power * l.rest * l.colour * evened(own);
     }
     return float4(light, dot(i.at, viewDir) - skinSpread.y);
@@ -81,7 +100,7 @@ float3 many_eye(Lit i, float3 n) {
     [loop] for (int k = 0; k < (int)many.x; ++k) {
         const Panel l = panels[k];
         if (l.rest <= 0) continue;
-        const float seen = seen_from(l, i.at, n, i.clip.xy);
+        const float seen = by_four(seen_from(l, i.at, n, i.clip.xy), i.clip.xy);
         float3 own = colour / PI * seen * eye_matt(e, n, relief, l.way) * lerp(hollow, 1, .5);
         own += lerp(.35, 1, seen) * hollow * eye_shine(wet, viewDir, l.way, max(lerp(.17, .10, e.iris), sqrt(sqrt(l.blunt))));
         const float2 panel = abs(float2(dot(r, right), dot(r, cross(viewDir, right))) - float2(sign(dot(l.way, right)) * .40, .40)) - float2(.12, .19);
@@ -105,7 +124,7 @@ float3 many_hair(Lit i, float3 n, float3 colour) {
         if (l.hair <= 0) continue;
         const float rough = sqrt(sqrt(pow(roughness, 4) + .12 * l.wide.y * l.wide.y));   // the bands of a tall panel run into each other
         const float3 own = strand ? hair_lamp_strand(t, n, viewDir, l.way, colour, rough, s, lineColor) : hair_lamp(t, n, viewDir, l.way, colour, rough, hair_own(i.uv));
-        light += l.power * l.hair * l.colour * own * open * seen_from(l, i.at, n, i.clip.xy, 8);
+        light += l.power * l.hair * l.colour * own * open * by_four(seen_from(l, i.at, n, i.clip.xy, 6), i.clip.xy);
     }
     return light;
 }
@@ -149,7 +168,8 @@ float4 PSMany(Lit i, bool front : SV_IsFrontFace) : SV_Target {
         if (l.rest <= 0) continue;
         const float power = l.power * l.rest, dull = sqrt(sqrt(rough * rough * rough * rough + l.blunt)), nl = saturate(dot(n, l.way)), facing = dot(geometric, l.way);
         float seen = 0;
-        [branch] if (nl > 0 || (skin > 0 && facing > -.2)) seen = seen_from(l, i.at, geometric, i.clip.xy);
+        [branch] if (facing > (skin > 0 ? -.2 : 0) || nl > 0) seen = seen_from(l, i.at, geometric, i.clip.xy);      // by the form, not by the relief: the four pixels of a square go the same way
+        seen = by_four(seen, i.clip.xy);
         [branch] if (skin > 0) {
             const float grey = power * skin_grey(l.colour) * seen;
             fine += grey * saturate((dot(n, l.way) + .12) / 1.12);
