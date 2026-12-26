@@ -162,7 +162,7 @@ float4 PSBody(Body i) : SV_Target {
     float3 m = float3(xy, sqrt(saturate(1 - dot(xy, xy))));
     float3 n = normalize(t * scale * m.x + s * scale * m.y + flat_ * m.z);
     float3 colour = colour_map.Sample(smooth_repeat, i.uv).rgb, orm = orm_map.Sample(smooth_repeat, i.uv).rgb;
-    float rough = clamp(orm.g, .28, 1), closed = orm.r;
+    float rough = clamp(orm.g, orm.b > .9 ? .08 : .28, 1), closed = orm.r;   // an eye is wet: no skin, and very smooth
     float light = shade(i.place, flat_, i.at.xy);
     float3 key = sun_light() * light;
     float nl = dot(n, sun);
