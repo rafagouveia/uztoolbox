@@ -201,6 +201,7 @@ void read_materials(const cgltf_data& data, Model& model) {
         out.two_sided = m.double_sided != 0;
         const auto extras = extras_of(m.extras);
         out.skin = told(extras, "skin").value_or(0) > 0;
+        out.fabric = told(extras, "fabric").value_or(0) > 0;
         out.all_skin = told(extras, "skin").value_or(0) >= 2;
         if (const auto fine = extras.is_object() ? extras.value("fine", nlohmann::json()) : nlohmann::json(); fine.is_object()) {
             const auto picture = [&](const char* name, Texel texel) {

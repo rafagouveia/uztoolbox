@@ -21,7 +21,7 @@ cbuffer Object : BLOCK(1) {
     float metallic;     float roughness;       uint maps;         uint boneBase;
     float4 lineColor;                          // lines, blur direction (xy) and image channel mask
 };
-static const uint MAP_COLOR = 1, MAP_NORMAL = 2, MAP_ORM = 4, MAP_AO = 8, MAP_EMISSIVE = 16, MAP_SKIN = 32, MAP_TILED = 64, MAP_EYE = 128, MAP_HAIR = 256, MAP_STRAND = 4096, MAP_OVER = 8192, MAP_THIN = 16384;
+static const uint MAP_COLOR = 1, MAP_NORMAL = 2, MAP_ORM = 4, MAP_AO = 8, MAP_EMISSIVE = 16, MAP_SKIN = 32, MAP_TILED = 64, MAP_EYE = 128, MAP_HAIR = 256, MAP_STRAND = 4096, MAP_OVER = 8192, MAP_THIN = 16384, MAP_FABRIC = 32768;
 static const float PI = 3.14159265358979;
 
 struct Bone { float4 r0, r1, r2; };
@@ -218,6 +218,7 @@ float3 skin_bent(Lit i, float3 flat_, float2 m) {
 }
 static const float SKIN_SKY = gather.x > 0 ? sky : .15, SKIN_FLOOR = gather.x > 0 ? floorFill : .08, SKIN_SHEEN = gather.x > 0 ? gather.y : 3.6, SKIN_CRISP = 2.2;   // the light from round about that skin gets there: three times that of other things, or its shade is black and it looks like plastic (owner 2026-12-26)
 static const float3 SKIN_DETAIL = float3(.63, .98, 1.15);   // how much of the fine relief is seen in the light of each colour: red has gone the farthest
+static const float FABRIC_SKY = .28, FABRIC_FLOOR = .20;   // the same for cloth beside it that is marked (extras.fabric): dark trunks were a black hole between the legs
 float skin_lamp(float3 n, float seen) { return keyIrradiance * seen * saturate((dot(n, keyDir) + .12) / 1.12) + PI * lerp(SKIN_FLOOR, SKIN_SKY, n.y * .5 + .5); }
 float3 skin_in_studio(Lit i, float3 flat_, float3 n, float3 colour, float rough, float hollow) {
     const float mirrors = skin_mirrors(i.uv);
@@ -301,7 +302,8 @@ float4 PSLit(Lit i, bool front : SV_IsFrontFace) : SV_Target {
     float3 F = f0 * (1 - fresnel) + fresnel;
     float3 key = keyIrradiance * nl * keyShadow(i.shadow);
     [branch] if (gather.x > 0) { key *= lerp(1, occlusion, .6); F *= gather.w; }   // hollows that are finer than the shadows
-    float3 color = key * (diffuse / PI + D * V * F) + lerp(floorFill, sky, n.y * 0.5 + 0.5) * diffuse * occlusion;
+    const bool fabric = maps & MAP_FABRIC && gather.x <= 0;
+    float3 color = key * (diffuse / PI + D * V * F) + lerp(fabric ? FABRIC_FLOOR : floorFill, fabric ? FABRIC_SKY : sky, n.y * 0.5 + 0.5) * diffuse * occlusion;
     [branch] if (maps & MAP_SKIN) color = lerp(color, skin_in_studio(i, geometric, n, albedo.rgb, rough, occlusion), skin_here(albedo.rgb, metal));
     [branch] if (maps & MAP_THIN) {   // a membrane before a lamp of the studio, where its colour is that of flesh and not of the bones in it; lineColor.x: how much comes through
         const float before = shadowMap.SampleLevel(bilinear, float2(i.shadow.x * .5 + .5, .5 - i.shadow.y * .5), 0).x, metre = length(float3(lightViewProj._m02, lightViewProj._m12, lightViewProj._m22));

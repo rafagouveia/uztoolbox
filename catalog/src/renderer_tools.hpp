@@ -31,7 +31,7 @@ struct ObjectData {
     DirectX::XMFLOAT4 line{0, 0, 0, 0};
 };
 
-constexpr unsigned kSkin = 32, kTiled = 64, kEye = 128, kHair = 256, kStrand = 4096, kOver = 8192, kMembrane = 16384;   // MAP_SKIN and those after it in shaders.hlsl, beside the maps in ObjectData::maps
+constexpr unsigned kSkin = 32, kTiled = 64, kEye = 128, kHair = 256, kStrand = 4096, kOver = 8192, kMembrane = 16384, kFabric = 32768;   // MAP_SKIN and those after it in shaders.hlsl, beside the maps in ObjectData::maps
 
 constexpr unsigned kLeaf = 512;   // MAP_LEAF of leaf.hlsli, for the mode "render" alone
 

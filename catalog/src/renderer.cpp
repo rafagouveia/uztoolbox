@@ -430,6 +430,7 @@ void Renderer::draw_model(unsigned pass, const View& view) {
                 if (m.fine.parts >= 0) context_->resources(22, {maps_[m.fine.parts].view});
                 if (m.fine.normal >= 0) context_->resources(21, {maps_[m.fine.normal].view});
             }
+            if (m.fabric && painted_ && o.maps & MapColor) o.maps |= kFabric;
             if (m.hair && o.maps & MapColor) o.maps |= kHair;
             if (m.strand && o.maps & kHair && o.maps & MapOrm) {
                 o.maps |= kStrand;
