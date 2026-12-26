@@ -133,6 +133,25 @@ SurfaceDistance surface_distance(const IndexedMesh& a, const IndexedMesh& b, std
 // positive-area triangle and for a nonfinite point.
 std::vector<double> distances_to_surface(const std::vector<Vec3>& points, const IndexedMesh& surface);
 
+// The nearest place of a surface: its triangle, how much each corner has in it, and how far it is.
+struct SurfacePlace {
+    std::uint32_t triangle{UINT32_MAX};  // none: no triangle was allowed
+    std::array<double, 3> share{};
+    double distance{};
+};
+// Which triangles a point may ask: those of its own group, and those whose normal agrees with it. Empty: any.
+struct SurfaceFilter {
+    std::vector<std::int32_t> point_group, triangle_group;  // both or none
+    std::vector<Vec3> point_normal;                         // units
+    double min_cosine{-1};
+};
+std::vector<SurfacePlace> nearest_places(const std::vector<Vec3>& points, const IndexedMesh& surface, const SurfaceFilter& filter = {});
+
+// The distance with a side: below 0 behind the surface, by the normal of the nearest place (face, edge or corner; Baerentzen
+// and Aanaes 2005). A surface may be several closed shells that go into each other: a point is inside when one of them holds it,
+// as deep as in the deepest of them; a closed shell turned inside out is a hollow. Round open shells below 0 is only the back.
+std::vector<double> signed_distances(const std::vector<Vec3>& points, const IndexedMesh& surface);
+
 struct LodOptions {
     std::vector<double> ratios;        // strictly decreasing, each in (0, 1]
     SimplifyOptions simplify;          // target_triangles and target_ratio are ignored; each level uses its ratio

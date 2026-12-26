@@ -30,6 +30,8 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
   `import.fbx` reads an FBX of any right-handed axes and unit into such a document and names what it could not take.
 - **Measures on a mesh:** `geometry.thickness` (way to the next surface behind and in front of every polygon) and
   `geometry.distance` (every vertex to the surface of another mesh), from and to `.uzsource` documents.
+- **Two pieces:** `geometry.distance --signed` says how much of a piece lies behind the surface of another one: how many
+  vertices, how deep, in which places, and how many faces cross.
 - **Edits of a finished mesh:** `geometry.clay` draws a form in plain clay from fixed cameras, on the processor, in one sheet.
   `geometry.compare` follows every vertex of a mesh through an edit, inside a region (`uzasset.region/1`) and outside it, and shows both forms.
 - **Blend:** `export.blend` writes a `.blend` (meshes, UV, colours, normals, materials with linked pictures, skeleton, weights, clips

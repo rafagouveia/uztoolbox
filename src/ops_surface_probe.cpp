@@ -2,8 +2,10 @@
 // its faces or its vertices. uv.audit: the verdict on the UV of a source document; it writes nothing.
 #include "uzasset/bake.hpp"
 #include "uzasset/geometry.hpp"
+#include "uzasset/layers.hpp"
 #include "uzasset/operation_families.hpp"
 #include "uzasset/source_ops.hpp"
+#include "uzasset/surface_edit.hpp"
 #include "uzasset/uv_audit.hpp"
 
 #include <algorithm>
@@ -78,6 +80,40 @@ Json thickness(fbx::Mesh& mesh, double offset, double miss) {
     set_attribute(mesh, "thickness", fbx::Attribute::Domain::face, std::move(inward));
     set_attribute(mesh, "opening", fbx::Attribute::Domain::face, std::move(outward));
     return row;
+}
+
+// What of a mesh lies behind the other surface: how many vertices, how deep, and in which patches, the deepest first.
+Json behind(const fbx::Mesh& mesh, const std::vector<double>& d) {
+    const JoinedPlaces places = join_places(mesh);
+    std::vector<std::uint8_t> under(places.size());
+    std::size_t count = 0;
+    for (std::size_t v = 0; v < d.size(); ++v)
+        if (d[v] < 0) under[places.place[v]] = 1, ++count;
+    struct Patch {
+        std::size_t vertices{};
+        std::uint32_t deepest{};
+    };
+    std::vector<Patch> patches;
+    for (std::uint32_t p = 0; p < places.size(); ++p) {
+        if (under[p] != 1) continue;
+        Patch patch{0, places.vertex[p]};
+        std::vector<std::uint32_t> open{p};
+        under[p] = 2;
+        while (!open.empty()) {
+            const std::uint32_t q = open.back();
+            open.pop_back();
+            ++patch.vertices;
+            if (d[places.vertex[q]] < d[patch.deepest]) patch.deepest = places.vertex[q];
+            for (std::uint32_t i = places.start[q]; i < places.start[q + 1]; ++i)
+                if (under[places.next[i]] == 1) under[places.next[i]] = 2, open.push_back(places.next[i]);
+        }
+        patches.push_back(patch);
+    }
+    std::sort(patches.begin(), patches.end(), [&](const Patch& a, const Patch& b) { return d[a.deepest] != d[b.deepest] ? d[a.deepest] < d[b.deepest] : a.deepest < b.deepest; });
+    Json rows = Json::array();
+    for (std::size_t i = 0; i < std::min<std::size_t>(patches.size(), 20); ++i)
+        rows.push_back({{"vertices", patches[i].vertices}, {"deepest_mm", -d[patches[i].deepest] * 1000}, {"vertex", patches[i].deepest}, {"at", mesh.positions[patches[i].deepest]}});
+    return {{"vertices", count}, {"deepest_mm", patches.empty() ? 0.0 : -d[patches[0].deepest] * 1000}, {"patches", patches.size()}, {"deepest_patches", std::move(rows)}};
 }
 
 template <class T> std::optional<T> given(const Json& p, const char* name) { return p.at(name).is_null() ? std::optional<T>{} : p.at(name).get<T>(); }
@@ -184,14 +220,36 @@ Result run_probe(const std::string& operation, const Json& p, const std::map<std
         const fbx::Scene other = read_scene(sources.at("against"), "against", source_files);
         IndexedMesh target;
         for (const fbx::Mesh& mesh : other.meshes) add_triangles(mesh, target);
+        const bool with_side = p.at("signed").get<bool>();
+        options = {{"signed", with_side}};
         for (fbx::Mesh& mesh : scene.meshes) {
             std::vector<Vec3> points;
             for (const auto& q : mesh.positions) points.push_back(point(q));
-            std::vector<double> d = distances_to_surface(points, target);
-            meshes.push_back({{"mesh", mesh.name}, {"vertices", d.size()}, {"distance_m", spread(d)}});
+            if (!with_side) {
+                std::vector<double> d = distances_to_surface(points, target);
+                meshes.push_back({{"mesh", mesh.name}, {"vertices", d.size()}, {"distance_m", spread(d)}});
+                set_attribute(mesh, "distance", fbx::Attribute::Domain::vertex, std::move(d));
+                continue;
+            }
+            std::vector<double> d = signed_distances(points, target);
+            // Faces can cross where no vertex lies behind: they are counted by themselves.
+            IndexedMesh both = target;
+            add_triangles(mesh, both);
+            std::vector<std::uint32_t> side(both.triangles.size());
+            std::fill(side.begin() + static_cast<std::ptrdiff_t>(target.triangles.size()), side.end(), 1u);
+            const LayerCrossingReport crossed = layer_crossings(both, side);
+            meshes.push_back({{"mesh", mesh.name}, {"vertices", d.size()}, {"distance_m", spread(d)}, {"behind", behind(mesh, d)}, {"crossing_faces", {{"pairs", crossed.cross_layer_pairs}, {"complete", !crossed.incomplete}}}});
             set_attribute(mesh, "distance", fbx::Attribute::Domain::vertex, std::move(d));
         }
         limitations = {"Vertices are measured, not the middle of the faces; all meshes of the other document count as one surface."};
+        if (with_side) {
+            // Points at one place are one here, or every seam would be an open edge.
+            Mesh soup;
+            for (const auto& t : target.triangles) soup.triangles.push_back({{target.positions[t[0]], target.positions[t[1]], target.positions[t[2]]}, {}});
+            const std::size_t open = validate(weld(soup)).boundary_edges;
+            limitations.push_back(open ? "The other surface has " + std::to_string(open) + " open edges: below 0 means behind its nearest place, which is not always inside."
+                                       : "The other surface is closed: below 0 means inside; of shells that go into each other, inside any of them.");
+        }
     }
     const std::string bytes = fbx::serialize_scene(scene);
     fs::create_directories(out);
@@ -218,7 +276,8 @@ Family surface_probe_family() {
               notes, true,
               "How thick a mesh is at every face, and how far the next surface is in front of it: the document again as measured.uzsource, with the face attributes thickness and opening in metres",
               {"uzsource"}},
-             {"geometry.distance", 1, {"input", "against"}, {}, notes, true,
+             {"geometry.distance", 1, {"input", "against"},
+              {boolean_parameter("signed", "--signed", "With the side: below 0 behind the other surface; the report says how many vertices lie there, how deep and where, and how many pairs of faces cross")}, notes, true,
               "The distance of every vertex to the nearest point of the surface of another document: the first document again as measured.uzsource, with the vertex attribute distance in metres",
               {"uzsource", "uzsource"}},
              {"uv.audit", 1, {"input"},

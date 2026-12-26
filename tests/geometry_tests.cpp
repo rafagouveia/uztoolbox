@@ -1426,6 +1426,32 @@ void write_probe_scenes(const std::filesystem::path& folder) {
     auto higher = positions;
     higher[14][2] += 0.1;
     write("moved.uzsource", higher, faces);
+    auto inward = positions;  // the last corner of the upper box, 0.1 m towards its middle on every axis
+    for (int k = 0; k < 3; ++k) {
+        double middle = 0;
+        for (std::size_t v = 8; v < 16; ++v) middle += positions[v][k] / 8;
+        inward[14][k] += positions[14][k] > middle ? -0.1 : 0.1;
+    }
+    write("inward.uzsource", inward, faces);
+    // A box of 1 m with a box of 0.5 m through its top and a hollow of 0.2 m (a box turned inside out) low in it.
+    std::vector<std::array<double, 3>> shells;
+    std::vector<std::array<int, 4>> skins;
+    const auto box = [&](double x, double y, double z, double size, bool hollow) {
+        const int b = static_cast<int>(shells.size());
+        for (const double h : {z, z + size})
+            for (const auto& c : {std::array{0.0, 0.0}, std::array{1.0, 0.0}, std::array{1.0, 1.0}, std::array{0.0, 1.0}}) shells.push_back({x + c[0] * size, y + c[1] * size, h});
+        for (std::size_t f = 0; f < 6; ++f) {
+            std::array<int, 4> q{b + faces[f][0], b + faces[f][1], b + faces[f][2], b + faces[f][3]};
+            if (hollow) std::swap(q[1], q[3]);
+            skins.push_back(q);
+        }
+    };
+    box(0, 0, 0, 1, false);
+    box(0.4, 0.4, 0.75, 0.5, false);
+    box(0.4, 0.4, 0.1, 0.2, true);
+    write("nested.uzsource", shells, skins);
+    // In the big box, 0.05 m beside the small one; in both; in the hollow; outside, 0.5 m over the big one.
+    write("probe.uzsource", {{0.35, 0.5, 0.8}, {0.5, 0.5, 0.75 + 0.05}, {0.5, 0.5, 0.2}, {0.0, 0.0, 1.5}}, {{0, 1, 2, 3}});
     auto other = faces;
     std::swap(other[0], other[1]);
     write("other.uzsource", positions, other);

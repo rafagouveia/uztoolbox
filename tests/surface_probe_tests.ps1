@@ -36,6 +36,21 @@ try {
     # The square is 3 m up over the boxes, whose top is at 0.9 m; one of its corners lies 1 m outside them.
     Check ($d.vertices -eq 4 -and (Near $d.distance_m.min 2.1) -and (Near $d.distance_m.max ([Math]::Sqrt(2.1 * 2.1 + 1)))) 'the distances of the square'
 
+    # With the side: the boxes with one corner pushed inwards by 0.1 m on every axis, against the whole ones: that corner lies inside, the others on the skin.
+    $moved = Join-Path $work 'moved.uzsource'
+    Check ((Op @('geometry.distance', '--source', "input=$(Join-Path $work 'inward.uzsource')", '--source', "against=$boxes", '--signed', '--output-dir', (Join-Path $work 's'))) -eq 0) "the signed distance runs: $said"
+    $d = (Report 's').summary.meshes[0]
+    Check ($d.behind.vertices -eq 1 -and $d.behind.patches -eq 1 -and $d.behind.deepest_patches[0].vertex -eq 14) "one vertex lies inside: $($d.behind | ConvertTo-Json -Compress -Depth 5)"
+    Check ((Near $d.behind.deepest_mm 100) -and (Near $d.distance_m.min (-0.1))) 'and is 0.1 m deep'
+    Check ((Report 's').limitations[1] -match 'closed') 'the report says that the other surface is closed'
+    # Two shells in each other: a corner of the small box lies 0.1 m under the skin of one shell, and nearer to the other that it is outside of.
+    Check ((Op @('geometry.distance', '--source', "input=$(Join-Path $work 'probe.uzsource')", '--source', "against=$(Join-Path $work 'nested.uzsource')", '--signed', '--output-dir', (Join-Path $work 'r'))) -eq 0) "shells in each other: $said"
+    $d = (Report 'r').summary.meshes[0]
+    Check ($d.behind.vertices -eq 2 -and (Near $d.behind.deepest_mm 200) -and (Near $d.distance_m.max 0.5)) "inside the one, outside the other, and in the hollow: $($d | ConvertTo-Json -Compress -Depth 5)"
+    Check ((Op @('geometry.distance', '--source', "input=$moved", '--source', "against=$boxes", '--signed', '--output-dir', (Join-Path $work 't'))) -eq 0) "the other way round: $said"
+    $d = (Report 't').summary.meshes[0]
+    Check ($d.behind.vertices -eq 0 -and (Near $d.distance_m.max 0.1) -and $d.crossing_faces.complete) 'the raised corner lies outside'
+
     Check ((Op @('geometry.thickness', $boxes, '--output-dir', (Join-Path $work 'a'))) -ne 0 -and $said -match 'already exists') 'an existing directory is refused'
     Check ((Op @('geometry.thickness', $boxes, '--miss', '0', '--output-dir', (Join-Path $work 'd'))) -ne 0) 'a reach of nothing is refused'
     Check (-not (Test-Path -LiteralPath (Join-Path $work 'd'))) 'a refused call writes nothing'

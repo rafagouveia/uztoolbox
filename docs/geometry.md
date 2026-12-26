@@ -241,6 +241,12 @@ Run with `UzAsset3D op <name> ...`, as jobs or MCP `<name>_submit`; tested by
   (2e-5) beside the middle of the polygon; `--miss` (9) stands where nothing is met. Two-sided, no gate.
 - `geometry.distance` (`input`, `against`, both `.uzsource`; writes `measured.uzsource`): per vertex of `input` the shortest
   way to the surface of `against`, in metres, as a vertex attribute `distance`, with percentiles in the report. No gate.
+  `--signed`: below 0 where the vertex lies behind that surface, by the normal of the nearest place (of the face, the edge or
+  the corner). The report then says under `behind` how many vertices lie there, how deep the deepest is and where (`deepest_patches`:
+  vertices that hang together, the deepest first), and under `crossing_faces` how many pairs of faces cross, which also
+  happens where no vertex lies behind. On a closed surface behind is inside; a piece of several closed shells that go into
+  each other holds a point when one shell does, and a shell turned inside out is a hollow. On an open surface behind is only
+  the back of the nearest place, and the report says so.
 - `geometry.lod_chain`: writes every requested LOD with per-level measured distance,
   topology and UV-defect checks. Uses the same UV guard options, defaults and
   report fields as `geometry.simplify`, including the independent residual guard

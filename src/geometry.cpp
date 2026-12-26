@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1364,6 +1365,183 @@ std::vector<double> distances_to_surface(const std::vector<Vec3>& points, const 
     std::vector<double> d(points.size());
     parallel_for(points.size(), std::max(1u, std::thread::hardware_concurrency()), [&](std::size_t i) { d[i] = nearest_distance(bvh, surface, points[i]); });
     return d;
+}
+
+std::vector<SurfacePlace> nearest_places(const std::vector<Vec3>& points, const IndexedMesh& surface, const SurfaceFilter& filter) {
+    check_mesh(surface);
+    if (filter.point_group.empty() != filter.triangle_group.empty() || (!filter.point_group.empty() && (filter.point_group.size() != points.size() || filter.triangle_group.size() != surface.triangles.size())) ||
+        (!filter.point_normal.empty() && filter.point_normal.size() != points.size()))
+        throw std::invalid_argument("the filter must name every point and every triangle");
+    const auto target = area_triangles(surface, nullptr);
+    if (target.empty()) throw std::invalid_argument("the surface needs a positive-area triangle");
+    for (const Vec3& p : points)
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) throw std::invalid_argument("nonfinite point");
+    const Bvh bvh(surface.positions, surface.triangles, target);
+    std::vector<SurfacePlace> out(points.size());
+    parallel_for(points.size(), std::max(1u, std::thread::hardware_concurrency()), [&](std::size_t i) {
+        const Vec3& p = points[i];
+        SurfacePlace& to = out[i];
+        double best = std::numeric_limits<double>::infinity();
+        Vec3 at{};
+        std::uint32_t stack[128];
+        int top = 0;
+        stack[top++] = 0;
+        while (top) {
+            const Bvh::Node& node = bvh.nodes[stack[--top]];
+            if (box_distance2(node.box, p) > best) continue;
+            if (node.count) {
+                for (std::uint32_t k = node.start; k < node.start + node.count; ++k) {
+                    const std::uint32_t id = bvh.order[k];
+                    const auto& t = surface.triangles[id];
+                    const Vec3 &a = surface.positions[t[0]], &b = surface.positions[t[1]], &c = surface.positions[t[2]];
+                    if (!filter.point_group.empty() && filter.point_group[i] != filter.triangle_group[id]) continue;
+                    if (!filter.point_normal.empty()) {
+                        const Vec3 n = cross(sub(b, a), sub(c, a));
+                        if (dot(n, filter.point_normal[i]) < filter.min_cosine * std::sqrt(dot(n, n))) continue;
+                    }
+                    const Vec3 q = closest_on_triangle(p, a, b, c), d = sub(p, q);
+                    const double far = dot(d, d);
+                    if (far < best || (far == best && id < to.triangle)) best = far, to.triangle = id, at = q;  // equal ways: the lowest number
+                }
+            } else {
+                if (top + 2 > 128) throw std::runtime_error("bounding volume hierarchy deeper than supported");
+                const bool left_first = box_distance2(bvh.nodes[node.left].box, p) < box_distance2(bvh.nodes[node.right].box, p);
+                stack[top++] = left_first ? node.right : node.left;
+                stack[top++] = left_first ? node.left : node.right;
+            }
+        }
+        if (to.triangle == UINT32_MAX) return;
+        to.distance = std::sqrt(best);
+        const auto& t = surface.triangles[to.triangle];
+        const Vec3 &a = surface.positions[t[0]], &b = surface.positions[t[1]], &c = surface.positions[t[2]];
+        const Vec3 n = cross(sub(b, a), sub(c, a));
+        const double whole = dot(n, n);
+        to.share = {dot(n, cross(sub(c, b), sub(at, b))) / whole, dot(n, cross(sub(a, c), sub(at, c))) / whole, dot(n, cross(sub(b, a), sub(at, a))) / whole};
+        double sum = 0;
+        for (double& s : to.share) s = s < 1e-9 ? 0.0 : s, sum += s;
+        for (double& s : to.share) s /= sum;
+    });
+    return out;
+}
+
+namespace {
+
+// The first vertex at the place of each vertex: a seam is no edge of the surface.
+std::vector<std::uint32_t> first_at_place(const IndexedMesh& surface) {
+    std::vector<std::uint32_t> order(surface.positions.size()), same(surface.positions.size());
+    for (std::uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+    const auto key = [&](std::uint32_t i) { return std::tie(surface.positions[i].x, surface.positions[i].y, surface.positions[i].z); };
+    std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return key(a) < key(b); });
+    for (std::size_t i = 0; i < order.size(); ++i) same[order[i]] = i && key(order[i]) == key(order[i - 1]) ? same[order[i - 1]] : order[i];
+    return same;
+}
+
+// The distance with the side of the nearest place alone.
+std::vector<double> nearest_side(const std::vector<Vec3>& points, const IndexedMesh& surface, const std::vector<std::uint32_t>& same) {
+    const std::vector<SurfacePlace> places = nearest_places(points, surface);
+    const auto unit = [](const Vec3& v) {
+        const double n = std::sqrt(dot(v, v));
+        return n > 0 ? mul(v, 1 / n) : Vec3{};
+    };
+    std::vector<Vec3> face(surface.triangles.size()), corner(surface.positions.size());
+    std::unordered_map<std::uint64_t, Vec3> edge;
+    edge.reserve(surface.triangles.size() * 2);
+    for (std::size_t f = 0; f < surface.triangles.size(); ++f) {
+        const auto& t = surface.triangles[f];
+        const Vec3 p[3] = {surface.positions[t[0]], surface.positions[t[1]], surface.positions[t[2]]};
+        face[f] = unit(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 a = unit(sub(p[(k + 1) % 3], p[k])), b = unit(sub(p[(k + 2) % 3], p[k]));
+            Vec3& to = corner[same[t[k]]];
+            to = add(to, mul(face[f], std::acos(std::clamp(dot(a, b), -1.0, 1.0))));
+            Vec3& side = edge[edge_key(same[t[k]], same[t[(k + 1) % 3]])];
+            side = add(side, face[f]);
+        }
+    }
+    std::vector<double> out(points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const SurfacePlace& s = places[i];
+        if (s.triangle == UINT32_MAX) throw std::invalid_argument("a point has no place on the surface");
+        const auto& t = surface.triangles[s.triangle];
+        int on = 0, first = -1, second = -1;
+        Vec3 at{};
+        for (int k = 0; k < 3; ++k) {
+            at = add(at, mul(surface.positions[t[k]], s.share[k]));
+            if (s.share[k] > 0) ++on, (first < 0 ? first : second) = k;
+        }
+        const Vec3& normal = on == 3 ? face[s.triangle] : on == 2 ? edge.at(edge_key(same[t[first]], same[t[second]])) : corner[same[t[first]]];
+        out[i] = dot(sub(points[i], at), normal) < 0 ? -s.distance : s.distance;
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<double> signed_distances(const std::vector<Vec3>& points, const IndexedMesh& surface) {
+    const std::vector<std::uint32_t> same = first_at_place(surface);
+    std::vector<double> out = nearest_side(points, surface, same);
+
+    std::vector<std::uint32_t> shell(same.size());
+    for (std::uint32_t v = 0; v < shell.size(); ++v) shell[v] = v;
+    const auto root = [&](std::uint32_t v) {
+        while (shell[v] != v) v = shell[v] = shell[shell[v]];
+        return v;
+    };
+    for (const auto& t : surface.triangles)
+        for (int k = 1; k < 3; ++k) {
+            const std::uint32_t a = root(same[t[0]]), b = root(same[t[k]]);
+            if (a != b) shell[std::max(a, b)] = std::min(a, b);
+        }
+    std::map<std::uint32_t, std::vector<std::uint32_t>> shells;
+    for (std::uint32_t f = 0; f < surface.triangles.size(); ++f) shells[root(same[surface.triangles[f][0]])].push_back(f);
+    if (shells.size() == 1) return out;
+
+    std::vector<int> turns(points.size());
+    std::vector<double> depth(points.size());
+    for (const auto& [name, faces] : shells) {
+        // Closed: every edge is gone along as often one way as the other.
+        std::unordered_map<std::uint64_t, int> edges;
+        std::unordered_map<std::uint32_t, std::uint32_t> named;
+        IndexedMesh part;
+        double volume = 0;
+        const Vec3 middle = surface.positions[name];
+        for (const std::uint32_t f : faces) {
+            std::array<std::uint32_t, 3> t{};
+            for (int k = 0; k < 3; ++k) {
+                const std::uint32_t a = same[surface.triangles[f][k]], b = same[surface.triangles[f][(k + 1) % 3]];
+                if (a != b) edges[edge_key(a, b)] += a < b ? 1 : -1;
+                const auto [at, is_new] = named.try_emplace(a, static_cast<std::uint32_t>(part.positions.size()));
+                if (is_new) part.positions.push_back(surface.positions[a]);
+                t[k] = at->second;
+            }
+            part.triangles.push_back(t);
+            part.material_domain.push_back(0);
+            volume += dot(sub(part.positions[t[0]], middle), cross(sub(part.positions[t[1]], middle), sub(part.positions[t[2]], middle)));
+        }
+        if (volume == 0 || std::any_of(edges.begin(), edges.end(), [](const auto& e) { return e.second != 0; })) continue;
+        Vec3 low = part.positions[0], high = low;
+        for (const Vec3& p : part.positions) {
+            low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+            high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+        }
+        std::vector<std::uint32_t> who;
+        std::vector<Vec3> near;
+        for (std::uint32_t i = 0; i < points.size(); ++i) {
+            const Vec3& p = points[i];
+            if (p.x > low.x && p.x < high.x && p.y > low.y && p.y < high.y && p.z > low.z && p.z < high.z) who.push_back(i), near.push_back(p);
+        }
+        if (who.empty()) continue;
+        std::vector<std::uint32_t> own(part.positions.size());
+        for (std::uint32_t v = 0; v < own.size(); ++v) own[v] = v;
+        const std::vector<double> d = nearest_side(near, part, own);
+        for (std::size_t i = 0; i < who.size(); ++i) {
+            if (volume > 0 && d[i] < 0) ++turns[who[i]], depth[who[i]] = std::max(depth[who[i]], -d[i]);
+            if (volume < 0 && d[i] > 0) --turns[who[i]];
+        }
+    }
+    for (std::size_t i = 0; i < out.size(); ++i)
+        if (turns[i] > 0) out[i] = -depth[i];
+    return out;
 }
 
 DegenerateCollapseReport collapse_degenerate_triangles(IndexedMesh& m, double epsilon_m2) {
