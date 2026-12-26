@@ -11,6 +11,9 @@ cbuffer Frame : BLOCK(0) {
     float floorFill;    float normalBias;      float shadowBias;  float shadowTexel;
     float4 floorRect;                          // contact shadow plane: centre x, centre z, height, width
     float4 skinSpread;                         // light that spreads in skin: metres of one pixel (0: it does not); where the camera looks, along viewDir; a part of the reach
+    float4 gather;                             // one of the many small lamps of a studio (renderer_studio.cpp): 1, the picture stays linear; the shine of skin; how far a mirror is blunted, squared; its part in the shine of what is not skin
+    float4 bands;                              // HAIR_BANDS of hair.hlsli
+    float4 lamp;                               // and more of it: 1 in the one picture of a round that has what glows by itself; how bright its window stands in the eyes; how strong it is on hair; how far it reaches round the form of skin
 };
 cbuffer Object : BLOCK(1) {
     float4 baseColor;
@@ -18,7 +21,7 @@ cbuffer Object : BLOCK(1) {
     float metallic;     float roughness;       uint maps;         uint boneBase;
     float4 lineColor;                          // lines, blur direction (xy) and image channel mask
 };
-static const uint MAP_COLOR = 1, MAP_NORMAL = 2, MAP_ORM = 4, MAP_AO = 8, MAP_EMISSIVE = 16, MAP_SKIN = 32, MAP_TILED = 64, MAP_EYE = 128, MAP_HAIR = 256, MAP_STRAND = 4096;
+static const uint MAP_COLOR = 1, MAP_NORMAL = 2, MAP_ORM = 4, MAP_AO = 8, MAP_EMISSIVE = 16, MAP_SKIN = 32, MAP_TILED = 64, MAP_EYE = 128, MAP_HAIR = 256, MAP_STRAND = 4096, MAP_OVER = 8192, MAP_THIN = 16384;
 static const float PI = 3.14159265358979;
 
 struct Bone { float4 r0, r1, r2; };
@@ -75,6 +78,7 @@ float3 faced(VertexIn v) {
     return normalize(place(m, float4(v.normal, 0)));
 }
 float3 encode(float3 c) {
+    [branch] if (gather.x > 0) return max(c, 0);
     c = saturate(c);
     return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(max(c, 1e-6), 1 / 2.4) - 0.055;
 }
@@ -95,6 +99,7 @@ Lit VSLit(VertexIn v) {
 float keyShadow(float4 at) {
     float3 p = float3(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5, at.z + shadowBias);
     if (any(p.xy < 0) || any(p.xy > 1) || p.z > 1) return 1;
+    [branch] if (gather.x > 0) return dot(p.z <= shadowMap.GatherRed(bilinear, p.xy), .25);   // hard: the many lamps make it soft
     float2 d = shadowMap.SampleLevel(bilinear, p.xy, 0).xy;   // mean and deviation of the depth
     if (p.z <= d.x) return 1;
     float gap = p.z - d.x, variance = d.y * d.y;
@@ -117,24 +122,30 @@ float3 eye_in_studio(Lit i, float3 n) {
     const float3 wet = eye_white(e, n, relief);
     float3 light = colour / PI * keyIrradiance * seen * eye_matt(e, n, relief, keyDir) * lerp(hollow, 1, .5);
     light += lerp(floorFill, sky, n.y * .5 + .5) * colour * hollow;
-    light += keyIrradiance * lerp(.35, 1, seen) * hollow * eye_shine(wet, viewDir, keyDir, lerp(.17, .10, e.iris));   // the lid never takes the whole window away
+    light += keyIrradiance * lerp(.35, 1, seen) * hollow * eye_shine(wet, viewDir, keyDir, max(lerp(.17, .10, e.iris), sqrt(sqrt(gather.z))));   // the lid never takes the whole window away
     // the window of the studio: a light that only the eye mirrors, over the shoulder of the viewer, as a photographer sets it; without it an eye under a brow looks dull
     const float3 r = reflect(-viewDir, n), right = normalize(cross(float3(0, 1, 0), viewDir));
     const float2 off = abs(float2(dot(r, right), dot(r, cross(viewDir, right))) - float2(-.34, .36)) - float2(.10, .14);
-    light += keyIrradiance * .16 * (1 - smoothstep(-.02, .03, max(off.x, off.y))) * step(0, dot(r, viewDir)) * e.iris * hollow;
+    light += (gather.x > 0 ? 0 : keyIrradiance * .16) * (1 - smoothstep(-.02, .03, max(off.x, off.y))) * step(0, dot(r, viewDir)) * e.iris * hollow;
+    [branch] if (lamp.y > 0) {   // in a portrait it is the panel itself, tall, drawn in from the edge of the iris to where it is seen
+        const float2 panel = abs(float2(dot(r, right), dot(r, cross(viewDir, right))) - float2(sign(dot(keyDir, right)) * .40, .40)) - float2(.12, .19);
+        light += keyIrradiance * lamp.y * (1 - smoothstep(-.03, .04, max(panel.x, panel.y))) * step(0, dot(r, viewDir)) * e.iris * lerp(hollow, 1, .5);
+    }
     return light + eye_mirror(n, viewDir) * lerp(floorFill, sky, smoothstep(-.1, .6, reflect(-viewDir, n).y)) * hollow;
 }
 Strand strand_of(float2 uv) { const float2 p = ormMap.Sample(aniso, uv).gb; const Strand s = {p.x, p.y}; return s; }
 float3 hair_in_studio(Lit i, float3 n, float3 colour) {
+    float key = keyIrradiance;
+    [branch] if (gather.x > 0) { key = lamp.z; HAIR_BANDS = bands.xyz; }
     [branch] if (maps & MAP_STRAND) {
         const Strand s = strand_of(i.uv);
         const float3 t = normalize(i.tangent.xyz);
         const float deep = maps & MAP_AO ? aoMap.Sample(aniso, i.uv).r : 1;
-        return keyIrradiance * keyShadow(i.shadow) * hair_lamp_strand(t, n, viewDir, keyDir, colour, roughness, s, lineColor) + lerp(floorFill, sky, n.y * .5 + .5) * colour * deep
+        return key * keyShadow(i.shadow) * hair_lamp_strand(t, n, viewDir, keyDir, colour, roughness, s, lineColor) + lerp(floorFill, sky, n.y * .5 + .5) * colour * deep
              + hair_round_strand(t, n, viewDir, floorFill, sky, deep, s, lineColor);
     }
     const float hollow = maps & MAP_AO ? aoMap.Sample(aniso, i.uv).r : 1;
-    return keyIrradiance * keyShadow(i.shadow) * hair_lamp(normalize(i.tangent.xyz), n, viewDir, keyDir, colour, roughness, hair_own(i.uv)) + lerp(floorFill, sky, n.y * .5 + .5) * colour * hollow;
+    return key * keyShadow(i.shadow) * hair_lamp(normalize(i.tangent.xyz), n, viewDir, keyDir, colour, roughness, hair_own(i.uv)) + lerp(floorFill, sky, n.y * .5 + .5) * colour * hollow;
 }
 
 // Of a skin material without repeating stone, lineColor: 1 when all of it is skin, whatever its colour is; how often its fine relief repeats over the sheet; how strong that is; 1 and more: it has a picture of its parts, and the rest is how
@@ -205,19 +216,19 @@ float3 skin_bent(Lit i, float3 flat_, float2 m) {
     const float3 t = normalize(i.tangent.xyz), b = normalize(cross(normalize(i.normal), t) * i.tangent.w);
     return normalize((t * m.x + b * m.y) * (dot(i.normal, flat_) < 0 ? -1 : 1) + flat_ * sqrt(saturate(1 - dot(m, m))));
 }
-static const float SKIN_SKY = .15, SKIN_FLOOR = .08, SKIN_SHEEN = 3.6, SKIN_CRISP = 2.2;   // the light from round about that skin gets there: three times that of other things, or its shade is black and it looks like plastic (owner 2026-12-26)
+static const float SKIN_SKY = gather.x > 0 ? sky : .15, SKIN_FLOOR = gather.x > 0 ? floorFill : .08, SKIN_SHEEN = gather.x > 0 ? gather.y : 3.6, SKIN_CRISP = 2.2;   // the light from round about that skin gets there: three times that of other things, or its shade is black and it looks like plastic (owner 2026-12-26)
 static const float3 SKIN_DETAIL = float3(.63, .98, 1.15);   // how much of the fine relief is seen in the light of each colour: red has gone the farthest
 float skin_lamp(float3 n, float seen) { return keyIrradiance * seen * saturate((dot(n, keyDir) + .12) / 1.12) + PI * lerp(SKIN_FLOOR, SKIN_SKY, n.y * .5 + .5); }
 float3 skin_in_studio(Lit i, float3 flat_, float3 n, float3 colour, float rough, float hollow) {
     const float mirrors = skin_mirrors(i.uv);
-    const float seen = keyShadow(i.shadow), usual = keyIrradiance + PI * SKIN_SKY, meant = .9 * (keyIrradiance + PI * sky);
+    const float seen = keyShadow(i.shadow), usual = gather.x > 0 ? 1 : keyIrradiance + PI * SKIN_SKY, meant = gather.x > 0 ? 1 : .9 * (keyIrradiance + PI * sky);
     float3 falls = skin_wrapped(n, flat_, keyDir);
     falls = lerp(falls, skin_grey(falls), .75 * smoothstep(.05, .55, dot(flat_, keyDir)));   // the red of the flesh belongs to the edge of the shade, not to the lit side
     float3 light = keyIrradiance * falls * skin_edge(seen) + PI * lerp(SKIN_FLOOR, SKIN_SKY, n.y * .5 + .5) * skin_edge(hollow);
     float3 bright = n;
     [branch] if (skinSpread.x > 0) {
         const float3 smooth_ = maps & MAP_NORMAL ? skin_bent(i, flat_, relief_smooth(i.uv)) : flat_;
-        const float3 fine = lerp(1, clamp(skin_lamp(n, seen) / skin_lamp(smooth_, seen), .3, 2), SKIN_DETAIL);
+        const float3 fine = lerp(1, clamp(skin_lamp(n, seen) / max(skin_lamp(smooth_, seen), 1e-6), .3, 2), SKIN_DETAIL);
         bright = normalize(smooth_ + (n - smooth_) * SKIN_CRISP);
         const float deep = dot(i.at, viewDir) - skinSpread.y;
         const float4 under = under_near(underSkin, int2(i.clip.xy), deep);
@@ -248,7 +259,7 @@ float4 PSUnder(Lit i, bool front : SV_IsFrontFace) : SV_Target {
         n = skin_bent(i, flat_, relief_smooth(i.uv));
     }
     if (maps & MAP_AO) hollow = aoMap.Sample(aniso, i.uv).r;
-    const float3 wrap = SKIN_WRAP * .3;      // most of the way round a form is now the spreading itself
+    const float3 wrap = SKIN_WRAP * (gather.x > 0 ? lamp.w : .3);      // most of the way round a form is now the spreading itself
     const float3 falls = saturate((dot(n, keyDir) + wrap) / (1 + wrap));
     const float3 light = keyIrradiance * (falls * keyShadow(i.shadow) + light_through(i.at, flat_)) + PI * lerp(SKIN_FLOOR, SKIN_SKY, n.y * .5 + .5) * hollow;
     return float4(light, dot(i.at, viewDir) - skinSpread.y);
@@ -277,6 +288,8 @@ float4 PSLit(Lit i, bool front : SV_IsFrontFace) : SV_Target {
     float3 bend = max(abs(ddx(geometric)), abs(ddy(geometric)));
     rough = min(max(rough, 0.0525) + max(bend.x, max(bend.y, bend.z)), 1);
 
+    [branch] if (gather.x > 0) rough = sqrt(sqrt(rough * rough * rough * rough + gather.z));
+
     float3 diffuse = albedo.rgb * (1 - metal), f0 = lerp(0.04, albedo.rgb, metal);
     float3 h = normalize(keyDir + viewDir);
     float nl = saturate(dot(n, keyDir)), nv = saturate(dot(n, viewDir)), nh = saturate(dot(n, h)), vh = saturate(dot(viewDir, h));
@@ -286,10 +299,18 @@ float4 PSLit(Lit i, bool front : SV_IsFrontFace) : SV_Target {
     float fresnel = exp2((-5.55473 * vh - 6.98316) * vh);
     float3 F = f0 * (1 - fresnel) + fresnel;
     float3 key = keyIrradiance * nl * keyShadow(i.shadow);
+    [branch] if (gather.x > 0) { key *= lerp(1, occlusion, .6); F *= gather.w; }   // hollows that are finer than the shadows
     float3 color = key * (diffuse / PI + D * V * F) + lerp(floorFill, sky, n.y * 0.5 + 0.5) * diffuse * occlusion;
     [branch] if (maps & MAP_SKIN) color = lerp(color, skin_in_studio(i, geometric, n, albedo.rgb, rough, occlusion), skin_here(albedo.rgb, metal));
+    [branch] if (maps & MAP_THIN) {   // a membrane before a lamp of the studio, where its colour is that of flesh and not of the bones in it; lineColor.x: how much comes through
+        const float before = shadowMap.SampleLevel(bilinear, float2(i.shadow.x * .5 + .5, .5 - i.shadow.y * .5), 0).x, metre = length(float3(lightViewProj._m02, lightViewProj._m12, lightViewProj._m22));
+        const float flesh = smoothstep(.45, .75, 1 - albedo.g / max(albedo.r, 1e-4));
+        color += keyIrradiance / PI * lineColor.x * flesh * saturate(-dot(geometric, keyDir)) * exp(-max(i.shadow.z - before, 0) / metre / .008) * albedo.rgb * sqrt(saturate(albedo.rgb / max(albedo.r, 1e-4)));
+    }
     float3 glow = emissive;
     if (maps & MAP_EMISSIVE) glow *= emissiveMap.Sample(aniso, i.uv).rgb;
+    [branch] if (gather.x > 0) glow *= lamp.x;   // once, not with every lamp
+    [branch] if (maps & MAP_OVER) return float4(encode(color + glow), gather.x > 0 ? albedo.a : 1 - encode((1 - albedo.a).xxx).x);   // alpha is told for linear light; this picture is encoded already
     return float4(encode(color + glow), 1);
 }
 
@@ -397,6 +418,21 @@ float4 picture(float2 uv) {
 }
 float4 PSPicture(Flat i) : SV_Target { return picture(i.uv) * baseColor; }
 BOUND Texture2DMS<float> depths SLOT(7);
+// A studio of many lamps. PSStudio: what one of them gives, in its colour (lineColor.rgb), and its share of what is covered at all (lineColor.a).
+float4 PSStudio(float4 clip : SV_Position) : SV_Target { return sourceMap.Load(int3(clip.xy, 0)) * lineColor; }
+// All of them together, and how a film would see it: deep blacks that can still be read, light parts that run together slowly (the short form of the ACES curve by Narkowicz, 2015). lineColor: size, how much
+// of a colour stays what it is in the bright parts, 1 / rounds.
+float3 portrait_film(float3 x) { return saturate(x * (2.51 * x + .03) / (x * (2.43 * x + .59) + .14)); }
+float4 PSPortrait(float4 clip : SV_Position) : SV_Target {
+    const float4 sum = sourceMap.Load(int3(clip.xy, 0)) * lineColor.w;
+    const float3 c = sum.rgb * baseColor.a;
+    const float most = max(max(c.r, max(c.g, c.b)), 1e-6);
+    float3 seen = pow(max(lerp(portrait_film(c), c / most * portrait_film(most.xxx), lineColor.z), 0), 1 / 2.2);
+    const float2 off = (clip.xy / lineColor.xy - float2(.5, .42)) * float2(lineColor.x / lineColor.y, 1);
+    const float3 behind = lerp(baseColor.rgb, emissive, smoothstep(0, 1.05, length(off)));
+    seen += behind * (1 - saturate(sum.a));
+    return float4(seen + (frac(52.9829189 * frac(dot(clip.xy, float2(.06711056, .00583715)))) - .5) / 255, 1);   // the grain keeps the background from falling into steps
+}
 float PSDepth(Flat i) : SV_Target { return depths.Load(int2(lineColor.xy), 0); }   // of one place of a picture
 struct UiVertex { float4 clip : SV_Position; float4 color : COLOR0; float2 uv : TEXCOORD0; };
 float4 PSPictureUi(UiVertex i) : SV_Target { return picture(i.uv) * i.color; }

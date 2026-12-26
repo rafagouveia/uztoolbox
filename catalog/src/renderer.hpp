@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace catalog {
 
@@ -62,8 +63,37 @@ struct Texture {
     Texel texel = Texel::Color;
 };
 
+// A studio for a portrait (renderer_studio.cpp), as its file tells it: panels that stand still before the camera. Where they are is seen from the model: x to the right of the picture, y up, z to the camera.
+struct Studio {
+    struct Lamp {
+        bool whole = false;                 // from everywhere alike: the surround
+        DirectX::XMFLOAT3 at{0, 0, 1};      // the way to the middle of the panel
+        DirectX::XMFLOAT2 half{10, 10};     // how far it reaches from there, degrees: across, up
+        float power = 1;                    // on a surface that faces all of it
+        DirectX::XMFLOAT3 colour{1, 1, 1};
+        int count = 1;                      // of small lamps in a round
+        float shine = 1;                    // how much of it leather, horn and the like mirror: a surround that is mirrored whole lies on dark colours like a haze
+        float hair = 1, rest = 1;           // how strong it is on hair; on everything else
+        float low = -1;                     // of the surround: how far down it reaches, -1 to 1
+        float blunt = 0;                    // more than that of the studio, for few lamps that stand far apart
+    };
+    std::vector<Lamp> lamps;
+    std::vector<std::pair<std::string, float>> thin;   // materials that light from behind shines through, and how much of it
+    int rounds = 16;
+    float around = .02f;                    // light without a shadow, which has been thrown back often
+    float sheen = 1.6f, blunt = .06f;       // the shine of skin; how much the small lamps run together in a mirror
+    float exposure = 1, hue = .5f;          // how much a colour stays what it is where it is bright
+    float flesh = 1, round = .3f;           // how far light spreads in skin, 1: as measured; how far a lamp reaches round its form
+    DirectX::XMFLOAT3 bands{1, 1, 1};       // of hair: the white shine, the coloured one, what comes through
+    float window = .2f;                     // how bright the first panel stands in the eyes
+    DirectX::XMFLOAT3 middle{.17f, .19f, .22f}, edge{.05f, .06f, .075f};   // the background, as it is seen
+};
+Studio read_studio(const std::filesystem::path& file);
+
 class Renderer {
 public:
+    std::optional<Studio> studio;                // with it a painted model is drawn as a portrait; without it as ever
+    int studio_changed = 0, studio_step = 0;     // counted up with every other studio; how many rounds a picture may add, 0: all that are left
     static inline bool skin_in_studio = true;    // a material that is skin as a whole ({"skin": 2}) has its own light in the studio too, and its fine relief; false: it is drawn like any other thing there
     static inline bool skin_spreads = true;      // and light spreads in it; false: only its short form (skin.hlsli)
     static inline bool skin_of_all = false;      // the same for skin that is found by its colour ({"skin": 1}), the players: off until the owner has decided
@@ -106,7 +136,7 @@ public:
     gpu::Texture* drawn() const { return shown_; }
     // Mode::Render: the camera of the view gets its eye, as draw() does it; whoever asks the camera where something is asks after this.
     void stand(View& view) const;
-    bool unfinished() const { return day_ && (day_->left > 0 || day_->rounds < day_->wanted); }   // drawn again, the same view gets better: more of the sky, softer edges
+    bool unfinished() const { return (day_ && (day_->left > 0 || day_->rounds < day_->wanted)) || (in_portrait_ && studio && portrait_->rounds < studio->rounds); }   // drawn again, the same view gets better: more of the sky, softer edges
     // Mode::Render: what lies under a model that brings no ground of its own. `pictures`: the folder of our photographs of ground; without them it is bare earth. `meadow`: grass grows on it.
     void set_ground(const std::filesystem::path& pictures, bool meadow);
     std::optional<float> distance_at(float x, float y);   // from the eye of the last picture, along its axis, to what is seen there (0 to 1); none: the sky
@@ -126,6 +156,12 @@ private:
         Target under, under_temp;       // the light in the skin, made with the first model that has some
         gpu::Ref<gpu::Texture> under_depth;
         gpu::Ref<gpu::View> under_dsv;
+    };
+    struct Portrait {
+        Canvas canvas;
+        Target sum, shown;
+        std::optional<View> seen;
+        int rounds = 0, changed = 0;
     };
     static constexpr int kSides = 32, kRounds = 32;   // sides of the sky; pictures of a view at rest that are brought together
     struct Depths {   // what lies in the way of one light, or of several of the same size
@@ -184,18 +220,21 @@ private:
     void upload_mesh(Brought* brought = nullptr);
     const Box& shown_box(const View& view) const { return view.only >= 0 ? model_.objects[view.only].box : model_.box; }
     void draw_model(unsigned pass, const View& view);
+    void draw_blended(const View& view);         // over what draw_model(PassLit) has just drawn, with the same targets and lights
     void draw_shadows(const View& view);
     bool lights_skin(const Material& m) const;   // it has the light of skin in the studio
     bool spreads(const View& view) const;        // and there is some to be drawn, whose light spreads
-    void draw_under(const View& view, Canvas& canvas, int width, int height);
+    void draw_under(const View& view, Canvas& canvas, int width, int height, gpu::View* shadow);
+    void thin_map();
+    gpu::View* draw_studio(const View& view, int width, int height);
     void draw_uv(const View& view, int width, int height);
     void draw_lines(const std::vector<DirectX::XMFLOAT3>& points, const DirectX::XMFLOAT4& color);
-    void fill(gpu::Shader* shader, const Target& to, gpu::View* from, int width, int height);
+    void fill(gpu::Shader* shader, const Target& to, gpu::View* from, int width, int height, const gpu::Blend& blend = {});
 
     std::unique_ptr<gpu::Device> device_;   // before all that lies on it
     gpu::Context* context_ = nullptr;
     gpu::Ref<gpu::Shader> vs_lit_, vs_depth_, vs_screen_, vs_floor_, vs_line_, vs_uv_, vs_picture_;
-    gpu::Ref<gpu::Shader> ps_lit_, ps_cloth_, ps_cutout_, ps_contact_, ps_moments_v_, ps_moments_h_, ps_blur_, ps_floor_, ps_line_, ps_picture_, ps_picture_ui_, ps_depth_, ps_easu_, ps_rcas_, ps_under_, ps_spread_;
+    gpu::Ref<gpu::Shader> ps_lit_, ps_cloth_, ps_cutout_, ps_contact_, ps_moments_v_, ps_moments_h_, ps_blur_, ps_floor_, ps_line_, ps_picture_, ps_picture_ui_, ps_depth_, ps_easu_, ps_rcas_, ps_under_, ps_spread_, ps_gather_, ps_portrait_;
     gpu::Ref<gpu::Layout> mesh_layout_, line_layout_;
     gpu::Ref<gpu::Buffer> frame_, object_, vertices_, indices_, bones_, lines_, uv_edges_;
     gpu::Ref<gpu::View> bones_view_;
@@ -205,6 +244,8 @@ private:
     gpu::Ref<gpu::Texture> thin_depth_;   // of the skin alone, as the lamp sees it
     gpu::Ref<gpu::View> thin_dsv_, thin_srv_;
     Target moments_, moments_temp_, contact_, contact_temp_;
+    std::unique_ptr<Portrait> portrait_;
+    bool in_portrait_ = false;     // the last picture was one
     Canvas full_, small_;          // small_ is made with the first picture that moves
     Target enlarged_, large_;      // of FSR, before and after its sharpening
     int large_width_ = 0, large_height_ = 0;

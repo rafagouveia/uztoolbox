@@ -57,7 +57,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
+    static const std::set<std::string> valued{"studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -281,6 +281,7 @@ int screenshot(App& app, const Arguments& a) {
         app.switch_map(choose<unsigned>(off.substr(0, at), {{"colour", MapColor}, {"normal", MapNormal}, {"orm", MapOrm}, {"ao", MapAo}, {"glow", MapGlow}}));
     }
     auto& r = app.renderer();
+    if (a.has("studio")) r.studio = read_studio(wide(a.get("studio")));   // a portrait (renderer_studio.cpp)
     const auto file = wide(a.get("screenshot"));
     if (!a.has("ui")) {
         View shot = app.in_render() ? app.scene_view(static_cast<float>(width) / height) : view;
@@ -288,6 +289,7 @@ int screenshot(App& app, const Arguments& a) {
         const float scale = choose<float>(a.get("upscale", "off"), {{kUpscales[0].name, kUpscales[0].scale}, {kUpscales[1].name, kUpscales[1].scale}, {kUpscales[2].name, kUpscales[2].scale}, {kUpscales[3].name, kUpscales[3].scale}});
         if (a.has("bench")) {
             const float length = model && shot.clip >= 0 ? model->clips[shot.clip].duration : 0;
+            r.studio_step = 1;   // what moves has one round of a portrait
             return bench_of(app, a, width, height, true, [&](int) {
                 shot.camera.yaw += .01f;
                 if (length > 0) {

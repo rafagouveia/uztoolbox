@@ -197,6 +197,7 @@ void read_materials(const cgltf_data& data, Model& model) {
         const float strength = m.has_emissive_strength ? m.emissive_strength.emissive_strength : 1;
         out.emissive = {m.emissive_factor[0] * strength, m.emissive_factor[1] * strength, m.emissive_factor[2] * strength};
         out.cutoff = m.alpha_mode == cgltf_alpha_mode_mask ? m.alpha_cutoff : 0;
+        out.blended = m.alpha_mode == cgltf_alpha_mode_blend;
         out.two_sided = m.double_sided != 0;
         const auto extras = extras_of(m.extras);
         out.skin = told(extras, "skin").value_or(0) > 0;

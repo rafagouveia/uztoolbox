@@ -268,7 +268,7 @@ void App::show_sides(bool list, bool panel) {
 
 void App::keep() const {
     if (kept_.empty()) return;
-    nlohmann::json all{{"folded", folded_}, {"list", list_}, {"panel", panel_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}};
+    nlohmann::json all{{"folded", folded_}, {"list", list_}, {"panel", panel_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"portrait", portrait_on_}};
     if (IsWindowVisible(window_)) {
         const auto [frame, maximised] = stand();
         all["window"] = {{"frame", {frame.left, frame.top, frame.right, frame.bottom}}, {"maximised", maximised}};
@@ -361,6 +361,20 @@ void App::set_volume(float volume) {
     wake();
 }
 
+void App::light_portrait() {
+    renderer_.studio = portrait_on_ && !in_scene() ? portrait_ : std::nullopt;
+    ++renderer_.studio_changed;
+    relit_ = true;
+}
+
+void App::set_portrait(bool on) {
+    if (on == portrait_on_) return;
+    portrait_on_ = on;
+    light_portrait();
+    keep();
+    wake();
+}
+
 void App::set_upscale(int choice) {
     if (choice == upscale_) return;
     upscale_ = choice;
@@ -378,6 +392,7 @@ void App::remember(const std::filesystem::path& file, bool keep) {
         panel_ = kept.value("panel", panel_);
         set_volume(kept.value("volume", sounds_.volume()));
         work_.on = kept.value("follow", work_.on);
+        portrait_on_ = kept.value("portrait", portrait_on_);
         const auto name = kept.value("upscale", std::string());
         for (int i = 0; i < static_cast<int>(std::size(kUpscales)); ++i) if (name == kUpscales[i].name) upscale_ = i;
     } catch (const nlohmann::json::exception&) {}   // no file yet: all open
@@ -557,6 +572,13 @@ void App::apply(Model&& model, bool painted, bool keep, std::optional<Renderer::
     renderer_.set_ground(root_ / "Environments/Farm/Concept/Swatches", renderer_.model()->meadow || has_meadow(root_ / "Environments/biomes.json", find(*library_, open_id()).entry));
     stands_ = in_scene() ? stands_of(*renderer_.model()) : Stands{};
     sounds_.open(root_ / wide(entry_id_));
+    portrait_.reset();
+    if (std::error_code none; std::filesystem::exists(root_ / wide(entry_id_) / "portrait.json", none)) {
+        try {
+            portrait_ = read_studio(root_ / wide(entry_id_) / "portrait.json");
+        } catch (const std::exception& e) { fall::note("portrait.json: %s", e.what()); }   // half written, or wrong: the every-day studio does
+    }
+    light_portrait();
     const auto& m = *renderer_.model();
     fall::note("on the card: %zu triangles, %zu draws, %zu materials, %zu clips", static_cast<std::size_t>(m.triangles()), m.draws.size(), m.materials.size(), m.clips.size());
     model_changed_ = true;

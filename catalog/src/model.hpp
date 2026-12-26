@@ -65,6 +65,7 @@ struct Material {
     DirectX::XMFLOAT3 emissive{0, 0, 0};
     float metallic = 1, roughness = 1, cutoff = 0;   // cutoff 0: opaque
     bool two_sided = false;
+    bool blended = false;   // alphaMode BLEND: laid over what is opaque by the alpha of its colour, without a shadow; the studio alone knows it, everything else leaves it out
     bool skin = false;   // its extras say {"skin": 1}: there is bare skin on it, where its colour is that of skin (skin.hlsli)
     bool all_skin = false;   // {"skin": 2}: all of it is skin, of any colour
     struct { int normal = -1; float repeats = 0, strength = 0; int parts = -1; float cavity = 0; } fine;   // {"fine": {"normal": texture, "repeats": times over the sheet, "strength": 0 to 1}}: the finest relief of skin, added to its normal map; "parts", "cavity": skin_parts of shaders.hlsl

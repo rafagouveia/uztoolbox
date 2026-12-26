@@ -628,13 +628,19 @@ void App::toolbar(ImVec2 at, float width, float height) {
         ImGui::SetNextItemWidth(px(110));
         ImGui::SliderFloat("##sun", &view_.sun, -180, 180, "%.0f\xc2\xb0", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("Turns the sun round the model.");
-    } else {
+    } else if (!in_portrait()) {
         if (renderer_.model() && !renderer_.model()->clips.empty()) {
             ImGui::SameLine(0, px(14));
             ImGui::Checkbox("skeleton", &view_.skeleton);
         }
         ImGui::SameLine(0, px(14));
         ImGui::Checkbox("grid", &view_.grid);
+    }
+    if (has_portrait() && mode() == Mode::Textured && !in_scene()) {
+        ImGui::SameLine(0, px(14));
+        bool on = portrait_on_;
+        if (ImGui::Checkbox("portrait light", &on)) set_portrait(on);
+        ImGui::SetItemTooltip("Large soft lamps, as for a portrait. Off: the studio all other models are seen in, with skeleton and grid.");
     }
     if (live_work()) {
         ImGui::SameLine(0, px(14));
@@ -776,6 +782,8 @@ void App::middle(ImVec2 at, ImVec2 size) {
     ImGui::End();
 }
 
+static constexpr int kRestRounds = 2;
+
 void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
     View now = asked;
     const int w = static_cast<int>(size.x), h = static_cast<int>(size.y);
@@ -788,21 +796,24 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
     const bool solid = now.mode != Mode::Wire && now.mode != Mode::Uv;   // lines one pixel wide are not worth enlarging
     const bool held = drawn_scale_ < 1 && in_hand;   // a hand that rests for a moment is still turning the model
     const float scale = solid && !model_changed_ && !resized && (moved || held) ? kUpscales[upscale_].scale : 1;
+    // a portrait that moves has one round of its lamps; at rest a few are added with every picture, until it is as soft as it gets
+    renderer_.studio_step = moved || held ? 1 : kRestRounds;
     if (model_changed_) warm_ = 4;   // the first pictures bring the maps to the card: their time says nothing about the model
-    if (warm_ > 0 || moved || resized || scale != drawn_scale_ || renderer_.unfinished()) {   // else the last picture still holds
+    if (warm_ > 0 || moved || resized || relit_ || scale != drawn_scale_ || renderer_.unfinished()) {   // else the last picture still holds
         const Tempo::In part(tempo_, Tempo::Model);
         try {
             drawn_ = renderer_.draw(now, w, h, scale);
         } catch (const std::runtime_error&) {   // the card is full, a generator may be at work on it: the studio needs much less
-            if (now.mode != Mode::Render) throw;
+            if (now.mode != Mode::Render && !in_portrait()) throw;
             renderer_.leave_day();
-            if (in_render()) {
+            if (in_portrait()) renderer_.studio.reset();   // until the next model, or until it is asked for again
+            else if (in_render()) {
                 tab_ = Tab::Model;
                 now = view_;
             } else show_mode(Mode::Textured);
             now.mode = mode();
             renderer_.stand(now);
-            status_ = "The video card has no room for the render mode now.";
+            status_ = asked.mode == Mode::Render ? "The video card has no room for the render mode now." : "The video card has no room for the portrait light now.";
             drawn_ = renderer_.draw(now, w, h, scale);
         }
         drawn_scale_ = scale;
@@ -811,7 +822,7 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
         drawn_view_ = now;
         drawn_width_ = w;
         drawn_height_ = h;
-        model_changed_ = false;
+        model_changed_ = relit_ = false;
         if (warm_ > 0 && warm_--) wake();
     }
     if (swings && !animating()) wake(2);   // the clip stands, the cloth not yet

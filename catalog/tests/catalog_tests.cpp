@@ -1465,6 +1465,117 @@ void test_photo(const fs::path& work) {   // a scene that is lit like a photogra
     CHECK(farthest("lit.glb", "folded.glb", Mode::Render) <= 30);   // cloth that lies flat upon itself has corners without a normal: that of the face stands in, which is the same on a block
 }
 
+void test_over(const fs::path& work) {   // a material that is blended lies over what is opaque; and the studio of a portrait
+    const auto shell = [&](const char* name, const char* mode, float alpha) {   // the cube once more in the same place, black
+        write_changed(work / "blue.glb", work / name, [&](json& doc) {
+            doc["materials"].push_back({{"name", "preview_Shade"}, {"alphaMode", mode}, {"pbrMetallicRoughness", {{"baseColorFactor", {0, 0, 0, alpha}}, {"metallicFactor", 0}, {"roughnessFactor", 1}}}});
+            auto again = doc["meshes"][0]["primitives"][0];
+            again["material"] = 1;
+            doc["meshes"][0]["primitives"].push_back(again);
+        });
+    };
+    shell("half.glb", "BLEND", .5f);
+    shell("clear.glb", "BLEND", 0);
+    shell("solid.glb", "OPAQUE", .5f);
+    CHECK(load_glb(work / "half.glb").materials[1].blended && !load_glb(work / "half.glb").materials[0].blended && !load_glb(work / "solid.glb").materials[1].blended);
+    const auto linear = [](int v) { return std::pow((v / 255.f + .055f) / 1.055f, 2.4f); };
+    const auto whole = [&](const char* name, Mode mode) { return side_of(work / name, mode, 1, 0, Weather::Sun, .5f); };
+    const auto plain = whole("blue.glb", Mode::Textured), half = whole("half.glb", Mode::Textured);
+    const float share = linear(at(half, 100, 100).b) / linear(at(plain, 100, 100).b);
+    CHECK(share > .45f && share < .6f);   // half of its light goes: alpha is told for linear light
+    CHECK(at(whole("solid.glb", Mode::Textured), 100, 100).b < at(half, 100, 100).b);
+    CHECK(whole("clear.glb", Mode::Textured).rgba == plain.rgba);
+    int beyond = 0;
+    for (int i = 0; i < 200 * 200; ++i) beyond += apart(at(plain, i % 200, i / 200), kBack) == 0 && apart(at(half, i % 200, i / 200), kBack) > 0;
+    CHECK(beyond == 0);
+    CHECK(whole("half.glb", Mode::Clay).rgba == whole("blue.glb", Mode::Clay).rgba);   // it has no body of its own
+    CHECK(whole("half.glb", Mode::Render).rgba == whole("blue.glb", Mode::Render).rgba);
+
+    Studio studio;
+    studio.lamps = {{false, {.3f, .5f, .8f}, {20, 20}, 3, {1, 1, 1}, 4}};
+    studio.rounds = 8;
+    const auto portrait = [&](const char* name, int step) {
+        Renderer r;   // it is gone at the end, and its pictures before its card
+        r.open(load_glb(work / name), true);
+        View v;
+        v.camera.frame(r.model()->box, Side::Front);
+        const auto draw = [&] { r.draw(v, 200, 200); return r.read_back(r.drawn()); };
+        const auto before = draw();
+        r.studio = studio;
+        r.studio_step = step;
+        const auto first = draw();
+        CHECK(first.rgba != before.rgba && r.unfinished() == (step > 0));
+        for (int i = 0; step && i < studio.rounds; ++i) draw();
+        CHECK(!r.unfinished());
+        const auto done = draw();
+        CHECK(std::abs(at(first, 100, 100).b - at(done, 100, 100).b) < 12);   // a round is as bright as all of them
+        r.studio.reset();
+        CHECK(draw().rgba == before.rgba);                                    // and the every-day studio knows nothing of it
+        return done;
+    };
+    const auto once = portrait("blue.glb", 0), added = portrait("blue.glb", 1), shaded = portrait("half.glb", 0);
+    CHECK(once.rgba == added.rgba);
+    CHECK(at(shaded, 100, 100).b < at(once, 100, 100).b && at(shaded, 100, 100).b > at(once, 100, 100).b / 3);
+    CHECK(apart(at(shaded, 2, 2), at(once, 2, 2)) == 0);
+    write(work / "none.json", "{\"lamps\": []}");
+    CHECK(throws([&] { read_studio(work / "none.json"); }));
+
+    // in the window: only a creature that has a portrait.json has the switch, it is on, and what the owner sets is kept
+    const auto root = work / "portraits", cache = root / "Pipeline/panel/cache";
+    fs::create_directories(cache / "glb");
+    fs::copy_file(work / "blue.glb", cache / "glb/one.glb", fs::copy_options::overwrite_existing);
+    write(root / "Creatures/Demons/Fair/portrait.json", R"({"rounds": 12, "lamps": [{"at": [0.3, 0.5, 0.8], "half": [20, 20], "power": 3, "count": 2}]})");
+    write(root / "Creatures/Demons/Torn/portrait.json", "{\"lamps\": [");
+    write(cache / "catalog.json", index_of({entry("Creatures/Demons/Fair", "Fair", 50, {listed("00-Body", glb_of("one"), 12, 2)}), entry("Creatures/Demons/Plain", "Plain", 40, {listed("00-Body", glb_of("one"), 12, 2)}),
+                                            entry("Creatures/Demons/Torn", "Torn", 30, {listed("00-Body", glb_of("one"), 12, 2)})}));
+    const auto rest = [](App& app, Hand& hand) { int n = 0; while (app.wants_frame() && ++n < 200) hand.frame(); CHECK(n < 200 && !app.renderer().unfinished()); };
+    const auto middle = [](App& app) { const auto p = app.renderer().read_back(app.renderer().drawn()); return at(p, p.width / 2, p.height / 2); };
+    {
+        App app(root, nullptr, 1);
+        app.remember(cache / "view.json");
+        app.read_index();
+        app.open("Demons/Plain");
+        Hand hand(app);
+        hand.settle();
+        CHECK(!app.has_portrait() && !app.in_portrait());
+        const auto usual = middle(app);
+        app.open("Demons/Fair");
+        hand.settle();
+        CHECK(app.has_portrait() && app.in_portrait());
+        rest(app, hand);
+        const auto soft = middle(app);
+        CHECK(apart(soft, usual) > 0);
+        hand.move(700, 400);
+        hand.button(0, true);
+        hand.move(760, 400);
+        CHECK(app.renderer().unfinished());   // one round while it is turned
+        hand.move(700, 400);
+        hand.button(0, false);
+        rest(app, hand);
+        CHECK(apart(middle(app), soft) <= 1);   // back where it was, and as soft as before
+        app.show_mode(Mode::Clay);
+        hand.settle();
+        CHECK(!app.in_portrait() && app.has_portrait() && !app.renderer().unfinished());
+        app.show_mode(Mode::Textured);
+        app.set_portrait(false);
+        hand.settle();
+        CHECK(!app.in_portrait() && apart(middle(app), usual) == 0);
+        app.open("Demons/Torn");
+        hand.settle();
+        CHECK(!app.has_portrait() && app.status().empty());   // a file that is wrong: the every-day studio
+    }
+    App again(root, nullptr, 1);
+    again.remember(cache / "view.json");
+    again.read_index();
+    again.open("Demons/Fair");
+    Hand hand(again);
+    hand.settle();
+    CHECK(again.has_portrait() && !again.in_portrait());
+    again.set_portrait(true);
+    hand.settle();
+    CHECK(again.in_portrait());
+}
+
 void test_pulled(const fs::path& work) {   // a scale of its own for each axis: the light falls on the piece as on one that was made that wide
     write_glb(work / "pulled.glb", {200, 200, 200}, false, Made::Pulled);
     write_glb(work / "broad.glb", {200, 200, 200}, false, Made::Broad);
@@ -3556,7 +3667,7 @@ int main(int count, char** list) {
     write_glb(work / "lost.glb", {9, 9, 9}, false, Made::Lost);
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
-    const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"photo", test_photo}, {"pulled", test_pulled},
+    const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
                                                                       {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;

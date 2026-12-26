@@ -161,6 +161,9 @@ public:
     void remember(const std::filesystem::path& file, bool keep = true);   // the closed groups and the upscale are read from this file, and kept there
     Stand stand() const;                         // of the window; the whole screen counts as what it was before
     void keep_stand() const { keep(); }          // and what is open, for the next start
+    bool in_portrait() const { return renderer_.studio && mode() == Mode::Textured; }
+    bool has_portrait() const { return portrait_.has_value(); }
+    void set_portrait(bool on);                  // the soft light of a portrait, for a creature that has a portrait.json in its folder
     void set_upscale(int choice);                // into kUpscales
     int upscale() const { return upscale_; }
     bool upscaled() const { return drawn_scale_ < 1; }   // the last picture of the model was drawn small
@@ -318,6 +321,9 @@ private:
     int drawn_width_ = 0, drawn_height_ = 0;
     float drawn_scale_ = 1;                      // below 1: it moved; at rest it is drawn once more in full
     int upscale_ = 1;
+    std::optional<Studio> portrait_;             // of the open creature
+    bool portrait_on_ = true, relit_ = false;    // wanted, wherever there is one; the light has changed since the last picture
+    void light_portrait();
     bool model_changed_ = true;
     int pointed_ = -1, listed_ = -1;             // the object under the mouse: anywhere, in the list of the right column
     bool reveal_ = false;                        // the list goes to the object that was chosen in the picture
