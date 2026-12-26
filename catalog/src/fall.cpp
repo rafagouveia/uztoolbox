@@ -790,7 +790,7 @@ Told told(const fs::path& log) {
 void tell(const fs::path& log) {
     const auto t = told(log);
     const auto text = "The catalogue fell (" + t.when + ").\n\n" + t.what + (t.where.empty() ? "" : "\n" + t.where) + "\n\nThe log: " + utf8(log) + "\n\nIt had fallen less than a minute before, so it was not opened again. Look at the log now?";
-    if (MessageBoxW(nullptr, from_utf8(text).c_str(), L"Catalogue", MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND) == IDYES) ShellExecuteW(nullptr, L"open", log.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (MessageBoxW(nullptr, from_utf8(text).c_str(), L"UzCatalog", MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND) == IDYES) ShellExecuteW(nullptr, L"open", log.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 std::optional<Told> untold(const fs::path& where) {
