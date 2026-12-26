@@ -305,9 +305,9 @@ void Renderer::open(Model&& model, bool painted, std::optional<Brought> brought)
 }
 
 const Texture* Renderer::map_picture(const std::string& kind, const std::string& set, XMFLOAT4& mask) const {
-    const Material* found = nullptr;   // the exporter names a material preview_<set>
+    const Material* found = nullptr;   // the exporter names a material preview_<set>, the live build of a creature may name it <set>
     for (const auto& m : model_.materials)
-        if (m.name == "preview_" + set || (!found && m.name.rfind("preview_", 0) == 0)) found = &m;
+        if (m.name == "preview_" + set || m.name == set || (!found && m.name.rfind("preview_", 0) == 0)) found = &m;
     if (!found) return nullptr;
     mask = {1, 1, 1, kind == "normal" ? 2.f : 1.f};
     int at = kind == "basecolor" ? found->base : kind == "normal" ? found->normal : kind == "orm" ? found->orm : kind == "emissive" ? found->glow : -1;
