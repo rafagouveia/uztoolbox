@@ -1,5 +1,6 @@
 param([Parameter(Mandatory = $true)][string]$Exe, [Parameter(Mandatory = $true)][string]$Fixture)
-# geometry.clay on the two boxes of the probe fixture: 1 x 1 x 0.2 m, the second one 0.5 m above the first.
+# geometry.clay on the two boxes of the probe fixture: 1 x 1 x 0.2 m, the second one 0.5 m above the first. geometry.compare on the same boxes and copies
+# with one corner of the upper box 0.1 m higher (moved), and with its polygons in another order (other).
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
@@ -41,6 +42,24 @@ try {
     Check (-not (Test-Path -LiteralPath (Join-Path $work 'f'))) 'a refused call writes nothing'
     Check ((Clay 'a' $views @()) -eq 1 -and $said -match 'already exists') 'an existing directory is refused'
     Check ((Hash 'boxes.uzsource') -eq $before) 'the document is only read'
+
+    function Test-Edit([string]$Out, [string]$After, [string]$Region, [string[]]$Words) {
+        return Op (@('geometry.compare', '--source', "before=$boxes", '--source', "after=$(Join-Path $work $After)", '--source', "region=$Region", '--source', "views=$views", '--output-dir', (Join-Path $work $Out), '--size', '100') + $Words)
+    }
+    $corner = Text 'corner.json' '{"schema": "uzasset.region/1", "places": [{"ellipsoid": [1, 1, 0.9], "radii": [0.1, 0.1, 0.1]}]}'
+    $elsewhere = Text 'elsewhere.json' '{"schema": "uzasset.region/1", "places": [{"box": [[-0.1, -0.1, -0.1], [0.1, 0.1, 0.1]]}]}'
+    Check ((Test-Edit 'g' 'moved.uzsource' $corner @()) -eq 0) "a corner that moved inside the region passes: $said"
+    $row = (Report 'g').summary.meshes[0]
+    Check ($row.inside.vertices -eq 1 -and $row.inside.moved -eq 1 -and (Near $row.inside.greatest_mm 100 1e-9) -and $row.outside.moved -eq 0) 'the way of the corner'
+    Check ((Near $row.volume_m3[0] 0.4 1e-12) -and $row.volume_m3[1] -gt 0.4 -and $row.faces_turned_over -eq 0) 'the volume of the boxes'
+    Check ((Test-Edit 'h' 'moved.uzsource' $elsewhere @()) -eq 2) 'the same corner outside the region fails'
+    $row = (Report 'h').summary.meshes[0]
+    Check ($row.outside.moved -eq 1 -and $row.outside.farthest.vertex -eq 14 -and $row.inside.moved -eq 0) 'and is named'
+    Check ((Test-Edit 'i' 'moved.uzsource' $elsewhere @('--tolerance', '0.2')) -eq 0) 'the tolerance is an option'
+    Check ((Test-Edit 'j' 'other.uzsource' $corner @()) -eq 2 -and -not (Report 'j').summary.meshes[0].same_polygons) 'other polygons fail'
+    Check (Test-Path -LiteralPath (Join-Path $work 'j/compare.png')) 'and are shown all the same'
+    Check ((Test-Edit 'k' 'moved.uzsource' (Text 'r1.json' '{"schema": "uzasset.region/1", "places": [{"ball": [0, 0, 0]}]}') @()) -eq 1 -and $said -match 'places\[0\]') 'an unknown place is refused by its number'
+    Check ((Test-Edit 'k' 'moved.uzsource' (Text 'r2.json' '{"schema": "uzasset.region/1", "places": [{"attribute": "none"}]}') @()) -eq 1 -and $said -match 'no attribute none') 'an attribute that is not there is refused'
     "surface_edit_tests: $count checks passed"
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

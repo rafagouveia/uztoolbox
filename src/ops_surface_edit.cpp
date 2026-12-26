@@ -1,9 +1,10 @@
 // Edits of a finished mesh in a source document, and the pictures and numbers to judge them by.
-// geometry.clay: the form from fixed cameras, drawn on the processor.
+// geometry.clay: the form from fixed cameras, drawn on the processor. geometry.compare: the same mesh before and after an edit.
 #include "uzasset/clay.hpp"
 #include "uzasset/cook_preview.hpp"
 #include "uzasset/operation_families.hpp"
 #include "uzasset/source_ops.hpp"
+#include "uzasset/surface_edit.hpp"
 
 #include <future>
 
@@ -108,16 +109,114 @@ Result run_clay(const Json& p, const std::map<std::string, fs::path>& sources, c
     return {std::move(report), {out / "clay.png"}, pass};
 }
 
-Result run_edit(const std::string&, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) { return run_clay(p, sources, out); }
+std::vector<double> millimetres(std::vector<double> metres) {
+    for (double& v : metres) v *= 1000;
+    return metres;
+}
+
+template <class T, class F> bool same_list(const std::vector<T>& a, const std::vector<T>& b, F&& same) { return std::equal(a.begin(), a.end(), b.begin(), b.end(), same); }
+
+Json unchanged_layers(const fbx::Mesh& a, const fbx::Mesh& b) {
+    const bool weights = a.skin.has_value() == b.skin.has_value() &&
+                         (!a.skin || (a.skin->offsets == b.skin->offsets && same_list(a.skin->weights, b.skin->weights, [](const fbx::SkinWeight& x, const fbx::SkinWeight& y) { return x.bone == y.bone && x.weight == y.weight; })));
+    return {{"uv", same_list(a.uv_layers, b.uv_layers, [](const fbx::UvLayer& x, const fbx::UvLayer& y) { return x.name == y.name && x.values == y.values; })},
+            {"weights", weights},
+            {"materials", a.materials == b.materials && a.face_materials == b.face_materials},
+            {"colors", same_list(a.color_layers, b.color_layers, [](const fbx::ColorLayer& x, const fbx::ColorLayer& y) { return x.name == y.name && x.values == y.values; })},
+            {"normals", a.corner_normals == b.corner_normals && a.vertex_normals == b.vertex_normals}};
+}
+
+// One mesh before and after: how far every vertex went, inside the region and outside it.
+Json compare_mesh(const fbx::Mesh& a, const fbx::Mesh& b, const Region& region, double tolerance, bool layers_may_change, bool& pass) {
+    Json row = {{"mesh", a.name}, {"vertices", {a.positions.size(), b.positions.size()}}, {"faces", {a.face_count(), b.face_count()}}};
+    const bool polygons = a.positions.size() == b.positions.size() && a.face_offsets == b.face_offsets && a.corners == b.corners;
+    row["same_polygons"] = polygons;
+    if (!polygons) {
+        pass = false;  // no vertex can be followed; the sheet still shows the two
+        return row;
+    }
+    const Json layers = unchanged_layers(a, b);
+    row["unchanged"] = layers;
+    const std::vector<double> shares = region_shares(a, join_places(a), region);
+    struct Side {
+        std::size_t vertices{}, moved{}, worst{};
+        double most{}, sum{};
+        std::vector<double> ways;
+    } in, out;
+    for (std::size_t v = 0; v < a.positions.size(); ++v) {
+        const fbx::Double3 &p = a.positions[v], &q = b.positions[v];
+        const double way = std::sqrt((q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]) + (q[2] - p[2]) * (q[2] - p[2]));
+        Side& side = shares[v] > 0 ? in : out;
+        ++side.vertices;
+        if (way > tolerance) ++side.moved, side.sum += way, side.ways.push_back(way);
+        if (way > side.most) side.most = way, side.worst = v;
+    }
+    for (const auto& [name, side] : {std::pair<const char*, Side&>{"inside", in}, {"outside", out}})
+        row[name] = {{"vertices", side.vertices}, {"moved", side.moved}, {"greatest_mm", side.most * 1000}, {"mean_of_moved_mm", side.moved ? Json(side.sum / static_cast<double>(side.moved) * 1000) : Json(nullptr)},
+                     {"way_of_moved_mm", spread(millimetres(side.ways))}, {"farthest", side.most > 0 ? Json{{"vertex", side.worst}, {"at", a.positions[side.worst]}} : Json(nullptr)}};
+    row["faces_turned_over"] = count_turned_faces(a, b);
+    row["volume_m3"] = {signed_volume(a), signed_volume(b)};
+    pass = pass && out.moved == 0 && (layers_may_change || (layers["uv"] == true && layers["weights"] == true && layers["materials"] == true));
+    return row;
+}
+
+Result run_compare(const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+    require_new_folder("geometry.compare", out);
+    Json source_files = Json::array(), meshes = Json::array();
+    const fbx::Scene before = read_scene(sources.at("before"), "before", source_files), after = read_scene(sources.at("after"), "after", source_files);
+    const Region region = parse_region(Json::parse(read_source(sources.at("region"), "region", source_files)));
+    std::vector<ClayView> views = read_views(read_source(sources.at("views"), "views", source_files));
+    if (before.meshes.size() != after.meshes.size()) throw std::invalid_argument("the two documents have " + std::to_string(before.meshes.size()) + " and " + std::to_string(after.meshes.size()) + " meshes");
+    bool pass = true, found = region.mesh.empty();
+    for (std::size_t i = 0; i < before.meshes.size(); ++i) {
+        const fbx::Mesh &a = before.meshes[i], &b = after.meshes[i];
+        if (a.name != b.name) throw std::invalid_argument("mesh " + std::to_string(i) + " is " + a.name + " before and " + b.name + " after");
+        found = found || a.name == region.mesh;
+        meshes.push_back(compare_mesh(a, b, region, p.at("tolerance").get<double>(), p.at("layers_may_change").get<bool>(), pass));
+    }
+    if (!found) throw std::invalid_argument("the document has no mesh " + region.mesh);
+
+    const ClayOptions options = clay_options(p);
+    const ClayModel old_form(before), new_form(after);
+    if (views.empty()) views = old_form.sides();
+    const std::vector<ClayImage> one = draw_views(old_form, views, options, "before "), two = draw_views(new_form, views, options, "after ");
+    const auto across = std::min<std::size_t>(p.at("columns").get<std::uint32_t>(), views.size());
+    std::vector<ClayImage> sheet;  // a row before, under it the same views after
+    for (std::size_t row = 0; row < views.size(); row += across)
+        for (const auto* side : {&one, &two})
+            for (std::size_t i = row; i < row + across; ++i)
+                sheet.push_back(i < views.size() ? (*side)[i] : ClayImage{options.size, options.size, std::vector<std::uint8_t>(static_cast<std::size_t>(options.size) * options.size * 3), 0});
+    fs::create_directories(out);
+    write_sheet(out / "compare.png", clay_sheet(sheet, static_cast<std::uint32_t>(across)));
+    Json report = header("geometry.compare", std::move(source_files), p);
+    report["diagnostics_pass"] = pass;
+    report["summary"] = {{"name", before.name}, {"meshes", std::move(meshes)}, {"views", view_rows(views, one, options.size)}};
+    report["files"] = {"compare.png"};
+    report["limitations"] = {"Vertices are followed by their number: two meshes with other polygons are shown, not measured, and fail.", "Inside is every vertex to which the region, read on the mesh before, gives a share above 0.",
+                             "Whether the new form is good is for the eye."};
+    return {std::move(report), {out / "compare.png"}, pass};
+}
+
+Result run_edit(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+    if (operation == "geometry.compare") return run_compare(p, sources, out);
+    return run_clay(p, sources, out);
+}
 
 } // namespace
 
 Family surface_edit_family() {
     const std::vector<std::string> notes = {"geometry", "writes_outputs", "read_only_sources", "native_worker_process"};
+    std::vector<Parameter> compare = clay_parameters();
+    compare.push_back(number_parameter("tolerance", "--tolerance", 0.0, 1e6, 1e-6, "A vertex that went no farther than this did not move, in metres"));
+    compare.push_back(boolean_parameter("layers_may_change", "--layers-may-change", "Other UV, weights or materials are reported and do not fail"));
     return {{{"geometry.clay", 1, {"input", "views"}, clay_parameters(), notes, true,
               "Pictures of the form in plain clay from fixed cameras, on the processor, in one sheet clay.png. views: a JSON object, for each name [azimuth, elevation, [x, y, z], width] in degrees "
               "and metres, azimuth 0 the front (-Y) and 90 the left side (+X); an empty object: the four sides of the whole",
-              {"uzsource", "json"}}},
+              {"uzsource", "json"}},
+             {"geometry.compare", 1, {"before", "after", "region", "views"}, std::move(compare), notes, true,
+              "The same mesh before and after an edit: how far its vertices went inside the region, that none outside it moved and that polygons, UV, weights and materials are the same (exit code 2 when not), "
+              "and both in clay from the same cameras in compare.png. region: JSON, uzasset.region/1; views: as geometry.clay",
+              {"uzsource", "uzsource", "json", "json"}}},
             &run_edit};
 }
 

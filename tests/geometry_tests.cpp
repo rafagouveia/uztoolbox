@@ -1423,6 +1423,12 @@ void write_probe_scenes(const std::filesystem::path& folder) {
             faces.push_back({b + f[0], b + f[1], b + f[2], b + f[3]});
     }
     write("boxes.uzsource", positions, faces);
+    auto higher = positions;
+    higher[14][2] += 0.1;
+    write("moved.uzsource", higher, faces);
+    auto other = faces;
+    std::swap(other[0], other[1]);
+    write("other.uzsource", positions, other);
     write("square.uzsource", {{0.0, 0.0, 3.0}, {1.0, 0.0, 3.0}, {1.0, 2.0, 3.0}, {0.0, 1.0, 3.0}}, {{0, 1, 2, 3}});
 
     fbx::Scene scene;

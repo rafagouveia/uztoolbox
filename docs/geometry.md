@@ -283,3 +283,35 @@ metres; parallel projection. An empty object draws the four sides of the whole. 
 faces and shared by points at one place, so the form is seen and not the normals of the document. The report has the scale of every view in
 mm per pixel; a view that shows nothing fails (exit code 2). With one sample the pixels equal those of the script it replaces
 (`mesh_look.py`): 3.4 million triangles, three views, no pixel different.
+
+### A region (`uzasset.region/1`, `src/surface_edit.cpp`)
+
+One JSON file says where an edit works and how softly it ends. Every point gets a share from 0 to 1: the greatest of its `places`, less
+those of `without`, times the side it faces. Metres.
+
+```json
+{"schema": "uzasset.region/1", "mesh": "Body",
+ "places": [{"line": [[0.1, -0.2, 1.4], [0.12, -0.2, 1.3]], "radius": 0.02, "soft": 0.008}],
+ "without": [{"attribute": "part", "values": [7]}],
+ "facing": {"direction": [0, -1, 0], "from": 0, "to": 0.3, "rounds": 8}}
+```
+
+| Place | Meaning |
+|---|---|
+| `line`, `radius`, `soft` | round a line of points, or one point; `radius` is one number, or one for each point. The share runs out over the last `soft` metres inside the radius |
+| `ellipsoid`, `radii`, `soft` | middle and three radii; here `soft` is a part of the radius, 0 to 1 |
+| `box`, `soft` | `[low, high]` |
+| `attribute`, `values` | an attribute of the document: a vertex or a polygon with one of the `values` belongs to it. Without `values` the number itself, 0 to 1, is the share |
+| `whole` | `true`: everywhere |
+
+`soft` left out: a hard edge. `mesh` left out: every mesh. `facing`: 0 where the cosine between the normal and `direction` is under `from`,
+1 from `to` on; `rounds` evens the normals over the neighbours first, so that wrinkles do not count. Vertices at one place, such as the two
+sides of a UV seam, take the least share among them and move as one: the border of a part, shared with its neighbour, holds.
+
+### `geometry.compare`
+
+Sources `before`, `after`, `region` and `views` (as `geometry.clay`); writes `compare.png`: a row before, under it the same views after.
+Vertices are followed by their number. Report, inside the region and outside it: how many moved, the greatest and the mean way in
+millimetres, and which vertex went farthest and where it lies; faces that turned over; the volume of both; which layers are unchanged.
+Fails (exit code 2) when a vertex outside the region went farther than `--tolerance` (1e-6 m), when the polygons differ, or when UV, weights
+or materials do (`--layers-may-change` lets these pass). The picture options are those of `geometry.clay`.

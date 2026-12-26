@@ -76,6 +76,7 @@ target_sources(uzasset_core PRIVATE src/uv_checker.cpp)      # phase21 1.4 fixed
 target_sources(uzasset_core PRIVATE src/geometry.cpp)        # phase20 validation, simplify, LOD
 target_sources(uzasset_core PRIVATE src/layers.cpp)          # phase20 1.5 layer crossings, silhouette
 target_sources(uzasset_core PRIVATE src/clay.cpp)            # clay pictures on the processor
+target_sources(uzasset_core PRIVATE src/surface_edit.cpp)    # regions with a soft edge, smoothing inside them
 target_sources(uzasset_core PRIVATE src/bake.cpp)            # phase22 normal/AO bake
 target_sources(uzasset_core PRIVATE src/assembly.cpp)        # phase19 1.3 rigid assembly
 target_sources(uzasset_core PRIVATE src/rig.cpp)             # phase25 skeleton, weights, contacts
@@ -113,7 +114,7 @@ target_sources(UzAsset3D PRIVATE src/ops_delivery.cpp)       # phase26 1.1-1.2 d
 target_sources(UzAsset3D PRIVATE src/fbx_ops.cpp)            # phase31 export.fbx
 target_sources(UzAsset3D PRIVATE src/blend_ops.cpp)          # phase31 export.blend
 target_sources(UzAsset3D PRIVATE src/ops_surface_probe.cpp)  # phase31 geometry.thickness, geometry.distance, uv.audit
-target_sources(UzAsset3D PRIVATE src/ops_surface_edit.cpp)   # edits of a finished mesh: geometry.clay
+target_sources(UzAsset3D PRIVATE src/ops_surface_edit.cpp)   # edits of a finished mesh: geometry.clay, geometry.compare
 target_include_directories(UzAsset3D SYSTEM PRIVATE third_party)
 target_include_directories(UzAsset3D PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 # phase28 release: reproducible PE (/Brepro replaces the link timestamp with a content hash) and static imports
