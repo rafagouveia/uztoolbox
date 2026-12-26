@@ -501,7 +501,7 @@ class Flow:
         if command == 'accept':
             if '--panel' not in args:
                 return self.quotes
-            return self.python + self.panel + (self.pipeline if '--continue-with-deviations' in args else [])
+            return self.python + self.panel + (self.pipeline if {'--continue-with-deviations', '--context-evidence'} & set(args) else [])
         if command == 'decide':
             return self.python + self.panel + self.pipeline if '--panel' in args else self.quotes
         if command == 'references':   # the owner's form may validate a JPEG or 16-bit package through the image helper
@@ -512,8 +512,8 @@ class Flow:
             return self.python + self.panel + self.pipeline if '--panel' in args else self.quotes
         if command in ('texture-sets', 'restart', 'extend-equipment'):
             return self.quotes
-        if command == 'count':   # the native test driver's -b mode stands in for Blender on both sides
-            return ['--blender', self.exe]
+        if command == 'count':   # both sides start Pipeline/qa/construction_counts.py of their own copy
+            return self.python
         return []
 
     def refuse(self, label, command, *args):
@@ -632,12 +632,37 @@ def flow_stages(exe):
         flow.step('next awaiting owner', lambda p: p.open_next(), 'next')
         with patch.dict(os.environ, REVIEW_VERDICT='{"pass": false, "differences": ["the face is flat"]}'):
             flow.step('accept --panel refused', lambda p: p.accept(panel=True), 'accept', '--panel', expect='CHECKPOINT REFUSED')
+            flow.both(context_files)
+            flow.step('accept --panel with context refused', lambda p: p.accept(panel=True, context_evidence='Docs/context.json'), 'accept', '--panel',
+                      '--context-evidence', 'Docs/context.json', expect='CHECKPOINT REFUSED')
+        flow.step('accept --panel without its context', lambda p: p.accept(panel=True, context_evidence='Docs/none.json'), 'accept', '--panel',
+                  '--context-evidence', 'Docs/none.json')
         flow.step('accept --panel', lambda p: p.accept(panel=True), 'accept', '--panel', expect='ACCEPTED 00-Body/paint by the panel')
         flow.step('next Eyes', lambda p: p.open_next('Eyes'), 'next', '--piece', 'Eyes', expect='PASSED Eyes/source')
         flow.step('next rig missing', lambda p: p.open_next(), 'next')
         flow.step('submit nothing', lambda p: p.submit(), 'submit')
         can = can_round(exe, flow.legacy, flow.native, flow.utc, same_bytes=False)
         flow.steps.append({'step': 'can', 'problems': [] if can[0] == 'can_parity' else [can[0]], **can[1]})
+        return flow
+    except Exception:
+        flow.close()
+        raise
+
+
+def flow_checkpoint_context(exe):
+    """accept --panel at the slice checkpoint with a coordinator context record: its images go to the reviewers and its identity into the event."""
+    flow = Flow(exe, 'checkpoint_context', lambda case: case.init())
+    try:
+        for _ in range(4):
+            flow.step('next', lambda p: p.open_next(), 'next')
+        flow.both(write_board('00-Body', 'paint', 1))
+        flow.step('submit', lambda p: p.submit(), 'submit', expect='PASSED 00-Body/paint attempt 1')
+        flow.step('review', lambda p: p.review(), 'review', expect='REVIEW PASSED')
+        flow.both(context_files)
+        flow.step('accept --panel with context', lambda p: p.accept(panel=True, context_evidence='Docs/context.json'), 'accept', '--panel',
+                  '--context-evidence', 'Docs/context.json', expect='ACCEPTED 00-Body/paint by the panel')
+        flow.expect_events('the identity of the context is in the accept event',
+                           lambda events: [e['data']['context_evidence']['path'] for e in events if e['action'] == 'accept'] != [])
         return flow
     except Exception:
         flow.close()
@@ -1100,17 +1125,25 @@ def flow_panel_reopen(exe):
         raise
 
 
+def stand_in_count(exe, case):
+    """Pipeline/qa/construction_counts.py of the copy of the project: takes two arguments, no more and no less, and lets the native test driver count."""
+    script = Path(case.dir) / 'Pipeline/qa/construction_counts.py'
+    script.parent.mkdir(parents=True)
+    script.write_text(f'import subprocess, sys\nblend, out = sys.argv[1:]\nsys.exit(subprocess.run([{str(exe)!r}, "--count", blend, out]).returncode)\n')
+
+
 def flow_count(exe):
-    """construction counts through the guarded adapter (Blender headless with construction_counts_blender.py; both
-    runners launch the native test driver's -b stand-in): no attempt, the counts of the latest high and low blends,
-    and a failing count, alike."""
-    flow = Flow(exe, 'count', lambda case: case.init())
+    """construction counts through the guarded adapter: both runners start Pipeline/qa/construction_counts.py of their own
+    copy of the project, with the file and the place of the result and nothing else; here it is a stand-in, since the
+    .blend files of these fixtures hold text. No attempt, the counts of the latest high and low blends, and a failing
+    count, alike."""
+    def prepare(case):
+        stand_in_count(exe, case)
+        case.init()
+    flow = Flow(exe, 'count', prepare)
 
     def count(piece, stage):
-        def call(p):
-            with patch.object(run, 'BLENDER', exe):
-                return p.count(piece, stage)
-        return call
+        return lambda p: p.count(piece, stage)
     try:
         flow.step('count without an attempt', count('00-Body', 'high'), 'count', '--piece', '00-Body', '--stage', 'high')
         flow.step('count an unknown stage', count('00-Body', 'nose'), 'count', '--piece', '00-Body', '--stage', 'nose')
@@ -1483,6 +1516,7 @@ def flow_whole_character(exe):
     """root seq 2105: a whole-character recipe with an explicit empty reference_details requires no detail views (the
     humanoid set applies only when the key is absent or null): references, the preflight of next and count pass alike."""
     def prepare(case):
+        stand_in_count(exe, case)
         case.recipe['reference_details'] = []
         case.recipe['reference_whole_character'] = True
         case.write_recipe()
@@ -1497,10 +1531,7 @@ def flow_whole_character(exe):
     flow = Flow(exe, 'whole-character', prepare)
 
     def count(piece, stage):
-        def call(p):
-            with patch.object(run, 'BLENDER', exe):
-                return p.count(piece, stage)
-        return call
+        return lambda p: p.count(piece, stage)
     try:
         flow.step('references --quote without detail views', lambda p: p.references(REFERENCES, ACCEPT_QUOTE), 'references',
                   '--manifest', REFERENCES, '--quote', ACCEPT_QUOTE, expect='REFERENCES AUTHORIZED BY OWNER')
@@ -1861,7 +1892,7 @@ def quote_key_range(exe):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-TRANSITIONS = {'stages': flow_stages, 'budget': flow_budget, 'split': flow_split_decision, 'continuation': flow_continuation,
+TRANSITIONS = {'stages': flow_stages, 'checkpoint-context': flow_checkpoint_context, 'budget': flow_budget, 'split': flow_split_decision, 'continuation': flow_continuation,
                'owner-records': flow_owner_records, 'transport': flow_transport, 'references-panel': flow_references_panel,
                'panel-resume': flow_panel_resume, 'format-window': flow_format_window, 'panel-reopen': flow_panel_reopen,
                'count': flow_count, 'restore-assembly': flow_restore_assembly, 'restore-reopen': flow_restore_reopen,

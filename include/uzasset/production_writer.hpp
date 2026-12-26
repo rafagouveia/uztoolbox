@@ -223,9 +223,11 @@ nlohmann::json native_review(const std::filesystem::path& root, const std::strin
                              const std::optional<std::string>& started = std::nullopt,
                              const std::optional<std::string>& deadline = std::nullopt);
 
-// run.py accept CREATURE --panel [--piece P]: the reviewer panel decides the slice checkpoint.
+// run.py accept CREATURE --panel [--piece P] [--context-evidence FILE]: the reviewer panel decides the slice checkpoint; the
+// context record and its images go to the reviewers after the registered ones and its identity goes into the accept event.
 nlohmann::json native_accept_panel(const std::filesystem::path& root, const std::string& log, std::string_view utc,
-                                   const std::string& lane, const RunnerConfig& config, const LockOptions& lock = {});
+                                   const std::string& lane, const std::optional<std::string>& context_evidence,
+                                   const RunnerConfig& config, const LockOptions& lock = {});
 
 // run.py accept CREATURE --continue-with-deviations (--quote Q | --panel) [--preserved-artifact GROUP=PATH]...
 // [--piece P] [--context-evidence JSON]: continuation of a technically passed, artistically failed attempt with its
@@ -294,7 +296,7 @@ nlohmann::json native_reopen_panel(const std::filesystem::path& root, const std:
 
 // run.py count CREATURE --piece P --stage S: the construction counts (connected parts, sections per slice) of every
 // high/fit/low .blend of the stage's latest attempt, measured by the guarded adapter run.py uses (the configured
-// Blender, headless, factory settings, Pipeline/qa/construction_counts_blender.py, 30 minutes per file) into
+// Python with Pipeline/qa/construction_counts.py of the project, 30 minutes per file) into
 // <creature>/Docs/counts/<piece>-<stage>-a<N>-<name>.json with the blend's sha256 and path. No ledger event.
 nlohmann::json native_count(const std::filesystem::path& root, const std::string& log, std::string_view utc,
                             const std::string& piece, const std::string& stage, const RunnerConfig& config,

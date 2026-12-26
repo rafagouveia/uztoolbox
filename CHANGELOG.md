@@ -62,6 +62,8 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
 
 ### Changed
 
+- **Production writer:** `count` runs `Pipeline/qa/construction_counts.py` with `--python` in place of a Blender script, and `accept --panel` takes
+  `--context-evidence` at the slice checkpoint, both as `run.py` does since 2026-12-26.
 - The toolbox is headless by default: only the `workbench` command and an interactive `preview` open a window.
 - The two suites that compare the native production runner with the Python one are registered only when the checkout sits
   inside Assets3D, and the LOD fixture is part of this repository, so a standalone clone can run every other test.

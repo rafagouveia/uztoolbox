@@ -366,8 +366,10 @@ void test_cli_refusals(const fs::path& fixtures) {
         {{"decide", root, log, "--utc", kUtc, "--quote", "tenta mais uma vez", "--transcripts", transcripts, "--recipe", "r.json"},
          "--recipe without --adopt-recipe"},
         {{"accept", root, log, "--utc", kUtc, "--panel", "true", "--python", "py", "--panel-script", "panel.py"}, "a flag given a value"},
-        {{"accept", root, log, "--utc", kUtc, "--panel", "--python", "py", "--panel-script", "panel.py", "--context-evidence", "c.json"},
-         "context evidence with the checkpoint panel"},
+        {{"accept", root, log, "--utc", kUtc, "--panel", "--python", "py", "--panel-script", "panel.py", "--pipeline", "p"},
+         "the pipeline with the checkpoint panel without context evidence"},
+        {{"accept", root, log, "--utc", kUtc, "--quote", "words", "--transcripts", transcripts, "--context-evidence", "c.json"},
+         "context evidence with the owner's acceptance"},
         {{"review", root, log, "--utc", kUtc, "--python", "py"}, "a review without the panel script"},
         {{"review", root, log, "--utc", kUtc, "--python", "py", "--panel-script", "panel.py", "--quote", "words"},
          "the review format window without the owner transcripts"},
@@ -560,18 +562,13 @@ int quote_keys(const std::string& path) {
     return 0;
 }
 
-// -b ... --python SCRIPT -- --blend BLEND --out OUT: a stand-in for Blender running the construction-count adapter in
-// the parity harness, where run.py's count and the native one launch this same program. The counts derive from the
-// blend's bytes; a blend whose text holds FAIL exits 2 with a line on each stream and writes nothing.
-int fake_blender(const std::vector<std::string>& args) {
-    std::string blend, out;
-    for (std::size_t i = 1; i + 1 < args.size(); ++i) {
-        if (args[i] == "--blend") blend = args[i + 1];
-        if (args[i] == "--out") out = args[i + 1];
-    }
+// --count BLEND OUT: what the stand-in for Pipeline/qa/construction_counts.py starts in the parity harness, where the count
+// of run.py and the native one launch the same script. The counts derive from the blend's bytes; a blend whose text holds
+// FAIL exits 2 with a line on each stream and writes nothing.
+int fake_count(const std::string& blend, const std::string& out) {
     std::ifstream in(utf8_path(blend), std::ios::binary);
     const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    std::cout << "Blender (stand-in) reading " << blend << "\n";
+    std::cout << "stand-in reading " << blend << "\n";
     if (bytes.find("FAIL") != std::string::npos) {
         std::cout << "construction counts: the source does not load\n";
         std::cerr << "Error: synthetic count failure\n";
@@ -586,7 +583,7 @@ int fake_blender(const std::vector<std::string>& args) {
 
 int run_driver(const std::vector<std::string>& args) {
     if (args.size() >= 2 && args[1] == "--cli") return cli(args);
-    if (args.size() >= 2 && args[1] == "-b") return fake_blender(args);
+    if (args.size() == 4 && args[1] == "--count") return fake_count(args[2], args[3]);
     if (args.size() == 3 && args[1] == "--quote-keys") return quote_keys(args[2]);
     if (args.size() != 2) {
         std::cerr << "usage: production_writer_tests <Toolbox/tests/production>\n";

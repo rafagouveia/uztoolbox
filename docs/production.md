@@ -37,8 +37,9 @@ Owner-quote commands require an explicit `--transcripts` folder. Panel commands 
 arguments are command-specific. Exit codes: 0 success, 1 blocked/failed, 2 invalid; results are JSON and refusals
 use `BLOCKED:` / `INVALID:` text.
 
-`count --piece P --stage S --blender PATH` invokes the existing construction-count adapter in a guarded,
-headless Blender process. `review --quote Q --started UTC --deadline UTC` records the bounded format-completion
+`count --piece P --stage S --python PATH` runs the construction-count adapter of the project
+(`Pipeline/qa/construction_counts.py`) in a guarded process, as `run.py count` does. `accept --panel` takes `--context-evidence`
+(with `--pipeline`) at the slice checkpoint too. `review --quote Q --started UTC --deadline UTC` records the bounded format-completion
 window. `restart --quote Q --transcripts PATH` archives the current Project history under an exclusive lease;
 it is not an implicit retry. These paths were tested in the native lane on disposable fixtures; the integrated
 release and real-artifact cutover checks remain separate.
