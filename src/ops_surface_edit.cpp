@@ -1,5 +1,6 @@
 // Edits of a finished mesh in a source document, and the pictures and numbers to judge them by.
 // geometry.clay: the form from fixed cameras, drawn on the processor. geometry.compare: the same mesh before and after an edit.
+// geometry.smooth: one region evened, all else as it was.
 #include "uzasset/clay.hpp"
 #include "uzasset/cook_preview.hpp"
 #include "uzasset/operation_families.hpp"
@@ -197,7 +198,41 @@ Result run_compare(const Json& p, const std::map<std::string, fs::path>& sources
     return {std::move(report), {out / "compare.png"}, pass};
 }
 
+Result run_smooth(const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+    require_new_folder("geometry.smooth", out);
+    Json source_files = Json::array(), meshes = Json::array();
+    fbx::Scene scene = read_scene(sources.at("input"), "input", source_files);
+    const Region region = parse_region(Json::parse(read_source(sources.at("region"), "region", source_files)));
+    SmoothOptions o;
+    o.rounds = p.at("rounds").get<std::uint32_t>();
+    o.factor = p.at("factor").get<double>();
+    o.back = p.at("back").get<double>();
+    o.plate = p.at("plate").get<bool>();
+    o.along_normal = p.at("along_normal").get<bool>();
+    o.limit = p.at("limit").get<double>();
+    bool pass = false;
+    for (fbx::Mesh& mesh : scene.meshes) {
+        if (!region.mesh.empty() && region.mesh != mesh.name) continue;
+        const JoinedPlaces places = join_places(mesh);
+        const EditReport r = smooth_region(mesh, places, region_shares(mesh, places, region), o);
+        pass = pass || r.in_region;
+        meshes.push_back({{"mesh", mesh.name}, {"vertices", mesh.positions.size()}, {"in_region", r.in_region}, {"moved", r.moved}, {"way_mm", spread(millimetres(r.way))},
+                          {"faces_turned_over", r.turned_faces}, {"volume_m3", {r.volume_before, r.volume_after}}});
+    }
+    if (meshes.empty()) throw std::invalid_argument("the document has no mesh " + region.mesh);
+    const std::string bytes = fbx::serialize_scene(scene);
+    fs::create_directories(out);
+    write_file(out / "edited.uzsource", bytes.data(), bytes.size());
+    Json report = header("geometry.smooth", std::move(source_files), p);
+    report["diagnostics_pass"] = pass;  // a region that holds no point is an error of the region
+    report["summary"] = {{"name", scene.name}, {"meshes", std::move(meshes)}};
+    report["files"] = {"edited.uzsource"};
+    report["limitations"] = {"Vertices outside the region keep their place bit for bit.", "Faces that turn over and the change of volume are measured, not judged; a crossing of the skin with itself is not looked for."};
+    return {std::move(report), {out / "edited.uzsource"}, pass};
+}
+
 Result run_edit(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+    if (operation == "geometry.smooth") return run_smooth(p, sources, out);
     if (operation == "geometry.compare") return run_compare(p, sources, out);
     return run_clay(p, sources, out);
 }
@@ -216,7 +251,18 @@ Family surface_edit_family() {
              {"geometry.compare", 1, {"before", "after", "region", "views"}, std::move(compare), notes, true,
               "The same mesh before and after an edit: how far its vertices went inside the region, that none outside it moved and that polygons, UV, weights and materials are the same (exit code 2 when not), "
               "and both in clay from the same cameras in compare.png. region: JSON, uzasset.region/1; views: as geometry.clay",
-              {"uzsource", "uzsource", "json", "json"}}},
+              {"uzsource", "uzsource", "json", "json"}},
+             {"geometry.smooth", 1, {"input", "region"},
+              {integer_parameter("rounds", "--rounds", 0, 100000, 40, "How often every point goes toward the mean of its neighbours"),
+               number_parameter("factor", "--factor", 0.0, 1.0, 0.5, "How much of the way in a round, where the region is full", true),
+               number_parameter("back", "--back", 0.0, 1.1, 0.0, "How much of the way back after each round, a little more than the factor, against shrinking; 0: none"),
+               boolean_parameter("plate", "--plate", "Instead of rounds: lay the region new as the sheet of least bending that runs on from the skin round it"),
+               boolean_parameter("along_normal", "--along-normal", "A point moves only along its normal"),
+               number_parameter("limit", "--limit", 0.0, 1e6, 0.0, "The farthest that a point may go, in metres; 0: no limit")},
+              notes, true,
+              "One region of a mesh made smooth, with a soft edge: the document again as edited.uzsource, with the same polygons, UV and weights, and every point outside the region where it was. "
+              "region: JSON, uzasset.region/1",
+              {"uzsource", "json"}}},
             &run_edit};
 }
 

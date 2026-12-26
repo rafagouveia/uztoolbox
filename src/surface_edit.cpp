@@ -230,6 +230,7 @@ private:
         }
         std::sort(rows.begin(), rows.end());
         rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+        if (rows.size() == n) throw std::invalid_argument("a piece of the region has no skin round it that stays: a plate needs an edge to run on from");
         std::vector<std::pair<std::uint32_t, double>> in;
         for (const std::uint32_t r : rows) {
             const std::uint32_t s = skin_.start[r], e = skin_.start[r + 1];
@@ -264,7 +265,7 @@ private:
                 if (j < i) c = (c - sum) / rj[j - first[j]];
                 else {
                     c -= sum;
-                    if (!(c > 1e-15 * greatest)) throw std::invalid_argument("a piece of the region has no skin round it that stays: a plate needs an edge to run on from");
+                    if (!(c > 1e-15 * greatest)) throw std::invalid_argument("a piece of the region cannot be laid as one plate: too little skin round it holds it");
                     c = std::sqrt(c);
                 }
             }

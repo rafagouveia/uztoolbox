@@ -1457,6 +1457,25 @@ void write_probe_scenes(const std::filesystem::path& folder) {
     write("other.uzsource", positions, other);
     write("square.uzsource", {{0.0, 0.0, 3.0}, {1.0, 0.0, 3.0}, {1.0, 2.0, 3.0}, {0.0, 1.0, 3.0}}, {{0, 1, 2, 3}});
 
+    // A net of 21 by 21 points on the ground, 10 mm apart, bent like a saddle; the middle point stands 5 mm out. Its left and its
+    // right half have points of their own on the line between them.
+    std::vector<std::array<double, 3>> net;
+    std::vector<std::array<int, 4>> cells;
+    for (const int half : {0, 1}) {
+        const int base = static_cast<int>(net.size());
+        for (int y = 0; y <= 20; ++y)
+            for (int x = 0; x <= 10; ++x) {
+                const double u = (x + half * 10 - 10) * 0.01, v = (y - 10) * 0.01;
+                net.push_back({u, v, u * v + (x + half * 10 == 10 && y == 10 ? 0.005 : 0.0)});
+            }
+        for (int y = 0; y < 20; ++y)
+            for (int x = 0; x < 10; ++x) {
+                const int a = base + y * 11 + x;
+                cells.push_back({a, a + 1, a + 12, a + 11});
+            }
+    }
+    write("net.uzsource", net, cells);
+
     fbx::Scene scene;
     scene.name = "Sheets";
     scene.materials.resize(3);

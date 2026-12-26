@@ -321,3 +321,18 @@ Vertices are followed by their number. Report, inside the region and outside it:
 millimetres, and which vertex went farthest and where it lies; faces that turned over; the volume of both; which layers are unchanged.
 Fails (exit code 2) when a vertex outside the region went farther than `--tolerance` (1e-6 m), when the polygons differ, or when UV, weights
 or materials do (`--layers-may-change` lets these pass). The picture options are those of `geometry.clay`.
+
+### `geometry.smooth`
+
+Sources `input` and `region`; writes `edited.uzsource`: the same document, other places for the points of the region. All else, the points
+with a share of 0 among them, stays bit for bit. Three ways:
+
+| Options | What it does | For |
+|---|---|---|
+| `--rounds` (40), `--factor` (0.5) | every round a point goes that part of the way to the mean of its neighbours, times its share | joints, steps, seams; it also shrinks a little |
+| the same and `--back` | after every round one back by that factor, a little over `--factor` (0.55 and 0.565) | noise and rings; the form keeps its volume |
+| `--plate` | the skin over the region laid new as a thin plate that leaves the border in the direction in which the skin comes | dents, false grooves, a cut-off nail; the old form inside the region is forgotten |
+
+`--along-normal` lets a point go only along its normal, `--limit` holds its way (metres). Report per mesh: points in the region, points moved,
+their ways, faces that turned over and the volume before and after: measured, not judged; look at it with `geometry.compare`. A region that
+holds no point is an error.

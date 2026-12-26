@@ -60,6 +60,22 @@ try {
     Check (Test-Path -LiteralPath (Join-Path $work 'j/compare.png')) 'and are shown all the same'
     Check ((Test-Edit 'k' 'moved.uzsource' (Text 'r1.json' '{"schema": "uzasset.region/1", "places": [{"ball": [0, 0, 0]}]}') @()) -eq 1 -and $said -match 'places\[0\]') 'an unknown place is refused by its number'
     Check ((Test-Edit 'k' 'moved.uzsource' (Text 'r2.json' '{"schema": "uzasset.region/1", "places": [{"attribute": "none"}]}') @()) -eq 1 -and $said -match 'no attribute none') 'an attribute that is not there is refused'
+
+    # The net is a saddle z = x y, whose points are the mean of their neighbours, with one point pulled out by 5 mm on the seam of its two halves.
+    $net = Join-Path $work 'net.uzsource'
+    $ball = Text 'ball.json' '{"schema": "uzasset.region/1", "places": [{"line": [[0, 0, 0]], "radius": 0.035}]}'
+    function Smooth([string]$Out, [string]$Region, [string[]]$Words) { return Op (@('geometry.smooth', '--source', "input=$net", '--source', "region=$Region", '--output-dir', (Join-Path $work $Out)) + $Words) }
+    Check ((Smooth 'l' $ball @('--plate')) -eq 0) "a plate is laid: $said"
+    $row = (Report 'l').summary.meshes[0]
+    # 37 points of the grid lie within 35 mm of the middle; the 7 of them on the seam are there twice. The point on the seam goes back into the saddle, the others were in it.
+    Check ($row.in_region -eq 44 -and (Near $row.way_mm.max 5 1e-6) -and (Near $row.way_mm.p50 0 1e-6)) "the plate is the saddle: $($row | ConvertTo-Json -Compress)"
+    Check ((Smooth 'm' $ball @('--rounds', '2000')) -eq 0 -and (Near (Report 'm').summary.meshes[0].way_mm.max 5 1e-6)) 'many rounds of the mean lead there too'
+    Check ((Smooth 'n' $ball @('--rounds', '1', '--factor', '0.5')) -eq 0 -and (Near (Report 'n').summary.meshes[0].way_mm.max 2.5 1e-9)) 'one round goes half of the way'
+    Check ((Smooth 'o' $ball @('--plate', '--limit', '0.001')) -eq 0 -and (Near (Report 'o').summary.meshes[0].way_mm.max 1 1e-9)) 'no point goes past the limit'
+    $edited = Join-Path $work 'l/edited.uzsource'
+    Check ((Op @('geometry.compare', '--source', "before=$net", '--source', "after=$edited", '--source', "region=$ball", '--source', "views=$(Text 'top.json' '{"top": [0, 90, [0, 0, 0], 0.2]}')", '--size', '64', '--tolerance', '0', '--output-dir', (Join-Path $work 'p'))) -eq 0) "outside the region nothing moved, not by a bit: $said"
+    Check ((Smooth 'q' (Text 'whole.json' '{"schema": "uzasset.region/1", "places": [{"whole": true}]}') @('--plate')) -eq 1 -and $said -match 'edge to run on from') 'a plate without an edge is refused'
+    Check ((Smooth 'r' (Text 'far.json' '{"schema": "uzasset.region/1", "places": [{"line": [[9, 9, 9]], "radius": 0.1}]}') @()) -eq 2) 'a region without a point is a defect'
     "surface_edit_tests: $count checks passed"
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

@@ -34,6 +34,7 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
   vertices, how deep, in which places, and how many faces cross.
 - **Edits of a finished mesh:** `geometry.clay` draws a form in plain clay from fixed cameras, on the processor, in one sheet.
   `geometry.compare` follows every vertex of a mesh through an edit, inside a region (`uzasset.region/1`) and outside it, and shows both forms.
+  `geometry.smooth` makes a region even, by rounds of the mean, with or without shrinking, or laid new as a thin plate; nothing else moves.
 - **Blend:** `export.blend` writes a `.blend` (meshes, UV, colours, normals, materials with linked pictures, skeleton, weights, clips
   as actions, custom values on objects and meshes) from a `.uzsource` document, without Blender. `--armature` calls the skeleton
   `Armature`; bones may stand in any order that has a parent before its child. The scene has the view
