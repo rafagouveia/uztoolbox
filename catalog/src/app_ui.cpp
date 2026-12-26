@@ -1,6 +1,7 @@
 // The interface: the tabs across the top; below them the layout of the former web viewer - the list on the left, the model in the
 // middle, its data on the right.
 #include "app.hpp"
+#include "vfx.hpp"
 #include "icons.hpp"
 #include "ui_parts.hpp"
 
@@ -167,8 +168,9 @@ void App::ui() {
     if (!window_open_) grip(false, screen.x - right, top);
     const bool model = renderer_.model() != nullptr && !in_process() && !in_screenshots(), clips = model && !renderer_.model()->clips.empty();
     toolbar({left, top}, width, bar);
-    middle({left, top + bar}, {width, screen.y - top - bar * (clips ? 2 : 1)});
+    middle({left, top + bar}, {width, screen.y - top - bar * (clips || in_effect() ? 2 : 1)});
     if (clips) clip_bar({left, screen.y - bar}, width, bar);
+    else if (in_effect()) effect_bar({left, screen.y - bar}, width, bar);
     if (window_open_) texture_window();
 }
 
@@ -561,15 +563,21 @@ void App::toolbar(ImVec2 at, float width, float height) {
     column("toolbar", at, {width, height}, ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::SetCursorPosY(std::floor((height - ImGui::GetFrameHeight()) / 2));
     GetWindowDrawList()->AddLine({at.x, at.y + height - 1}, {at.x + width, at.y + height - 1}, kLine);
-    if ((!shown_.steps.empty() && !shown_.glb.empty()) || photographed()) {
+    if ((!shown_.steps.empty() && (!shown_.glb.empty() || effect_)) || photographed()) {
         std::vector<Tab> tabs{Tab::Model};
-        std::vector<const char*> names{"model"};
+        std::vector<const char*> names{effect_ ? "effect" : "model"};
         if (!shown_.steps.empty()) { tabs.push_back(Tab::Process); names.push_back("process"); }
         if (shown_.staged) { tabs.push_back(Tab::Screenshots); names.push_back("screenshots"); }
         if (photographed()) { tabs.push_back(Tab::Render); names.push_back("render"); }
         const auto on = std::find(tabs.begin(), tabs.end(), in_screenshots() ? Tab::Screenshots : in_render() ? Tab::Render : in_process() ? Tab::Process : Tab::Model) - tabs.begin();
         if (const int t = segments("tab", names.data(), static_cast<int>(names.size()), static_cast<int>(on)); t >= 0) show_tab(tabs[t]);
         ImGui::SameLine(0, px(18));
+    }
+    if (in_effect()) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", effect_->loop() > 0 ? "goes round without an end" : "happens once, and comes again after a pause");
+        ImGui::End();
+        return;
     }
     if (in_render()) {
         render_bar();
@@ -715,6 +723,22 @@ void App::pan_picture(const char* id, ImVec2 at, ImVec2 size, const Texture& tex
     draw->PopClipRect();
 }
 
+void App::hold_camera(ImVec2 size) {
+    const auto& io = ImGui::GetIO();
+    auto& c = view_.camera;
+    const float aspect = size.x / size.y;
+    if (ImGui::IsItemActive() && ImGui::IsMouseDown(0)) {
+        c.yaw = std::remainder(c.yaw - io.MouseDelta.x * 2 * DirectX::XM_PI / size.y, 2 * DirectX::XM_PI);
+        c.pitch = std::clamp(c.pitch + io.MouseDelta.y * 2 * DirectX::XM_PI / size.y, -1.56f, 1.56f);
+    } else if (ImGui::IsItemActive()) {
+        const float unit = c.extent(aspect) * 2 / size.y, x = -io.MouseDelta.x * unit, y = io.MouseDelta.y * unit;
+        c.target.x += std::cos(c.yaw) * x - std::sin(c.yaw) * std::sin(c.pitch) * y;
+        c.target.y += std::cos(c.pitch) * y;
+        c.target.z += -std::sin(c.yaw) * x - std::cos(c.yaw) * std::sin(c.pitch) * y;
+    }
+    if (ImGui::IsItemHovered() && io.MouseWheel != 0) c.zoom = std::clamp(c.zoom * std::pow(1.1f, io.MouseWheel), .1f, 60.f);
+}
+
 void App::middle(ImVec2 at, ImVec2 size) {
     if (size.x < 8 || size.y < 8) return;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
@@ -728,12 +752,11 @@ void App::middle(ImVec2 at, ImVec2 size) {
         return;
     }
     if (in_render()) render_view(at, size);
+    else if (in_effect()) effect_view(at, size);
     else if (renderer_.model()) {
         ImGui::SetNextItemAllowOverlap();   // the levels of detail lie on it
         ImGui::InvisibleButton("model", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
         const auto& io = ImGui::GetIO();
-        auto& c = view_.camera;
-        const float aspect = size.x / size.y;
         if (view_.mode == Mode::Uv) {
             const float side = std::max(64.f, std::min(size.x, size.y) - 30) * view_.uv_zoom;
             if (ImGui::IsItemActive()) { view_.uv_centre.x -= io.MouseDelta.x / side; view_.uv_centre.y -= io.MouseDelta.y / side; }
@@ -745,16 +768,7 @@ void App::middle(ImVec2 at, ImVec2 size) {
             }
             if (view_.uv_zoom <= 1) view_.uv_centre = {.5f, .5f};
         } else {
-            if (ImGui::IsItemActive() && ImGui::IsMouseDown(0)) {
-                c.yaw = std::remainder(c.yaw - io.MouseDelta.x * 2 * DirectX::XM_PI / size.y, 2 * DirectX::XM_PI);
-                c.pitch = std::clamp(c.pitch + io.MouseDelta.y * 2 * DirectX::XM_PI / size.y, -1.56f, 1.56f);
-            } else if (ImGui::IsItemActive()) {
-                const float unit = c.extent(aspect) * 2 / size.y, x = -io.MouseDelta.x * unit, y = io.MouseDelta.y * unit;
-                c.target.x += std::cos(c.yaw) * x - std::sin(c.yaw) * std::sin(c.pitch) * y;
-                c.target.y += std::cos(c.pitch) * y;
-                c.target.z += -std::sin(c.yaw) * x - std::cos(c.yaw) * std::sin(c.pitch) * y;
-            }
-            if (ImGui::IsItemHovered() && io.MouseWheel != 0) c.zoom = std::clamp(c.zoom * std::pow(1.1f, io.MouseWheel), .1f, 60.f);
+            hold_camera(size);
             if ((ImGui::IsItemActive() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) || (ImGui::IsItemHovered() && io.MouseWheel != 0)) touch_work();
         }
         view_.maps = MapAll & ~maps_off_;
@@ -1188,8 +1202,8 @@ void App::data_column(ImVec2 at, ImVec2 size) {
     if (finished_) finished_badge(GetWindowDrawList(), name_at.x + name_room, name_at.y, name_line);
     if (!shown_.label.empty()) ImGui::SetItemTooltip("%s", shown_.label.c_str());
     ImGui::TextDisabled("%s", ((several_ ? shown_.name + kDot : std::string()) + shown_family_ + (shown_.time > 0 ? kDot + when(shown_.time) : std::string())).c_str());
-    if (in_process() || in_screenshots() || in_render()) {
-        in_render() ? render_column() : in_process() ? process_column() : screenshots_column();
+    if (in_process() || in_screenshots() || in_render() || in_effect()) {
+        in_render() ? render_column() : in_process() || in_effect() ? process_column() : screenshots_column();
         ImGui::End();
         return;
     }
@@ -1444,7 +1458,10 @@ void App::process_column() {
         draw->AddText({lo.x + span.x - room - px(6), y}, job != jobs_.end() && !job->waiting ? kAccent : color == kWarn ? kWarn : kDim, tail.c_str());
     }
     ImGui::PopStyleVar();
-    if (wanted != step_) show_step(wanted);
+    if (wanted != step_) {
+        show_step(wanted);
+        if (in_effect()) show_tab(Tab::Process);   // its pictures
+    }
     const auto of_this = std::count_if(jobs_.begin(), jobs_.end(), [&](const Job& j) { return j.item == entry_id_; });
     if (of_this) title("At work now", "");
     for (const auto& j : jobs_) {   // what it is, for which pieces, and how long already

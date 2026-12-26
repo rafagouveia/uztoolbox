@@ -153,12 +153,13 @@ Renderer::Target Renderer::target(int width, int height, gpu::Format format, int
 }
 
 void Renderer::resize(Canvas& canvas, int width, int height) {
-    if (width == canvas.width && height == canvas.height) return;
+    if (width == canvas.width && height == canvas.height && (!effect || canvas.depth_srv)) return;
     canvas = {};
     canvas.color = target(width, height, gpu::Format::RGBA8Unorm, kSamples);
-    auto d = picture_of(width, height, gpu::Format::D32Float, gpu::Usage::DepthStencil, "the depth");
+    auto d = picture_of(width, height, gpu::Format::D32Float, effect ? gpu::Usage::DepthStencil | gpu::Usage::ShaderResource : gpu::Usage::DepthStencil, "the depth");
     d.sampleCount = kSamples;
     canvas.depth = device_->texture(d);
+    if (effect) canvas.depth_srv = device_->view(canvas.depth, gpu::Usage::ShaderResource);
     canvas.dsv = device_->view(canvas.depth, gpu::Usage::DepthStencil);
     canvas.shown = target(width, height, gpu::Format::RGBA8Unorm);
     canvas.width = width;
@@ -696,7 +697,7 @@ gpu::View* Renderer::draw(const View& view, int full_width, int full_height, flo
     if (loaded_ && view.mode == Mode::Render) return draw_day(view, full_width, full_height, scale);
     leave_day();
     if (in_portrait_) return studio_moves ? draw_swift(view, full_width, full_height, scale) : draw_studio(view, full_width, full_height);
-    const bool reduced = scale < 1;
+    const bool reduced = scale < 1 && !effect;
     const int width = reduced ? std::max(16, static_cast<int>(std::lround(full_width * scale))) : full_width;
     const int height = reduced ? std::max(16, static_cast<int>(std::lround(full_height * scale))) : full_height;
     auto& canvas = reduced ? small_ : full_;
@@ -804,6 +805,7 @@ gpu::View* Renderer::draw(const View& view, int full_width, int full_height, flo
     shown_ = shown.texture;
     lap("resolve");
     if (measure) end_clock();
+    if (effect) return with_effect(view, canvas, shown.srv, full_width, full_height);
     return shown.srv;
 }
 

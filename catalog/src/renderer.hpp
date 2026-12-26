@@ -9,6 +9,8 @@
 
 namespace catalog {
 
+class LiveEffect;
+
 enum class Mode { Textured, Clay, Wire, Uv, Render, Cinematic };   // Render: out of doors, with a sun and a sky (renderer_day.cpp); Cinematic: soft lamps, as for a portrait (renderer_studio.cpp); all others in the studio
 inline bool painted(Mode m) { return m == Mode::Textured || m == Mode::Cinematic; }   // in the colours of its paint, in a studio
 enum Map : unsigned { MapColor = 1, MapNormal = 2, MapOrm = 4, MapAo = 8, MapGlow = 16, MapAll = 31 };
@@ -98,6 +100,7 @@ class Renderer {
 public:
     std::optional<Studio> studio;                // with it a painted model is drawn as a portrait; without it as ever
     bool studio_moves = false;                   // something moves: one picture with a few wide lamps in place of the rounds
+    LiveEffect* effect = nullptr;                // plays in the picture of every mode in the studio, on the model or alone (vfx.cpp)
     int studio_changed = 0, studio_step = 0;     // counted up with every other studio; how many rounds a picture may add, 0: all that are left
     static inline bool skin_in_studio = true;    // a material that is skin as a whole ({"skin": 2}) has its own light in the studio too, and its fine relief; false: it is drawn like any other thing there
     static inline bool skin_spreads = true;      // and light spreads in it; false: only its short form (skin.hlsli)
@@ -157,11 +160,12 @@ private:
         int width = 0, height = 0;
         Target color, shown;   // with its samples; resolved
         gpu::Ref<gpu::Texture> depth;
-        gpu::Ref<gpu::View> dsv;
+        gpu::Ref<gpu::View> dsv, depth_srv;   // the second only for an effect
         Target under, under_temp;       // the light in the skin, made with the first model that has some
         gpu::Ref<gpu::Texture> under_depth;
         gpu::Ref<gpu::View> under_dsv;
     };
+    gpu::View* with_effect(const View& view, const Canvas& canvas, gpu::View* shown, int full_width, int full_height);   // vfx.cpp
     struct Swift {   // the shadow maps of all panels in one picture, for a portrait that moves
         gpu::Ref<gpu::Texture> maps;
         gpu::Ref<gpu::View> dsv, srv;

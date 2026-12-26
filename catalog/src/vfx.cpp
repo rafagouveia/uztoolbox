@@ -1,0 +1,289 @@
+#include "renderer.hpp"
+#include "renderer_tools.hpp"
+#include "vfx.hpp"
+
+#include "../third_party/uzvfx/uzvfx_live.h"
+#include "shaders/PSVfxDepth.hpp"
+#include "shaders/PSVfxPicture.hpp"
+#include "shaders/VSVfx.hpp"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <chrono>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+
+using DirectX::XMFLOAT3;
+using DirectX::XMFLOAT4;
+using namespace DirectX;
+
+namespace catalog {
+namespace fs = std::filesystem;
+namespace {
+
+struct Library {   // loaded once and kept: a second effect opens at once
+#define UZVFX_CALLS(X) X(version) X(problem) X(open) X(close) X(about) X(advance) X(seek) X(time) X(lamps) X(draw) X(forget) X(cost)
+#define X(name) decltype(&uzvfx_live_##name) name = nullptr;
+    UZVFX_CALLS(X)
+#undef X
+    explicit Library(const fs::path& folder) {
+        const auto file = folder / "uzvfx-live.dll";
+        const HMODULE at = LoadLibraryExW(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (!at) throw std::runtime_error("effects cannot be shown: " + file.string() + " cannot be loaded");
+#define X(call) call = reinterpret_cast<decltype(call)>(reinterpret_cast<void*>(GetProcAddress(at, "uzvfx_live_" #call)));   \
+        if (!call) throw std::runtime_error("effects cannot be shown: uzvfx-live.dll has no " #call);
+        UZVFX_CALLS(X)
+#undef X
+        if (version() != UZVFX_LIVE_VERSION) throw std::runtime_error("effects cannot be shown: uzvfx-live.dll is of another version");
+    }
+};
+
+const Library& library(const fs::path& root) {
+    static const Library made(effect_library(root));
+    return made;
+}
+
+struct Lamp { XMFLOAT3 position; float radius; XMFLOAT3 colour; float unused; };
+struct Sight {   // of vfx.hlsl
+    XMFLOAT3 eye; float reach;
+    XMFLOAT3 right; float half_width;
+    XMFLOAT3 up; float half_height;
+    XMFLOAT3 forward; float model;
+    float width, height, lamps, floor_radius;
+    XMFLOAT3 middle; float unused;
+    XMFLOAT4 behind;
+    Lamp lamp[8];
+};
+static_assert(sizeof(Lamp) == sizeof(uzvfx_live_lamp));
+
+struct Shared {
+    gpu::Ref<gpu::Texture> texture;
+    gpu::Ref<gpu::View> rtv, srv;
+    HANDLE handle = nullptr;
+};
+
+void copy(float (&to)[3], const XMFLOAT3& from) { to[0] = from.x; to[1] = from.y; to[2] = from.z; }
+
+}  // namespace
+
+fs::path effect_library(const fs::path& root) {
+    std::wstring self(32768, L'\0');
+    self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
+    for (const auto& folder : {fs::path(self).parent_path() / "vfx", root.parent_path() / "UzVFX/zig-out/bin"}) {
+        std::error_code none;
+        if (fs::exists(folder / "uzvfx-live.dll", none)) return folder;
+    }
+    return {};
+}
+
+// The library works for one thread at a time. Nobody waits long for the other: the open effect is closed before the next one is read.
+std::recursive_mutex library_lock;
+using Hold = std::lock_guard<std::recursive_mutex>;
+
+struct OpenedEffect {
+    const Library& calls;
+    uzvfx_live* effect = nullptr;
+    uzvfx_live_info info{};
+    explicit OpenedEffect(const Library& l) : calls(l) {}
+    OpenedEffect(const OpenedEffect&) = delete;
+    OpenedEffect& operator=(const OpenedEffect&) = delete;
+    ~OpenedEffect() {
+        const Hold hold(library_lock);
+        if (effect) calls.close(effect);
+    }
+};
+
+std::shared_ptr<OpenedEffect> read_effect(const fs::path& root, const fs::path& file, std::uint64_t card) {
+    const Hold hold(library_lock);
+    if (effect_library(root).empty()) throw std::runtime_error("effects cannot be shown: there is no uzvfx-live.dll");
+    const auto made = std::make_shared<OpenedEffect>(library(root));
+    const auto name = file.u8string();
+    made->effect = made->calls.open(reinterpret_cast<const char*>(name.c_str()), card);
+    if (!made->effect) throw std::runtime_error(std::string("the effect cannot be shown: ") + made->calls.problem());
+    made->calls.about(made->effect, &made->info);
+    return made;
+}
+
+struct LiveEffect::Inside {
+    gpu::Device& device;
+    std::shared_ptr<OpenedEffect> opened;
+    const Library& calls;
+    uzvfx_live* effect;
+    const uzvfx_live_info& info;
+    std::uint64_t pictures = 0;
+    Shared color, depth, result;
+    int width = 0, height = 0;
+    gpu::Ref<gpu::Shader> vs, ps_depth, ps_picture;
+    gpu::Ref<gpu::Buffer> seen;
+    double card = 0, wait = 0;
+
+    Inside(gpu::Device& d, std::shared_ptr<OpenedEffect> o) : device(d), opened(std::move(o)), calls(opened->calls), effect(opened->effect), info(opened->info) {}
+    ~Inside() { let_go(); }
+    void let_go() {
+        const Hold hold(library_lock);
+        calls.forget();
+        for (auto* s : {&color, &depth, &result}) {
+            if (s->handle) CloseHandle(s->handle);
+            *s = {};
+        }
+        width = height = 0;
+    }
+    void resize(int w, int h) {
+        if (w == width && h == height) return;
+        let_go();
+        const auto make = [&](Shared& s, gpu::Format format, const char* name) {
+            uz::RHITextureDesc d;
+            d.width = static_cast<std::uint32_t>(w);
+            d.height = static_cast<std::uint32_t>(h);
+            d.format = format;
+            d.usage = gpu::Usage::RenderTarget | gpu::Usage::ShaderResource;
+            d.shared = true;
+            d.debugName = name;
+            s.texture = device.texture(d);
+            s.rtv = device.view(s.texture, gpu::Usage::RenderTarget);
+            s.srv = device.view(s.texture, gpu::Usage::ShaderResource);
+            s.handle = device.share(s.texture);
+        };
+        make(color, gpu::Format::RGBA8Unorm, "a picture for an effect");
+        make(depth, gpu::Format::R32Float, "the distances for an effect");
+        make(result, gpu::Format::RGBA8Unorm, "a picture with an effect");
+        width = w;
+        height = h;
+    }
+};
+
+LiveEffect::LiveEffect(gpu::Device& device, std::shared_ptr<OpenedEffect> opened) {
+    in_ = std::make_unique<Inside>(device, std::move(opened));
+    in_->vs = device.shader(shader_VSVfx, uz::RHIShaderStages::Vertex, "VSVfx");
+    in_->ps_depth = device.shader(shader_PSVfxDepth, uz::RHIShaderStages::Pixel, "PSVfxDepth");
+    in_->ps_picture = device.shader(shader_PSVfxPicture, uz::RHIShaderStages::Pixel, "PSVfxPicture");
+    in_->seen = device.constants(sizeof(Sight));
+}
+
+LiveEffect::~LiveEffect() = default;
+
+double LiveEffect::seconds() const { return in_->info.seconds; }
+double LiveEffect::loop() const { return in_->info.loop_seconds; }
+double LiveEffect::time() const { const Hold hold(library_lock); return in_->calls.time(in_->effect); }
+void LiveEffect::seek(double to) { const Hold hold(library_lock); in_->calls.seek(in_->effect, to); }
+void LiveEffect::advance(double by) {
+    if (!playing) return;
+    const Hold hold(library_lock);
+    in_->calls.advance(in_->effect, by * speed, again);
+    if (!again && !loop() && time() >= seconds()) playing = false;
+}
+XMFLOAT3 LiveEffect::low() const { return {at.x + in_->info.low[0], at.y + in_->info.low[1], at.z + in_->info.low[2]}; }
+XMFLOAT3 LiveEffect::high() const { return {at.x + in_->info.high[0], at.y + in_->info.high[1], at.z + in_->info.high[2]}; }
+const gpu::Ref<gpu::Texture>& LiveEffect::drawn() const { return in_->result.texture; }
+double LiveEffect::card_ms() const { return in_->card; }
+std::uint64_t LiveEffect::pictures() const { return in_->pictures; }
+double LiveEffect::wait_ms() const { return in_->wait; }
+std::pair<double, double> LiveEffect::usual_ms() const {
+    if (counted_.empty()) return {};
+    std::vector<double> card, wait;
+    for (const auto& [c, w] : counted_) { card.push_back(c); wait.push_back(w); }
+    const auto middle = [](std::vector<double>& v) { std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; };
+    return {middle(card), middle(wait)};
+}
+void LiveEffect::look_from(Camera& camera) const {
+    const Box box{low(), high()};
+    camera.frame(box, Side::Front);
+    const float width = box.hi.x - box.lo.x, height = box.hi.y - box.lo.y, depth = box.hi.z - box.lo.z;
+    const float flat = std::clamp(2 - 2 * height / std::max({width, depth, 1e-3f}), 0.f, 1.f);   // 1: not half as high as it is wide. A slash or blood on the floor is a line from the side
+    camera.pitch = XMConvertToRadians(25 + 25 * flat);
+    camera.half_height = std::max(1e-3f, (height * std::cos(camera.pitch) + depth * std::sin(camera.pitch)) / 2 / .8f);
+    camera.half_width = std::max(1e-3f, width / 2 / .85f);
+}
+
+gpu::View* LiveEffect::over(gpu::View* picture, gpu::View* depth, const EffectView& view) {
+    const Hold hold(library_lock);
+    auto& in = *in_;
+    auto& context = in.device.context();
+    in.resize(view.width, view.height);
+
+    Sight s{};
+    s.eye = view.eye; s.reach = view.reach;
+    s.right = view.right; s.half_width = view.half_width;
+    s.up = view.up; s.half_height = view.half_height;
+    s.forward = view.forward; s.model = picture && depth ? 1.f : 0.f;
+    s.width = static_cast<float>(view.width); s.height = static_cast<float>(view.height);
+    s.lamps = lamps ? static_cast<float>(in.calls.lamps(in.effect, reinterpret_cast<uzvfx_live_lamp*>(s.lamp), static_cast<std::uint32_t>(std::size(s.lamp)))) : 0;
+    const auto lo = low(), hi = high();
+    for (auto& l : s.lamp) l.position = {l.position.x + at.x, l.position.y + at.y, l.position.z + at.z};
+    s.floor_radius = std::max({hi.x - lo.x, hi.z - lo.z, 1.5f}) * 2;
+    s.middle = {(lo.x + hi.x) / 2, at.y, (lo.z + hi.z) / 2};
+    s.behind = view.behind;
+    context.write(in.seen, &s, sizeof s);
+
+    const auto pass = [&](gpu::Shader* ps, const Shared& to, std::initializer_list<gpu::View*> from) {
+        context.targets(to.rtv);
+        context.resources(0, from);
+        context.pixel_shader(ps);
+        context.draw(4);
+    };
+    context.no_targets();
+    context.no_resources(0, 3);
+    context.layout(nullptr);
+    context.topology(gpu::Topology::TriangleStrip);
+    context.vertex_shader(in.vs);
+    context.constants(0, {in.seen});
+    context.raster({.cullMode = gpu::RHICullMode::None});
+    gpu::Depth off;
+    off.depthEnable = off.depthWrite = false;
+    context.depth(off);
+    context.blend({});
+    context.viewport(view.width, view.height);
+    pass(in.ps_depth, in.depth, {picture ? picture : nullptr, depth, nullptr});
+    pass(in.ps_picture, in.color, {picture ? picture : nullptr, depth, in.depth.srv});
+    context.no_targets();
+    context.no_resources(0, 3);
+
+    uzvfx_live_picture p{};
+    p.width = static_cast<std::uint32_t>(view.width);
+    p.height = static_cast<std::uint32_t>(view.height);
+    copy(p.eye, {view.eye.x - at.x, view.eye.y - at.y, view.eye.z - at.z}); copy(p.right, view.right); copy(p.up, view.up); copy(p.forward, view.forward);
+    p.half_width = view.half_width;
+    p.half_height = view.half_height;
+    const bool studio = s.model > 0;   // about as bright as what stands beside it; on the floor of stone as in the previews of UzVFX
+    copy(p.sky, studio ? XMFLOAT3{.45f, .45f, .47f} : XMFLOAT3{.10f, .12f, .16f});
+    copy(p.ground, studio ? XMFLOAT3{.20f, .20f, .20f} : XMFLOAT3{.05f, .052f, .06f});
+    copy(p.key, studio ? XMFLOAT3{.75f, .74f, .72f} : XMFLOAT3{.22f, .22f, .22f});
+    copy(p.to_key, {.707f * view.up.x - .703f * view.forward.x, .707f * view.up.y - .703f * view.forward.y, .707f * view.up.z - .703f * view.forward.z});   // the key of the studio stands over the viewer
+    p.glow = glow;
+
+    const auto start = std::chrono::steady_clock::now();
+    context.hand_over({in.color.texture, in.depth.texture, in.result.texture});
+    if (!in.calls.draw(in.effect, &p, in.color.handle, in.depth.handle, in.result.handle)) throw std::runtime_error(std::string("the effect cannot be drawn: ") + in.calls.problem());
+    in.wait = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    in.card = in.calls.cost();
+    ++in.pictures;
+    return in.result.srv;
+}
+
+// The end of a picture in the studio: the camera of draw() in the words of the effect.
+gpu::View* Renderer::with_effect(const View& view, const Canvas& canvas, gpu::View* shown, int full_width, int full_height) {
+    if (view.mode == Mode::Uv) return shown;
+    const Box box = loaded_ ? shown_box(view) : Box{effect->low(), effect->high()};
+    const float radius = std::max({box.hi.x - box.lo.x, box.hi.y - box.lo.y, box.hi.z - box.lo.z, 1e-3f}) / 2;
+    const auto target = XMLoadFloat3(&view.camera.target), centre = (XMLoadFloat3(&box.lo) + XMLoadFloat3(&box.hi)) / 2;
+    const float reach = radius * 6 + XMVectorGetX(XMVector3Length(target - centre)), aspect = static_cast<float>(full_width) / full_height;
+    const auto back = camera_direction(view.camera);
+    EffectView e;
+    e.width = full_width;
+    e.height = full_height;
+    XMStoreFloat3(&e.eye, target + XMLoadFloat3(&back) * reach);
+    XMStoreFloat3(&e.right, to_world(view.camera, 1, 0, 0));
+    XMStoreFloat3(&e.up, to_world(view.camera, 0, 1, 0));
+    e.forward = {-back.x, -back.y, -back.z};
+    e.half_height = view.camera.extent(aspect);
+    e.half_width = e.half_height * aspect;
+    e.reach = reach * 2;
+    e.behind = {0x4c / 255.f, 0x4d / 255.f, 0x50 / 255.f, 1};   // of the stage of an effect alone: dark smoke is seen on it as fire is
+    auto* with = effect->over(loaded_ ? shown : nullptr, loaded_ ? canvas.depth_srv : nullptr, e);
+    shown_ = effect->drawn();
+    return with;
+}
+
+}  // namespace catalog

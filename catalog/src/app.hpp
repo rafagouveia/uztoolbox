@@ -117,10 +117,14 @@ public:
     void show_sides(bool list, bool panel);      // a closed column is a strip with its button; kept with the closed groups
 
     void take_photograph();                    // from where the camera is: at once as it is seen, then the final one by the path tracer
-    bool in_process() const { return !in_screenshots() && !shown_.steps.empty() && (tab_ == Tab::Process || shown_.glb.empty()); }   // no 3D model yet: only the steps
+    bool in_process() const { return !in_screenshots() && !shown_.steps.empty() && (tab_ == Tab::Process || (shown_.glb.empty() && !effect_)); }   // no 3D model yet: only the steps
     bool on_model() const {   // the step is seen on the model itself: a paint, a map, a creature that is still a sketch
         return in_process() && (in_scene() || shown_.sketch ? shown_.steps[step_].pictures.empty() : being_painted(shown_) && step_ == current_step(shown_));
     }
+    // ---- an effect of the tab VFX, played (app_vfx.cpp)
+    bool in_effect() const;
+    LiveEffect* effect() { return effect_.get(); }
+    void seek_effect(double to);                 // seconds
     void show_step(int step);
     const Listed& shown() const { return shown_; }
     int step() const { return step_; }
@@ -222,6 +226,13 @@ private:
     void data_column(ImVec2 at, ImVec2 size);
     void toolbar(ImVec2 at, float width, float height);
     void clip_bar(ImVec2 at, float width, float height);
+    void hold_camera(ImVec2 size);               // the mouse on the last item turns, moves and nears it
+    void open_effect(const std::string& file, bool keep);   // empty: none
+    void close_effect();
+    void no_effect(const std::string& why);
+    void move_effect(float seconds);
+    void effect_view(ImVec2 at, ImVec2 size);
+    void effect_bar(ImVec2 at, float width, float height);
     void middle(ImVec2 at, ImVec2 size);
     void pick_object(ImVec2 at, ImVec2 size);    // what the mouse points at in a scene, and what a click does
     void object_names(ImVec2 at, ImVec2 size);
@@ -233,7 +244,7 @@ private:
     void lens_bar();
     struct Picked { int wanted = -1, open = -1; };
     Picked strip(const std::vector<Shot>& shots, int chosen);   // small pictures in two columns: a click wants one, a double click opens it
-    static Tab usual_tab(const Listed& model) { return (model.painted && !being_painted(model)) || model.steps.empty() ? Tab::Model : Tab::Process; }
+    static Tab usual_tab(const Listed& model) { return !model.effect.empty() || (model.painted && !being_painted(model)) || model.steps.empty() ? Tab::Model : Tab::Process; }
     void begin_photo(bool keep);
     void hold_lens();
     void focus_on(float x, float y);
@@ -423,6 +434,8 @@ private:
     std::map<std::string, Tile> shots_;          // the pictures of the open step
     void read_again(const std::string& file);    // a picture that is another one now
     std::atomic<int> shots_load_{0};
+    std::unique_ptr<LiveEffect> effect_;
+    float rest_ = 0;                             // seconds since the end of what happens once
     Texture whole_;                              // the picture of an entry without a 3D model
     PanView whole_pan_;
 
@@ -448,7 +461,7 @@ private:
 };
 
 void settle(App& app);                                  // without a window: until all that was asked for has been read and is on the card
-Picture picture_of(App& app, int width, int height);    // the whole interface without a window, once everything in it is there
+Picture picture_of(App& app, int width, int height, int soon = 0);    // the whole interface without a window, once everything in it is there
 
 void stand_at(Camera& camera, const std::vector<float>& eye);   // yaw, pitch in degrees, zoom[, x, y, z from where it looks now]
 int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab = {}, const std::string& moves = {}, bool tour = false, const std::string& crash_test = {}, std::optional<Mode> mode = {}, std::pair<int, int> inside = {}, const std::string& clip = {}, const std::vector<float>& eye = {});   // moves: a clip of the players, or "game"; tour: the hidden run goes on to what is hard on the drawing

@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "vfx.hpp"
 #include "fall.hpp"
 #include "follow.hpp"
 #include "ui_draw.hpp"
@@ -448,8 +449,10 @@ void App::show(const Entry& entry, const Listed& model, bool keep) {
     if (model.glb.empty() && !model.steps.empty()) status_.clear();   // its steps are shown, not one picture
     if (shown_file_.empty() || (model.glb.empty() && !model.steps.empty())) {
         clear_card();
+        open_effect(model.effect, keep);
         return;
     }
+    close_effect();
     const auto file = root_ / wide(shown_file_);
     const auto failed = [this, request](const std::string& why) -> Worker::Apply {
         return [this, request, why] {
@@ -961,7 +964,7 @@ void App::go_to_job(Job job) {
 }
 
 bool App::settled() const { return !loads_->busy() && !pictures_->busy() && !notes_->busy(); }
-bool App::animating() const { if (in_moves()) return moves_ && moves_->running(); return playing && view_.clip >= 0 && view_.mode != Mode::Uv && renderer_.model() && !window_open_ && !in_process() && !in_screenshots() && in_area(); }
+bool App::animating() const { if (in_moves()) return moves_ && moves_->running(); if (in_effect()) return playing && !window_open_; return playing && view_.clip >= 0 && view_.mode != Mode::Uv && renderer_.model() && !window_open_ && !in_process() && !in_screenshots() && in_area(); }
 
 // ---- work beside the drawing
 
@@ -1205,6 +1208,9 @@ void App::draw_frame(gpu::View* target, int width, int height, float seconds) {
     if (in_moves()) {
         sounds_.hush();
         moves().advance(seconds);
+    } else if (in_effect()) {
+        sounds_.hush();
+        if (animating()) move_effect(seconds);
     } else if (animating()) {
         const auto& clip = renderer_.model()->clips[view_.clip];
         const float from = view_.time, to = from + seconds * speed;
@@ -1237,11 +1243,16 @@ void settle(App& app) {
     app.poll();
 }
 
-Picture picture_of(App& app, int width, int height) {
+Picture picture_of(App& app, int width, int height, int soon) {
     auto& r = app.renderer();
     const auto screen = r.device()->texture({.width = static_cast<std::uint32_t>(width), .height = static_cast<std::uint32_t>(height), .usage = gpu::Usage::RenderTarget});
     const auto target = r.device()->view(screen, gpu::Usage::RenderTarget);
-    for (int i = 0, asked = 0; i < 6 || (i < 300 && (r.unfinished() || i < asked + 3)); ++i) {   // a frame finds out what it needs; the last three found everything there
+    for (int i = 0; i < soon; ++i) {
+        app.draw_frame(target, width, height, 0);
+        Sleep(20);
+        app.poll();
+    }
+    for (int i = 0, asked = 0; !soon && (i < 6 || (i < 300 && (r.unfinished() || i < asked + 3))); ++i) {   // a frame finds out what it needs; the last three found everything there
         app.draw_frame(target, width, height, 0);
         if (!app.settled()) asked = i;
         settle(app);
@@ -1469,7 +1480,8 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     app.remember(choices, !hidden);
     if (hidden) app.sounds().without_device();
     app.read_index();   // the list of the last run shows at once; the helpers bring it up to date
-    try { app.open(wanted.empty() ? last : wanted); } catch (const std::exception&) { app.open(""); }
+    const auto then = hidden ? wanted.find('>') : std::string::npos;   // FIRST>SECOND: what the first one leaves behind is measured on the second
+    try { app.open(wanted.empty() ? last : wanted.substr(0, then)); } catch (const std::exception&) { app.open(""); }
     if (tab) app.show_tab(*tab);
     if (looks) app.show_mode(*looks);
     if (!moves.empty()) {
@@ -1480,6 +1492,13 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     if (!hidden) app.tell_fall(fall::untold(root / "Pipeline/panel/cache/crash"));
     app.start_helpers();
     shell.frame();
+    if (then != std::string::npos) {
+        for (int i = 0; i < 60 || !app.settled(); ++i) {
+            app.poll();
+            shell.frame();
+        }
+        app.open(wanted.substr(then + 1));
+    }
     if (!crash_test.empty()) app.crash_test(crash_test);
     if (!hidden) ShowWindow(shell.window, stood && stood->maximised ? SW_SHOWMAXIMIZED : SW_SHOW);
     if (stood && !stood->maximised && IsZoomed(shell.window)) ShowWindow(shell.window, SW_RESTORE);   // the program that started it may ask for a big window
@@ -1569,6 +1588,7 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
                 phases.push_back({{"phase", names[phase]}, {"seconds", now - phase_start}, {"frames", shell.frames - phase_frames},
                                   {"cpu_percent_of_one_core", (cpu_seconds() - cpu) / (now - phase_start) * 100}, {"video_memory_bytes", app.renderer().video_memory()}, {"card_ms_per_picture", app.renderer().frame_ms()},
                                   {"cloth_step_ms", app.renderer().cloth() ? app.renderer().cloth()->step_ms() : 0}, {"cloth_dress_ms", app.renderer().cloth() ? app.renderer().cloth()->dress_ms() : 0}, {"thread", app.tempo().report()}});
+                if (const auto* e = app.effect()) phases.back()["effect"] = {{"pictures", e->pictures()}, {"time", e->time()}, {"card_ms", e->card_ms()}};
                 if (++phase == static_cast<int>(names.size())) break;
                 begin_phase(names[phase]);
                 unseen = unseen_run;

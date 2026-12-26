@@ -37,6 +37,7 @@ Shot read_shot(const json& j) { return {text(j, "name"), text(j, "path"), static
 Listed read_model(const json& j) {
     Listed m;
     m.piece = text(j, "piece"); m.name = text(j, "name"); m.label = text(j, "label");
+    m.effect = text(j, "effect");
     m.glb = text(j, "glb"); m.picture = text(j, "picture"); m.key = text(j, "key");
     m.variant = text(j, "variant");
     m.time = j.value("time", 0.0);

@@ -12,10 +12,12 @@
 //   UzCatalog --screenshot out.png --moves CLIP [--time S] [--root-motion] [--skeleton] [--eye yaw,pitch,metres] [--size]    the animations of the players: the program with that clip
 //   UzCatalog --screenshot out.png --moves game [--keys "w 1.5, w+d 1 90, - 1"] [--set stay=.1,looks=1] [--film N] [--size of one picture]   the game plays these keys (seconds; degrees a second of
 //                                                        the mouse): N pictures side by side, and what was measured; without --film the program as it looks at the end
+//   UzCatalog --screenshot out.png --effect FILE.uzvc [--effect-at x,y,z] [--effect-time s] [--model FILE] [--film N --every s]    no window: an effect of UzVFX, alone or on the model
+//   UzCatalog --screenshot out.png --ui [--click x,y [--soon N]] [--effect-time s]    no window: the interface, after a click there (N frames after it, not waiting for what is read), with the effect that is open at that moment
 //   UzCatalog --check                                    no window: opens every model of the list
 //   UzCatalog --switches N --report out.json [--older DIR] [--hold S]    no window: video memory and time per switch; waits S
 //                                                        seconds on the first model and again on it at the end
-//   UzCatalog --hidden-run S --report out.json [--mode M] [--size WxH] [--clip NAME] [--eye yaw,pitch,zoom[,x,y,z]] [--tour]  the window loop without showing it: frames, CPU and what held up the drawing, playing/idle/minimised;
+//   UzCatalog --hidden-run S --report out.json [--mode M] [--size WxH] [--clip NAME] [--eye yaw,pitch,zoom[,x,y,z]] [--tour]  the window loop without showing it (--model "FIRST>SECOND": the second one after the first): frames, CPU and what held up the drawing, playing/idle/minimised;
 //                                                        the tour goes on with a sign that turns, a list that is read again, other models and the pictures of their steps
 //   UzCatalog --bench N --report out.json [as for a picture]     no window: what a picture of that view costs on the processor and on the card, over N of them while the camera turns
 //   UzCatalog --restless N [--seed S] [--filter WORDS]   no window: N steps through whatever there is, in any order
@@ -25,7 +27,9 @@
 #include "app.hpp"
 #include "bench.hpp"
 #include "fall.hpp"
+#include "vfx.hpp"
 
+#include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <shellapi.h>
 
@@ -57,7 +61,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
+    static const std::set<std::string> valued{"click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -156,6 +160,7 @@ int bench_of(App& app, const Arguments& a, int width, int height, bool clocked, 
     auto out = bench(app.renderer(), std::stoi(a.get("bench")), clocked, draw);
     out["size"] = {width, height};
     out["opened_ms"] = opened_ms;
+    if (const auto* e = app.renderer().effect) out["effect"] = {{"card_ms", e->usual_ms().first}, {"wait_ms", e->usual_ms().second}};
     if (const auto* m = app.renderer().model()) out["triangles"] = m->triangles();
     std::ofstream(wide(a.get("report"))) << out.dump(1);
     return 0;
@@ -172,7 +177,7 @@ int screenshot(App& app, const Arguments& a) {
         throw std::runtime_error("--size is WIDTHxHEIGHT");
     if (a.has("moves")) return moves_picture(app, a, width, height);
     const auto begun = ticks();
-    app.open(a.get("model"));
+    if (a.has("model") || !a.has("effect")) app.open(a.get("model"));
     settle(app);
     if (a.has("bench") && app.renderer().model()) {
         app.renderer().draw(app.view(), width, height);
@@ -240,7 +245,7 @@ int screenshot(App& app, const Arguments& a) {
     }
     auto& view = app.view();
     const auto* model = app.renderer().model();
-    if (!model && !a.has("ui")) throw std::runtime_error(app.status().empty() ? "this entry has no 3D model" : app.status());
+    if (!model && !a.has("ui") && !a.has("effect")) throw std::runtime_error(app.status().empty() ? "this entry has no 3D model" : app.status());
     app.show_mode(mode_of(a, a.get("look") == "Render" ? "render" : a.get("look") == "Cinematic" ? "cinematic" : "textured"));
     settle(app);   // of a piece alone it shows another look
     if (view.mode == Mode::Render && !app.can_render()) throw std::runtime_error("this model is not painted yet");
@@ -287,6 +292,14 @@ int screenshot(App& app, const Arguments& a) {
     }
     auto& r = app.renderer();
     if (a.has("studio")) { r.studio = read_studio(wide(a.get("studio"))); r.studio_moves = a.has("moving"); view.mode = Mode::Cinematic; }   // a portrait (renderer_studio.cpp)
+    std::unique_ptr<LiveEffect> effect;
+    if (a.has("effect")) {   // --effect FILE.uzvc [--effect-at x,y,z in metres] [--effect-time seconds]: it plays on the model, or alone
+        effect = std::make_unique<LiveEffect>(*r.device(), read_effect(find_root(a), std::filesystem::absolute(wide(a.get("effect"))), r.device()->rhi().GetAdapterLuid()));
+        if (a.has("effect-at") && std::sscanf(a.get("effect-at").c_str(), "%f,%f,%f", &effect->at.x, &effect->at.y, &effect->at.z) != 3) throw std::runtime_error("--effect-at takes x,y,z");
+        effect->seek(std::stod(a.get("effect-time", "0")));
+        if (!model && !a.has("eye")) effect->look_from(view.camera);
+        r.effect = effect.get();
+    }
     const auto file = wide(a.get("screenshot"));
     if (!a.has("ui")) {
         View shot = app.in_render() ? app.scene_view(static_cast<float>(width) / height) : view;
@@ -301,7 +314,9 @@ int screenshot(App& app, const Arguments& a) {
                     shot.time = std::fmod(shot.time + 1 / 60.f, length);
                     r.move_cloth(shot, 1 / 60.f, 1);
                 }
+                if (effect) effect->advance(1 / 60.);
                 r.draw(shot, width, height, scale);
+                if (effect) effect->count();
             });
         }
         if (a.has("film")) {   // played on from that time, as the window does it
@@ -314,6 +329,7 @@ int screenshot(App& app, const Arguments& a) {
                     shot.time = std::fmod(shot.time + passes, length);
                     r.move_cloth(shot, passes, 1);
                 }
+                if (effect && i) effect->advance(every);
                 do r.draw(shot, width, height, scale); while (r.unfinished() && !r.studio_moves);
                 const auto one = r.read_back(r.drawn());
                 for (int y = 0; y < height; ++y) std::memcpy(&film.rgba[(std::size_t(y) * film.width + std::size_t(i) * width) * 4], &one.rgba[std::size_t(y) * width * 4], std::size_t(width) * 4);
@@ -341,6 +357,23 @@ int screenshot(App& app, const Arguments& a) {
         const auto colon = t.find(':');
         app.open_texture(t.substr(0, colon), colon == std::string::npos ? 0 : choose<int>(t.substr(colon + 1), {{"r", 1}, {"g", 2}, {"b", 3}}));
     }
+    if (a.has("click")) {
+        float x, y;
+        if (std::sscanf(a.get("click").c_str(), "%f,%f", &x, &y) != 2) throw std::runtime_error("--click takes x,y");
+        auto& io = ImGui::GetIO();
+        picture_of(app, width, height);
+        io.AddMousePosEvent(x, y);
+        for (const bool down : {true, false}) {
+            picture_of(app, width, height);
+            io.AddMouseButtonEvent(0, down);
+        }
+        if (a.has("soon")) {   // what stands there meanwhile
+            write_png(file, picture_of(app, width, height, std::stoi(a.get("soon"))));
+            return 0;
+        }
+        picture_of(app, width, height);
+    }
+    if (a.has("effect-time")) app.seek_effect(std::stod(a.get("effect-time")));   // of the effect that is open in the interface
     write_png(file, picture_of(app, width, height));
     return 0;
 }
