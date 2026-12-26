@@ -200,7 +200,23 @@ void read_materials(const cgltf_data& data, Model& model) {
         out.two_sided = m.double_sided != 0;
         const auto extras = extras_of(m.extras);
         out.skin = told(extras, "skin").value_or(0) > 0;
+        out.all_skin = told(extras, "skin").value_or(0) >= 2;
+        if (const auto fine = extras.is_object() ? extras.value("fine", nlohmann::json()) : nlohmann::json(); fine.is_object()) {
+            const auto picture = [&](const char* name, Texel texel) {
+                const float at = told(fine, name).value_or(-1);
+                cgltf_texture_view view{};
+                if (at >= 0 && at < static_cast<float>(data.textures_count)) view.texture = &data.textures[static_cast<cgltf_size>(at)];
+                return map(view, texel);
+            };
+            out.fine = {picture("normal", Texel::Normal), told(fine, "repeats").value_or(0), told(fine, "strength").value_or(0), picture("parts", Texel::Data), std::clamp(told(fine, "cavity").value_or(0), 0.f, .99f)};
+            if (out.fine.normal < 0 || out.fine.repeats <= 0 || out.fine.strength < 0) fail("the material " + out.name + " tells of a fine relief that is not complete");
+        }
         out.hair = told(extras, "hair").value_or(0) > 0;
+        out.strand = told(extras, "hair").value_or(0) >= 2;
+        if (const auto look = extras.is_object() ? extras.value("hairLook", nlohmann::json()) : nlohmann::json(); !look.is_null()) {
+            if (!look.is_array() || look.size() != 4 || !std::all_of(look.begin(), look.end(), [](const auto& n) { return n.is_number(); })) fail("the material " + out.name + " tells of a look of hair that is not four numbers");
+            out.hair_look = look.get<std::array<float, 4>>();
+        }
         out.eye = std::max(0.f, told(extras, "eye").value_or(0));
         out.leaf = std::clamp(told(extras, "leaf").value_or(0), 0.f, 1.f);
         out.earth = told(extras, "earth").value_or(-1);
@@ -715,7 +731,7 @@ Model load_glb(const std::filesystem::path& file, const std::function<bool()>& s
     read_materials(*data, model);
     std::vector<char> used(data->images_count);
     for (const auto& m : model.materials)
-        for (const int at : {m.base, m.normal, m.orm, m.ao, m.glow, m.through, m.tiling.colour, m.tiling.normal, m.tiling.orm})
+        for (const int at : {m.base, m.normal, m.orm, m.ao, m.glow, m.through, m.tiling.colour, m.tiling.normal, m.tiling.orm, m.fine.normal, m.fine.parts})
             if (at >= 0 && with_pictures) used[at] = 1;
     std::vector<std::future<Picture>> pictures(data->images_count);   // decoding is most of the time: one thread each
     for (cgltf_size i = 0; i < data->images_count; ++i) {

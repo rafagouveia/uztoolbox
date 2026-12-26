@@ -13,6 +13,8 @@
 #include "shaders/PSPicture.hpp"
 #include "shaders/PSPictureUi.hpp"
 #include "shaders/PSDepth.hpp"
+#include "shaders/PSSpread.hpp"
+#include "shaders/PSUnder.hpp"
 #include "shaders/PSRcas.hpp"
 #include "shaders/VSDepth.hpp"
 #include "shaders/VSFloor.hpp"
@@ -113,7 +115,7 @@ Renderer::Renderer() {
     SHADER(Pixel, ps_lit_, PSLit); SHADER(Pixel, ps_cloth_, PSCloth); SHADER(Pixel, ps_cutout_, PSCutout); SHADER(Pixel, ps_contact_, PSContact);
     SHADER(Pixel, ps_moments_v_, PSMomentsV); SHADER(Pixel, ps_moments_h_, PSMomentsH); SHADER(Pixel, ps_blur_, PSBlur);
     SHADER(Pixel, ps_floor_, PSFloor); SHADER(Pixel, ps_line_, PSLine); SHADER(Pixel, ps_picture_, PSPicture); SHADER(Pixel, ps_picture_ui_, PSPictureUi); SHADER(Pixel, ps_depth_, PSDepth);
-    SHADER(Pixel, ps_easu_, PSEasu); SHADER(Pixel, ps_rcas_, PSRcas);
+    SHADER(Pixel, ps_under_, PSUnder); SHADER(Pixel, ps_spread_, PSSpread); SHADER(Pixel, ps_easu_, PSEasu); SHADER(Pixel, ps_rcas_, PSRcas);
 #undef SHADER
     mesh_layout_ = device_->layout({{"POSITION", 0, gpu::Format::RGB32Float, offsetof(Vertex, position)}, {"NORMAL", 0, gpu::Format::RGB32Float, offsetof(Vertex, normal)},
                                     {"TANGENT", 0, gpu::Format::RGBA32Float, offsetof(Vertex, tangent)}, {"TEXCOORD", 0, gpu::Format::RG32Float, offsetof(Vertex, uv)},
@@ -324,6 +326,41 @@ void Renderer::settle_cloth(View& view) {
     view.cloth_state = wardrobe_->state();
 }
 
+bool Renderer::lights_skin(const Material& m) const { return m.skin && (m.all_skin || skin_of_all) && skin_in_studio; }
+
+bool Renderer::spreads(const View& view) const {
+    if (!skin_spreads || !painted_ || view.mode != Mode::Textured || !(view.maps & MapColor)) return false;
+    return std::any_of(model_.draws.begin(), model_.draws.end(), [&](const auto& d) { return (view.only < 0 || d.object == view.only) && lights_skin(model_.materials[d.material]) && model_.materials[d.material].base >= 0; });
+}
+
+// The light that goes into the skin, into a picture of its own, then spread across and down. The constants of the picture are in frame_ already.
+void Renderer::draw_under(const View& view, Canvas& canvas, int width, int height) {
+    if (!canvas.under.texture) {
+        canvas.under = target(width, height, gpu::Format::RGBA16Float);
+        canvas.under_temp = target(width, height, gpu::Format::RGBA16Float);
+        canvas.under_depth = device_->texture(picture_of(width, height, gpu::Format::D32Float, gpu::Usage::DepthStencil, "the depth of the skin"));
+        canvas.under_dsv = device_->view(canvas.under_depth, gpu::Usage::DepthStencil);
+    }
+    const float none[4] = {0, 0, 0, -1000};
+    context_->no_resources(23, 1);
+    context_->viewport(width, height);
+    context_->targets(canvas.under.rtv, canvas.under_dsv);
+    context_->clear(canvas.under.rtv, none);
+    context_->clear_depth(canvas.under_dsv);
+    context_->blend(opaque_);
+    context_->depth(depth_on_);
+    context_->pixel_shader(ps_under_);
+    context_->resources(6, {moments_.srv});
+    context_->resources(24, {thin_srv_});
+    draw_model(PassUnder, view);
+    for (const bool down : {false, true}) {
+        ObjectData o;
+        o.line = {down ? 0.f : 1.f, down ? 1.f : 0.f, 0, 0};
+        context_->write(object_, &o, sizeof o);
+        fill(ps_spread_, down ? canvas.under : canvas.under_temp, down ? canvas.under_temp.srv : canvas.under.srv, width, height);
+    }
+}
+
 void Renderer::draw_model(unsigned pass, const View& view) {
     constexpr unsigned stride = sizeof(Vertex);
     context_->layout(mesh_layout_);
@@ -331,11 +368,12 @@ void Renderer::draw_model(unsigned pass, const View& view) {
     context_->indices(indices_);
     context_->topology(gpu::Topology::TriangleList);
     const bool day = pass == PassFirst || pass == PassDay;
-    context_->vertex_shader(day ? sunny_.model : pass == PassLit ? vs_lit_ : vs_depth_);
+    context_->vertex_shader(day ? sunny_.model : pass == PassLit || pass == PassUnder ? vs_lit_ : vs_depth_);
     context_->resources(0, {bones_view_});
     for (const auto& d : model_.draws) {
         if (view.only >= 0 && d.object != view.only) continue;
         const auto& m = model_.materials[d.material];
+        if ((pass == PassUnder || pass == PassThin) && (!lights_skin(m) || m.base < 0)) continue;
         ObjectData o;
         const bool moves = posed_cloth_ && d.sheet >= 0;   // cloth: its vertices are where they belong already
         o.bone_base = moves ? model_.palette_size : d.bone_base;
@@ -366,8 +404,17 @@ void Renderer::draw_model(unsigned pass, const View& view) {
             bind(m.ao, MapAo, 3);
             if (view.maps & MapGlow) o.emissive = m.emissive;
             bind(m.glow, MapGlow, 4);
-            if (m.skin && o.maps & MapColor) o.maps |= kSkin;   // its colour tells which of it is skin
+            if (m.skin && o.maps & MapColor && (day || lights_skin(m))) {   // its colour tells which of it is skin; the studio lights only what is skin as a whole
+                o.maps |= kSkin;
+                o.line = {m.all_skin ? 1.f : 0.f, m.fine.repeats, m.fine.normal >= 0 ? m.fine.strength : 0, m.fine.parts >= 0 ? 1 + m.fine.cavity : 0};
+                if (m.fine.parts >= 0) context_->resources(22, {maps_[m.fine.parts].view});
+                if (m.fine.normal >= 0) context_->resources(21, {maps_[m.fine.normal].view});
+            }
             if (m.hair && o.maps & MapColor) o.maps |= kHair;
+            if (m.strand && o.maps & kHair && o.maps & MapOrm) {
+                o.maps |= kStrand;
+                o.line = {m.hair_look[0], m.hair_look[1], m.hair_look[2], m.hair_look[3]};
+            }
             if (m.eye > 0 && o.maps & MapColor) {
                 o.maps |= kEye;
                 o.line.x = m.eye;
@@ -386,13 +433,13 @@ void Renderer::draw_model(unsigned pass, const View& view) {
         context_->write(object_, &o, sizeof o);
         context_->resources(1, maps);
         const bool cutout = o.cutoff > 0;
-        if (pass == PassLit || day) context_->raster(m.two_sided ? cull_none_ : cull_back_);
+        if (pass == PassLit || pass == PassUnder || pass == PassThin || day) context_->raster(m.two_sided ? cull_none_ : cull_back_);
         if (pass == PassCast || pass == PassFirst) context_->pixel_shader(!cutout ? nullptr : day ? sunny_.cut : ps_cutout_);
         if (pass == PassShadow) {   // opaque pieces cast from their back faces: from the front ones they would shade themselves
             context_->raster(cutout ? cull_none_ : cull_front_);
             context_->pixel_shader(cutout ? ps_cutout_ : nullptr);
         }
-        const bool torn = pass == PassLit && d.sheet >= 0 && cutout && o.maps & MapColor;
+        const bool torn = pass == PassLit && (d.sheet >= 0 || ((hair_by_sample || m.strand) && o.maps & kHair)) && cutout && o.maps & MapColor;
         if (torn) context_->pixel_shader(ps_cloth_);
         if (moves) context_->vertices(dressed_, stride);
         context_->draw_indexed(d.index_count, d.instances, d.first_index, static_cast<int>(moves ? wardrobe_->first(d.sheet) : d.base_vertex));
@@ -453,6 +500,18 @@ void Renderer::draw_shadows(const View& view) {   // both follow the camera's an
     context_->depth(depth_on_);
     context_->viewport(kShadowSize, kShadowSize);
     draw_model(PassShadow, view);
+    if (spreads(view)) {   // the skin alone, from its near side: how thick a part is that the light goes through
+        if (!thin_depth_) {
+            thin_depth_ = device_->texture(picture_of(kShadowSize, kShadowSize, gpu::Format::D32Float, gpu::Usage::DepthStencil | gpu::Usage::ShaderResource, "the skin before the lamp"));
+            thin_dsv_ = device_->view(thin_depth_, gpu::Usage::DepthStencil);
+            thin_srv_ = device_->view(thin_depth_, gpu::Usage::ShaderResource);
+        }
+        context_->no_resources(24, 1);
+        context_->targets(nullptr, thin_dsv_);
+        context_->clear_depth(thin_dsv_);
+        context_->pixel_shader(nullptr);
+        draw_model(PassThin, view);
+    }
     fill(ps_moments_v_, moments_temp_, shadow_srv_, kShadowSize, kShadowSize);
     fill(ps_moments_h_, moments_, moments_temp_.srv, kShadowSize, kShadowSize);
 
@@ -648,7 +707,16 @@ gpu::View* Renderer::draw(const View& view, int full_width, int full_height, flo
         f.shadow_bias = -.0004f;
         f.shadow_texel = 1.f / kShadowSize;
         f.floor_rect = floor_;
+        const bool under = lit && spreads(view);
+        if (under) f.skin_spread = {half * 2 / height, XMVectorGetX(XMVector3Dot(target, XMLoadFloat3(&back))), 1, 0};
         context_->write(frame_, &f, sizeof f);
+        if (under) {
+            draw_under(view, canvas, width, height);
+            lap("skin");
+            context_->viewport(width, height);
+            context_->targets(canvas.color.rtv, canvas.dsv);
+            context_->resources(23, {canvas.under.srv});
+        }
 
         context_->blend(opaque_);
         context_->depth(depth_on_);

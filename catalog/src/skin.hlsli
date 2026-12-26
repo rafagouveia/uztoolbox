@@ -42,10 +42,10 @@ float skin_gloss(float nh, float nl, float nv, float rough) {
     const float a2 = pow(rough, 4), q = nh * nh * (a2 - 1) + 1;
     return a2 / (3.14159265 * q * q) * .5 / max(nl * sqrt(a2 + (1 - a2) * nv * nv) + nv * sqrt(a2 + (1 - a2) * nl * nl), 1e-4);
 }
-float skin_shine(float3 n, float3 v, float3 l, float rough) {
+float skin_shine(float3 n, float3 v, float3 l, float rough, float sharp = .3) {   // sharp: the share of the film of grease
     const float3 h = normalize(l + v);
     const float nl = saturate(dot(n, l)), nv = max(saturate(dot(n, v)), .05), nh = saturate(dot(n, h)), f = SKIN_F0 + (1 - SKIN_F0) * pow(1 - saturate(dot(v, h)), 5);
-    const float gloss = lerp(skin_gloss(nh, nl, nv, clamp(rough * 1.25, .5, 1)), skin_gloss(nh, nl, nv, clamp(rough * .8, .34, 1)), .3);
+    const float gloss = lerp(skin_gloss(nh, nl, nv, clamp(rough * 1.25, .5, 1)), skin_gloss(nh, nl, nv, clamp(rough * .8, .34, 1)), sharp);
     return nl * f * gloss / (1 + gloss * .35);   // it never grows into a white spot
 }
 #endif

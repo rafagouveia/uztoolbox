@@ -64,6 +64,10 @@ struct Texture {
 
 class Renderer {
 public:
+    static inline bool skin_in_studio = true;    // a material that is skin as a whole ({"skin": 2}) has its own light in the studio too, and its fine relief; false: it is drawn like any other thing there
+    static inline bool skin_spreads = true;      // and light spreads in it; false: only its short form (skin.hlsli)
+    static inline bool skin_of_all = false;      // the same for skin that is found by its colour ({"skin": 1}), the players: off until the owner has decided
+    static inline bool hair_by_sample = false;   // hair, brows and lashes are cut at each sample of a pixel, as cloth is
     static inline uz::RHIDeviceDesc wanted;   // the card and how to talk to it, of every Renderer that is made after it was set
     Renderer();
     ~Renderer();
@@ -119,6 +123,9 @@ private:
         Target color, shown;   // with its samples; resolved
         gpu::Ref<gpu::Texture> depth;
         gpu::Ref<gpu::View> dsv;
+        Target under, under_temp;       // the light in the skin, made with the first model that has some
+        gpu::Ref<gpu::Texture> under_depth;
+        gpu::Ref<gpu::View> under_dsv;
     };
     static constexpr int kSides = 32, kRounds = 32;   // sides of the sky; pictures of a view at rest that are brought together
     struct Depths {   // what lies in the way of one light, or of several of the same size
@@ -178,6 +185,9 @@ private:
     const Box& shown_box(const View& view) const { return view.only >= 0 ? model_.objects[view.only].box : model_.box; }
     void draw_model(unsigned pass, const View& view);
     void draw_shadows(const View& view);
+    bool lights_skin(const Material& m) const;   // it has the light of skin in the studio
+    bool spreads(const View& view) const;        // and there is some to be drawn, whose light spreads
+    void draw_under(const View& view, Canvas& canvas, int width, int height);
     void draw_uv(const View& view, int width, int height);
     void draw_lines(const std::vector<DirectX::XMFLOAT3>& points, const DirectX::XMFLOAT4& color);
     void fill(gpu::Shader* shader, const Target& to, gpu::View* from, int width, int height);
@@ -185,13 +195,15 @@ private:
     std::unique_ptr<gpu::Device> device_;   // before all that lies on it
     gpu::Context* context_ = nullptr;
     gpu::Ref<gpu::Shader> vs_lit_, vs_depth_, vs_screen_, vs_floor_, vs_line_, vs_uv_, vs_picture_;
-    gpu::Ref<gpu::Shader> ps_lit_, ps_cloth_, ps_cutout_, ps_contact_, ps_moments_v_, ps_moments_h_, ps_blur_, ps_floor_, ps_line_, ps_picture_, ps_picture_ui_, ps_depth_, ps_easu_, ps_rcas_;
+    gpu::Ref<gpu::Shader> ps_lit_, ps_cloth_, ps_cutout_, ps_contact_, ps_moments_v_, ps_moments_h_, ps_blur_, ps_floor_, ps_line_, ps_picture_, ps_picture_ui_, ps_depth_, ps_easu_, ps_rcas_, ps_under_, ps_spread_;
     gpu::Ref<gpu::Layout> mesh_layout_, line_layout_;
     gpu::Ref<gpu::Buffer> frame_, object_, vertices_, indices_, bones_, lines_, uv_edges_;
     gpu::Ref<gpu::View> bones_view_;
     gpu::Ref<gpu::Texture> shadow_depth_;
     gpu::Ref<gpu::View> shadow_dsv_;
     gpu::Ref<gpu::View> shadow_srv_;
+    gpu::Ref<gpu::Texture> thin_depth_;   // of the skin alone, as the lamp sees it
+    gpu::Ref<gpu::View> thin_dsv_, thin_srv_;
     Target moments_, moments_temp_, contact_, contact_temp_;
     Canvas full_, small_;          // small_ is made with the first picture that moves
     Target enlarged_, large_;      // of FSR, before and after its sharpening

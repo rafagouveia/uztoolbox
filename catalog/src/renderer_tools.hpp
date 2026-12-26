@@ -12,7 +12,7 @@ namespace catalog {
 
 inline constexpr int kSamples = 4;
 inline constexpr float kUnpainted = .32f;   // mid grey: near white burns out under the studio's key and hides the form
-enum Pass : unsigned { PassLit, PassBehindWire, PassWire, PassShadow, PassContact, PassCast, PassFirst, PassDay };   // PassCast: from both sides; PassFirst: the depth of PassDay alone
+enum Pass : unsigned { PassLit, PassBehindWire, PassWire, PassShadow, PassContact, PassCast, PassFirst, PassDay, PassUnder, PassThin };   // PassCast: from both sides; PassFirst: the depth of PassDay alone; PassUnder, PassThin: skin alone, the light that goes into it, and where the lamp sees it
 
 struct FrameData {
     DirectX::XMFLOAT4X4 view_proj, light;
@@ -20,6 +20,7 @@ struct FrameData {
     DirectX::XMFLOAT3 view_dir; float sky;
     float floor_fill, normal_bias, shadow_bias, shadow_texel;
     DirectX::XMFLOAT4 floor_rect;
+    DirectX::XMFLOAT4 skin_spread{0, 0, 1, 0};
 };
 struct ObjectData {
     DirectX::XMFLOAT4 color{1, 1, 1, 1};
@@ -28,7 +29,7 @@ struct ObjectData {
     DirectX::XMFLOAT4 line{0, 0, 0, 0};
 };
 
-constexpr unsigned kSkin = 32, kTiled = 64, kEye = 128, kHair = 256;   // MAP_SKIN and those after it in shaders.hlsl, beside the maps in ObjectData::maps; skin is for the mode "render" alone
+constexpr unsigned kSkin = 32, kTiled = 64, kEye = 128, kHair = 256, kStrand = 4096;   // MAP_SKIN and those after it in shaders.hlsl, beside the maps in ObjectData::maps
 
 constexpr unsigned kLeaf = 512;   // MAP_LEAF of leaf.hlsli, for the mode "render" alone
 

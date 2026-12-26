@@ -269,7 +269,7 @@ Stood VSDay(VertexIn v) {
 void PSDayCut(Stood i) { if (maps & MAP_COLOR) clip(leaf_edge(baseMap.Sample(aniso, i.uv).a, i.uv) * baseColor.a - alphaCutoff); }
 
 // Bare skin (skin.hlsli): the same sun, sky and bounce, but what they add up to is held near the light in which skin looks best, whatever the weather is.
-float3 on_skin(float3 at, float3 flat_, float3 n, float3 v, float3 colour, float rough, float hollow, float4 parts, float3 back, float around_, float2 pixel) {
+float3 on_skin(float3 at, float3 flat_, float3 n, float3 v, float3 colour, float rough, float hollow, float4 parts, float3 back, float around_, float2 pixel, float mirrors) {
     float3 light = hollow * open_sky(normalize(lerp(n, flat_, .5))) * parts.rgb + lerp(hollow, 1, .5) * back * PI;
     const float3 r = reflect(-v, n);
     float3 shine = lerp(openSky / PI, sky_at(r, max(rough, .6)), smoothstep(-.3, .3, r.y)) * (SKIN_F0 + .12 * pow(1 - saturate(dot(n, v)), 5)) * parts.a * hollow;
@@ -282,7 +282,7 @@ float3 on_skin(float3 at, float3 flat_, float3 n, float3 v, float3 colour, float
         light += sunLight * (skin_wrapped(n, flat_, sunWay) * skin_edge(seen) + skin_through(flat_, sunWay, max(0, dot(sunD, inside) - first * sunSpan.z)));
         shine += sunLight * skin_shine(n, v, sunWay, rough) * seen * hollow;
     }
-    return skin_grey(colour) * pow(abs(colour / max(skin_grey(colour), 1e-4)), 1.07) * skin_evened(light, .6 * skin_grey(openSky + sunLight), 1.15 * PI / exposure, .68, .25) / PI + shine * .6;
+    return skin_grey(colour) * pow(abs(colour / max(skin_grey(colour), 1e-4)), 1.07) * skin_evened(light, .6 * skin_grey(openSky + sunLight), 1.15 * PI / exposure, .68, .25) / PI + shine * .6 * mirrors;
 }
 
 // An eye and hair of a player (eye.hlsli, hair.hlsli). Like skin they are held near the light in which the face looks best, or a face in the shade would have white eyes, and black ones in the sun.
@@ -306,11 +306,13 @@ float3 on_hair(Stood i, float3 n, float3 v, float3 colour, float hollow, float4 
     float3 falls = hollow * open_sky(n) * parts.rgb + lerp(hollow, 1, .5) * back * PI;
     float3 light = colour * (hollow * open_sky(n) * parts.rgb / PI + lerp(hollow, 1, .5) * back);
     const float3 over = normalize(n + t * -.25);
-    light += hair_lamp(t, n, v, over, colour, roughness, hair_own(i.uv)) * open_sky(over) * parts.rgb * hollow * .8;   // the sky as one wide lamp over the lock
+    Strand s = {0, 0};
+    [branch] if (maps & MAP_STRAND) s = strand_of(i.uv);
+    light += (maps & MAP_STRAND ? hair_lamp_strand(t, n, v, over, colour, roughness, s, lineColor) : hair_lamp(t, n, v, over, colour, roughness, hair_own(i.uv))) * open_sky(over) * parts.rgb * hollow * .8;   // the sky as one wide lamp over the lock
     [branch] if (any(sunLight > 0)) {
         const float3 sun = sunLight * sun_seen(i.at, n, turn, i.clip.xy);
         falls += sun * saturate(dot(n, sunWay) * .6 + .4);
-        light += sun * hair_lamp(t, n, v, sunWay, colour, roughness, hair_own(i.uv));
+        light += sun * (maps & MAP_STRAND ? hair_lamp_strand(t, n, v, sunWay, colour, roughness, s, lineColor) : hair_lamp(t, n, v, sunWay, colour, roughness, hair_own(i.uv)));
     }
     return light * skin_evened(falls, .6 * skin_grey(openSky + sunLight), 1.85 * PI / exposure, .68, .25) / SKIN_WARM / max(falls, 1e-5);
 }
@@ -325,7 +327,7 @@ float4 PSDay(Stood i, bool front : SV_IsFrontFace) : SV_Target {
     if (maps & MAP_NORMAL) {
         const float3 t = normalize(i.tangent.xyz), b = normalize(cross(normalize(i.normal), t) * i.tangent.w);
         float3 m;
-        m.xy = normalMap.Sample(aniso, i.uv).xy * 2 - 1;
+        m.xy = relief_of(i.uv);
         m.z = sqrt(saturate(1 - dot(m.xy, m.xy)));
         n = normalize(t * side * m.x + b * side * m.y + smooth_ * m.z);
     }
@@ -370,7 +372,7 @@ float4 PSDay(Stood i, bool front : SV_IsFrontFace) : SV_Target {
     }
     [branch] if (ball) light = on_eye(i, smooth_, v, parts, back.rgb, back.a, u.x);
     [branch] if (strands) light = on_hair(i, normalize(i.normal), v, albedo.rgb, hollow, parts, back.rgb, u.x);
-    [branch] if (maps & MAP_SKIN) light = lerp(light, on_skin(i.at, smooth_, n, v, albedo.rgb, rough, hollow, parts, back.rgb, u.x, i.clip.xy), skin_part(albedo.rgb, metal));
+    [branch] if (maps & MAP_SKIN) light = lerp(light, on_skin(i.at, smooth_, n, v, albedo.rgb, rough, hollow, parts, back.rgb, u.x, i.clip.xy, skin_mirrors(i.uv)), skin_here(albedo.rgb, metal));
     float3 shine = emissive * glow;
     if (maps & MAP_EMISSIVE) shine *= emissiveMap.Sample(aniso, i.uv).rgb;
     return float4(min(max(hazed(light + shine, i.at), 0), 2000), 1);

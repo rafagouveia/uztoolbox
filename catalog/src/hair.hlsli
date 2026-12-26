@@ -25,4 +25,28 @@ float3 hair_lamp(float3 t, float3 n, float3 v, float3 l, float3 colour, float ro
     return max(sum_, 0) * lerp(.6, 1, cosV);
 }
 
+// Hair of the second kind ({"hair": 2}): its ORM picture says more of each hair. way: from root (0) to tip (1), its green; own: the number of the hair, its blue.
+struct Strand { float way, own; };
+
+// Two shines whose places differ from hair to hair, a darker root, and light that comes through thin ends. look: the first shine, the second, what is mirrored of the light round about, how far the number moves the shines.
+float3 hair_lamp_strand(float3 t, float3 n, float3 v, float3 l, float3 colour, float rough, Strand s, float4 look) {
+    const float lean = (s.own - .5) * look.w, other = frac(s.own * 7.31);
+    const float tl = dot(t, l), tv = dot(t, v), sum = tl + tv, wide = clamp(rough * rough, .03, 1);
+    const float cosL = sqrt(saturate(1 - tl * tl)), cosV = sqrt(saturate(1 - tv * tv));
+    const float3 lp = (l - t * tl) / max(cosL, 1e-3), vp = (v - t * tv) / max(cosV, 1e-3), dye = max(colour, 1e-4);
+    const float turned = clamp(dot(lp, vp), -1, 1), half_ = sqrt(saturate(.5 + .5 * turned)), vh = saturate(dot(v, normalize(l + v)));
+    const float fresnel = .046 + .954 * pow(1 - vh, 5), lit = saturate(dot(n, l) * .8 + .25) * lerp(.35, 1, smoothstep(0, .18, s.way));   // little shine where the hairs leave the skin
+    float3 sum_ = look.x * hair_bell(wide * .9, sum + .07 + lean) * .25 * half_ * fresnel * lit;
+    sum_ += look.y * hair_bell(wide * 2, sum - .12 + lean * 1.4) * .5 * pow(dye, .6) * exp(3.2 * turned - 3.4) * lit * lerp(.25, 1.75, other);   // in the colour of the hair, and stronger on some hairs than on others
+    sum_ += hair_bell(wide * 1.5, sum - .035 + lean) * .5 * pow(dye, .5 / max(half_, .3)) * exp(-3.65 * turned - 3.98) * lerp(1, 1.8, s.way);   // straight through, most at the ends
+    sum_ += colour / 3.14159265 * lerp(saturate(dot(n, l) * .6 + .4), cosL * saturate(dot(vp, l) * .5 + .5), .4);
+    return max(sum_, 0) * lerp(.6, 1, cosV);
+}
+// The light round about, mirrored by the hairs: without it a lock in the shade is one black surface. below, above: that light from the floor and from the sky.
+float3 hair_round_strand(float3 t, float3 n, float3 v, float3 below, float3 above, float hollow, Strand s, float4 look) {
+    const float3 across = normalize(n - t * dot(n, t) + 1e-4 * v), r = reflect(-v, across);
+    const float3 from = lerp(below, above, smoothstep(-.4, .8, r.y + (s.own - .5) * look.w * 2));
+    return look.z * from * (.05 + .35 * pow(1 - saturate(dot(across, v)), 4)) * hollow * lerp(.3, 1, smoothstep(0, .18, s.way)) * lerp(.5, 1.5, frac(s.own * 3.7));
+}
+
 #endif

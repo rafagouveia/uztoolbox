@@ -1194,13 +1194,55 @@ void test_told(const fs::path& work) {   // what the maker of a file says of it:
     CHECK(light(lit) < light(hard) && light(lit) > light(shade) && (light(lit) - light(shade)) * 3 < (light(hard) - light(black)) * 2);   // sun and shade are closer than on a wall of the same colour
     CHECK(std::abs(light(lit) - light(grey)) < 70);
     CHECK(apart(front(work / "cloth.glb", Mode::Render, 0, Weather::Sun), front(work / "blue.glb", Mode::Render, 0, Weather::Sun)) == 0);   // what is not of the colour of skin stays as it was
-    CHECK(apart(front(work / "skin.glb", Mode::Textured, 0, Weather::Sun), front(work / "bare.glb", Mode::Textured, 0, Weather::Sun)) == 0);   // the studio does not know of it
+    const auto lamp = [&](const char* name) { return front(work / name, Mode::Textured, 0, Weather::Sun); };
+    CHECK(apart(lamp("skin.glb"), lamp("bare.glb")) == 0);   // the studio does not know of skin that is found by its colour
+    write_told(work / "blue.glb", work / "mauve.glb", nullptr, {{"skin", 2}});   // all of it is skin, whatever its colour is: that has its own light there too
+    CHECK(load_glb(work / "mauve.glb").materials[0].all_skin && !load_glb(work / "skin.glb").materials[0].all_skin);
+    CHECK(apart(lamp("mauve.glb"), lamp("blue.glb")) > 0);
+    const auto whole = [&](const char* name) { return side_of(work / name, Mode::Textured, 1, 0, Weather::Sun, .5f); };   // light spreads in it
+    const auto wide = whole("mauve.glb");
+    Renderer::skin_spreads = false;
+    const auto brief = whole("mauve.glb"), blue = whole("blue.glb");
+    Renderer::skin_spreads = true;
+    CHECK(wide.rgba != brief.rgba && whole("blue.glb").rgba == blue.rgba && whole("skin.glb").rgba == whole("bare.glb").rgba);   // in skin alone, and not in skin that is found by its colour
+    int beyond = 0, dark = 0;
+    for (int i = 0; i < 200 * 200; ++i) {
+        const auto w = at(wide, i % 200, i / 200), b = at(brief, i % 200, i / 200);
+        beyond += apart(b, kBack) == 0 && apart(w, kBack) > 0;                      // nothing of it lies on the background
+        dark += apart(b, kBack) > 0 && light(w) * 2 < light(b);                      // and no black rim at the outline
+    }
+    CHECK(beyond == 0 && dark == 0);
+    Renderer::skin_of_all = true;
+    CHECK(whole("skin.glb").rgba != whole("bare.glb").rgba);
+    Renderer::skin_of_all = false;
+    Renderer::skin_in_studio = false;
+    CHECK(apart(lamp("mauve.glb"), lamp("blue.glb")) == 0);
+    Renderer::skin_in_studio = true;
+    write_told(work / "bare.glb", work / "pores.glb", nullptr, {{"skin", 2}, {"fine", {{"normal", 0}, {"repeats", 12}, {"strength", .5}, {"parts", 0}, {"cavity", .4}}}});
+    const auto pores = load_glb(work / "pores.glb").materials[0].fine;
+    CHECK(pores.normal >= 0 && about(pores.repeats, 12) && about(pores.strength, .5f) && pores.parts >= 0 && about(pores.cavity, .4f));
+    write_changed(work / "bare.glb", work / "apart.glb", [&](json& doc) {   // pictures that nothing but the fine relief uses are read as well
+        for (int i = 0; i < 2; ++i) {
+            doc["images"].push_back(json(doc["images"][0]));
+            doc["textures"].push_back({{"source", doc["images"].size() - 1}});
+        }
+        const int last = static_cast<int>(doc["textures"].size()) - 1;
+        doc["materials"][0]["extras"] = {{"skin", 2}, {"fine", {{"normal", last - 1}, {"repeats", 12}, {"strength", .5}, {"parts", last}, {"cavity", .4}}}};
+    });
+    const auto other = load_glb(work / "apart.glb");
+    CHECK(!other.images[other.materials[0].fine.normal].picture.rgba.empty() && !other.images[other.materials[0].fine.parts].picture.rgba.empty());
+    write_told(work / "bare.glb", work / "half.glb", nullptr, {{"skin", 2}, {"fine", {{"normal", 0}}}});   // how often it repeats is missing
+    CHECK(throws([&] { load_glb(work / "half.glb"); }));
 
     write_told(work / "bare.glb", work / "strand.glb", nullptr, {{"hair", 1}});   // the hair and the eyes of a player
     write_told(work / "bare.glb", work / "eye.glb", nullptr, {{"eye", .026}});
+    write_told(work / "bare.glb", work / "strand2.glb", nullptr, {{"hair", 2}, {"hairLook", {1, 1, .5, .3}}});   // hair of the second kind
+    write_told(work / "bare.glb", work / "strand3.glb", nullptr, {{"hair", 2}, {"hairLook", {1, 1}}});
+    const auto second = load_glb(work / "strand2.glb").materials[0];
+    CHECK(second.hair && second.strand && about(second.hair_look[2], .5f) && throws([&] { load_glb(work / "strand3.glb"); }));
     write_told(work / "bare.glb", work / "neither.glb", nullptr, {{"hair", 0}, {"eye", 0}});
     const auto strand = load_glb(work / "strand.glb").materials[0], eye = load_glb(work / "eye.glb").materials[0], none = load_glb(work / "bare.glb").materials[0];
-    CHECK(strand.hair && strand.eye == 0 && !eye.hair && about(eye.eye, .026f) && !none.hair && none.eye == 0);
+    CHECK(strand.hair && !strand.strand && strand.eye == 0 && !eye.hair && about(eye.eye, .026f) && !none.hair && none.eye == 0);
     for (const auto mode : {Mode::Render, Mode::Textured}) {
         const auto seen = [&](const char* name) { return front(work / name, mode, 0, Weather::Sun); };
         CHECK(apart(seen("strand.glb"), seen("bare.glb")) > 0 && apart(seen("eye.glb"), seen("bare.glb")) > 0 && light(seen("strand.glb")) > 0 && light(seen("eye.glb")) > 0);

@@ -66,6 +66,9 @@ struct Material {
     float metallic = 1, roughness = 1, cutoff = 0;   // cutoff 0: opaque
     bool two_sided = false;
     bool skin = false;   // its extras say {"skin": 1}: there is bare skin on it, where its colour is that of skin (skin.hlsli)
+    bool all_skin = false;   // {"skin": 2}: all of it is skin, of any colour
+    struct { int normal = -1; float repeats = 0, strength = 0; int parts = -1; float cavity = 0; } fine;   // {"fine": {"normal": texture, "repeats": times over the sheet, "strength": 0 to 1}}: the finest relief of skin, added to its normal map; "parts", "cavity": skin_parts of shaders.hlsl
+    bool strand = false; std::array<float, 4> hair_look{1, 1, 1, .22f};   // {"hair": 2, "hairLook": [four numbers]}: the green of its ORM picture is the way from root to tip, the blue the number of the hair (hair_lamp_strand)
     bool hair = false;   // {"hair": 1}: strands, whose tangents run from root to tip (hair.hlsli)
     float eye = 0;       // {"eye": metres}: an eye whose pictures are seen from the front and so wide (eye.hlsli); 0: none
     float leaf = 0;      // {"leaf": 0 to 1}: thin, so much of the light goes through (leaf.hlsli)

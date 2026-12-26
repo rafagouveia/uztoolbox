@@ -57,7 +57,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend"},
+    static const std::set<std::string> valued{"root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -433,6 +433,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         const auto root = find_root(a);
         fall::watch(root, run, !quiet);
         if (a.has("backend")) Renderer::wanted.backend = choose<uz::RHIBackend>(a.get("backend"), {{"d3d11", uz::RHIBackend::DX11}, {"d3d12", uz::RHIBackend::DX12}});
+        Renderer::skin_in_studio = choose<bool>(a.get("skin-light", "on"), {{"on", true}, {"off", false}});
+        Renderer::skin_spreads = choose<bool>(a.get("skin-spread", "on"), {{"on", true}, {"off", false}});
+        Renderer::skin_of_all = choose<bool>(a.get("skin-all", "off"), {{"on", true}, {"off", false}});
+        Renderer::hair_by_sample = choose<bool>(a.get("hair-cut", "pixel"), {{"sample", true}, {"pixel", false}});
         Renderer::wanted.validate = a.has("card-validate");
         Renderer::wanted.debug = a.has("card-debug") || a.has("card-validate");
         const int code = windowless ? without_window(root, a) : run_window(root, a.get("model"), std::stod(a.get("hidden-run", "0")), wide(a.get("report")), a.has("tab") ? std::optional(tab_of(a)) : std::nullopt, a.get("moves"), a.has("tour"), a.get("crash-test"));
