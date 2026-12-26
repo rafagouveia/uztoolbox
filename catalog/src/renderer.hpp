@@ -241,7 +241,7 @@ private:
     gpu::Ref<gpu::View> pictures(const std::vector<Picture>& layers, bool colour);
     gpu::View* draw_day(const View& view, int width, int height, float scale);
     void pose(const View& view);
-    Target target(int width, int height, gpu::Format format, int samples = 1);
+    Target target(int width, int height, gpu::Format format, int samples = 1, bool read = false);   // read: its samples are read by a shader
     void resize(Canvas& canvas, int width, int height);
     void enlarge(const Canvas& from, int width, int height);   // into large_
     void upload_mesh(Brought* brought = nullptr);
@@ -262,7 +262,7 @@ private:
     std::unique_ptr<gpu::Device> device_;   // before all that lies on it
     gpu::Context* context_ = nullptr;
     gpu::Ref<gpu::Shader> vs_lit_, vs_depth_, vs_screen_, vs_floor_, vs_line_, vs_uv_, vs_picture_;
-    gpu::Ref<gpu::Shader> ps_lit_, ps_cloth_, ps_cutout_, ps_contact_, ps_moments_v_, ps_moments_h_, ps_blur_, ps_floor_, ps_line_, ps_picture_, ps_picture_ui_, ps_depth_, ps_easu_, ps_rcas_, ps_under_, ps_spread_, ps_gather_, ps_portrait_;
+    gpu::Ref<gpu::Shader> ps_lit_, ps_cloth_, ps_cutout_, ps_contact_, ps_moments_v_, ps_moments_h_, ps_blur_, ps_floor_, ps_line_, ps_picture_, ps_picture_ui_, ps_depth_, ps_easu_, ps_rcas_, ps_under_, ps_spread_, ps_gather_, ps_portrait_, ps_portrait_shares_;
     gpu::Ref<gpu::Layout> mesh_layout_, line_layout_;
     gpu::Ref<gpu::Buffer> frame_, object_, vertices_, indices_, bones_, lines_, uv_edges_;
     gpu::Ref<gpu::View> bones_view_;

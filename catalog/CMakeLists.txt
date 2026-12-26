@@ -46,7 +46,7 @@ function(shaders file)
     set(SHADER_HEADERS ${SHADER_HEADERS} PARENT_SCOPE)
 endfunction()
 shaders(shaders.hlsl READS src/tiling.hlsli src/skin.hlsli src/eye.hlsli src/hair.hlsli ENTRIES VSLit VSDepth VSScreen VSFloor VSLine VSUv VSPicture
-    PSLit PSCloth PSCutout PSContact PSMomentsV PSMomentsH PSBlur PSFloor PSLine PSPicture PSPictureUi PSDepth PSUnder PSSpread PSStudio PSPortrait PSFade)
+    PSLit PSCloth PSCutout PSContact PSMomentsV PSMomentsH PSBlur PSFloor PSLine PSPicture PSPictureUi PSDepth PSUnder PSSpread PSStudio PSPortrait PSPortraitShares PSFade)
 shaders(many.hlsl READS src/shaders.hlsl src/tiling.hlsli src/skin.hlsli src/eye.hlsli src/hair.hlsli ENTRIES PSMany PSManyCloth PSManyUnder PSManyTorn PSManyCut)
 shaders(stage.hlsl ENTRIES VSSet PSSet VSWhole PSLens PSBright PSHalve PSDouble PSFinish VSCast CSGather CSBounce CSForget PSRound PSSmaller PSRough PSPick PSAir)
 shaders(render.hlsl READS src/shaders.hlsl src/tiling.hlsli src/skin.hlsli src/eye.hlsli src/hair.hlsli src/leaf.hlsli

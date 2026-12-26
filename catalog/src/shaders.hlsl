@@ -425,15 +425,55 @@ float4 PSStudio(float4 clip : SV_Position) : SV_Target { return sourceMap.Load(i
 // All of them together, and how a film would see it: deep blacks that can still be read, light parts that run together slowly (the short form of the ACES curve by Narkowicz, 2015). lineColor: size, how much
 // of a colour stays what it is in the bright parts, 1 / rounds.
 float3 portrait_film(float3 x) { return saturate(x * (2.51 * x + .03) / (x * (2.43 * x + .59) + .14)); }
-float4 PSPortrait(float4 clip : SV_Position) : SV_Target {
-    const float4 sum = sourceMap.Load(int3(clip.xy, 0)) * lineColor.w;
-    const float3 c = sum.rgb * baseColor.a;
+float3 portrait_seen(float3 light) {
+    const float3 c = light * baseColor.a;
     const float most = max(max(c.r, max(c.g, c.b)), 1e-6);
-    float3 seen = pow(max(lerp(portrait_film(c), c / most * portrait_film(most.xxx), lineColor.z), 0), 1 / 2.2);
+    return pow(max(lerp(portrait_film(c), c / most * portrait_film(most.xxx), lineColor.z), 0), 1 / 2.2);
+}
+float4 portrait_over(float3 seen, float covered, float4 clip) {
     const float2 off = (clip.xy / lineColor.xy - float2(.5, .42)) * float2(lineColor.x / lineColor.y, 1);
     const float3 behind = lerp(baseColor.rgb, emissive, smoothstep(0, 1.05, length(off)));
-    seen += behind * (1 - saturate(sum.a));
+    seen += behind * (1 - covered);
     return float4(seen + (frac(52.9829189 * frac(dot(clip.xy, float2(.06711056, .00583715)))) - .5) / 255, 1);   // the grain keeps the background from falling into steps
+}
+// The film sees what covers a pixel, and only then is it laid over what is behind, in the share that it covers. The other way round a white hair against the light, many times as bright as the film can tell,
+// fills a pixel of which it covers a tenth: the outline of a mane becomes a white staircase and short hairs become dots.
+float4 PSPortrait(float4 clip : SV_Position) : SV_Target {
+    const float4 sum = sourceMap.Load(int3(clip.xy, 0)) * lineColor.w;
+    const float covered = saturate(sum.a);
+    return portrait_over(portrait_seen(sum.rgb / max(covered, 1e-4)) * covered, covered, clip);
+}
+BOUND Texture2DMS<float4, 4> shares SLOT(7);
+float4 share_seen(int2 at, int s) {   // times what it covers
+    const float4 one = shares.Load(clamp(at, 0, int2(lineColor.xy) - 1), s);
+    const float own = saturate(one.a);
+    return float4(portrait_seen(one.rgb / max(own, 1e-4)) * own, own);
+}
+// The same of one picture with its samples: each is seen by itself, so that a bright hair before a dark one has a soft edge too. lineColor.w: something with hair. A hair is thinner than a pixel, and its four samples
+// meet it here and there: dots instead of a fringe. At rest the many pictures make up for it; in motion the outline is seen through a wider window, the more of the background lies in that. What is inside stays sharp.
+float4 PSPortraitShares(float4 clip : SV_Position) : SV_Target {
+    static const float2 places[4] = {float2(-.125, -.375), float2(.375, -.125), float2(-.375, .125), float2(.125, .375)};
+    const int2 at = int2(clip.xy);
+    float4 seen = 0;
+    int s;
+    [unroll] for (s = 0; s < 4; ++s) seen += share_seen(at, s) / 4;
+    [branch] if (lineColor.w > 0) {
+        float around = 0;   // is there anything of an outline here at all?
+        [unroll] for (s = 0; s < 4; ++s) around += saturate(shares.Load(clamp(at + int2(places[s].x > 0 ? 2 : -2, places[s].y > 0 ? 2 : -2), 0, int2(lineColor.xy) - 1), s).a);
+        [branch] if (around + seen.a * 4 > 0 && around + seen.a * 4 < 7.99) {
+            float4 wide = 0;
+            float all = 0;
+            for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) [unroll] for (s = 0; s < 4; ++s) {
+                const float2 off = float2(x, y) + places[s];
+                const float much = exp(-dot(off, off) / (2 * lineColor.w * lineColor.w));
+                wide += share_seen(at + int2(x, y), s) * much;
+                all += much;
+            }
+            wide /= all;
+            seen = lerp(seen, wide, saturate((1 - wide.a) * 4));
+        }
+    }
+    return portrait_over(seen.rgb, seen.a, clip);
 }
 float4 PSFade(float4 clip : SV_Position) : SV_Target { return float4(sourceMap.Load(int3(clip.xy, 0)).rgb, lineColor.x); }   // over another picture
 float PSDepth(Flat i) : SV_Target { return depths.Load(int2(lineColor.xy), 0); }   // of one place of a picture

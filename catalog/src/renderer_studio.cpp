@@ -108,6 +108,8 @@ struct ManyData {
     } panels[kMost];
 };
 
+constexpr float kHairWindow = .75f;   // pixels of the small picture: how wide the outline of something with hair is looked at while it moves
+
 gpu::View* Renderer::draw_swift(const View& view, int full_width, int full_height, float scale) {
     if (!portrait_) portrait_ = std::make_unique<Portrait>();
     if (!swift_) {
@@ -128,12 +130,11 @@ gpu::View* Renderer::draw_swift(const View& view, int full_width, int full_heigh
     auto& canvas = swift_->small;
     if (canvas.width != width || canvas.height != height) {
         canvas = {};
-        canvas.color = target(width, height, gpu::Format::RGBA16Float, kSamples);
+        canvas.color = target(width, height, gpu::Format::RGBA16Float, kSamples, true);
         auto d = picture_of(width, height, gpu::Format::D32Float, gpu::Usage::DepthStencil, "the depth of the moving portrait");
         d.sampleCount = kSamples;
         canvas.depth = device_->texture(d);
         canvas.dsv = device_->view(canvas.depth, gpu::Usage::DepthStencil);
-        canvas.shown = target(width, height, gpu::Format::RGBA16Float);
         canvas.width = width;
         canvas.height = height;
     }
@@ -249,15 +250,15 @@ gpu::View* Renderer::draw_swift(const View& view, int full_width, int full_heigh
     draw_blended(view);
     context_->no_resources(0, 8);
     context_->no_targets();
-    context_->resolve(canvas.shown.texture, canvas.color.texture);
     lap("model");
 
-    ObjectData o;   // as PSPortrait reads it
+    ObjectData o;   // as PSPortraitShares reads it
     o.color = {studio->middle.x, studio->middle.y, studio->middle.z, studio->exposure};
     o.emissive = studio->edge;
-    o.line = {static_cast<float>(width), static_cast<float>(height), studio->hue, 1};
+    const bool hairy = std::any_of(model_.materials.begin(), model_.materials.end(), [](const auto& m) { return m.hair || m.strand; });
+    o.line = {static_cast<float>(width), static_cast<float>(height), studio->hue, hairy ? kHairWindow : 0};
     context_->write(object_, &o, sizeof o);
-    fill(ps_portrait_, swift_->film, canvas.shown.srv, width, height);
+    fill(ps_portrait_shares_, swift_->film, canvas.color.srv, width, height);
     context_->no_targets();
     lap("film");
     if (!reduced) {

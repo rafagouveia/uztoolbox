@@ -19,6 +19,7 @@
 #include "shaders/PSPicture.hpp"
 #include "shaders/PSPictureUi.hpp"
 #include "shaders/PSPortrait.hpp"
+#include "shaders/PSPortraitShares.hpp"
 #include "shaders/PSDepth.hpp"
 #include "shaders/PSSpread.hpp"
 #include "shaders/PSStudio.hpp"
@@ -124,7 +125,7 @@ Renderer::Renderer() {
     SHADER(Pixel, ps_moments_v_, PSMomentsV); SHADER(Pixel, ps_moments_h_, PSMomentsH); SHADER(Pixel, ps_blur_, PSBlur);
     SHADER(Pixel, ps_floor_, PSFloor); SHADER(Pixel, ps_line_, PSLine); SHADER(Pixel, ps_picture_, PSPicture); SHADER(Pixel, ps_picture_ui_, PSPictureUi); SHADER(Pixel, ps_depth_, PSDepth);
     SHADER(Pixel, ps_fade_, PSFade); SHADER(Pixel, ps_many_, PSMany); SHADER(Pixel, ps_many_cloth_, PSManyCloth); SHADER(Pixel, ps_many_under_, PSManyUnder); SHADER(Pixel, ps_many_torn_, PSManyTorn); SHADER(Pixel, ps_many_cut_, PSManyCut);
-    SHADER(Pixel, ps_under_, PSUnder); SHADER(Pixel, ps_gather_, PSStudio); SHADER(Pixel, ps_portrait_, PSPortrait); SHADER(Pixel, ps_spread_, PSSpread); SHADER(Pixel, ps_easu_, PSEasu); SHADER(Pixel, ps_rcas_, PSRcas);
+    SHADER(Pixel, ps_under_, PSUnder); SHADER(Pixel, ps_gather_, PSStudio); SHADER(Pixel, ps_portrait_, PSPortrait); SHADER(Pixel, ps_portrait_shares_, PSPortraitShares); SHADER(Pixel, ps_spread_, PSSpread); SHADER(Pixel, ps_easu_, PSEasu); SHADER(Pixel, ps_rcas_, PSRcas);
 #undef SHADER
     mesh_layout_ = device_->layout({{"POSITION", 0, gpu::Format::RGB32Float, offsetof(Vertex, position)}, {"NORMAL", 0, gpu::Format::RGB32Float, offsetof(Vertex, normal)},
                                     {"TANGENT", 0, gpu::Format::RGBA32Float, offsetof(Vertex, tangent)}, {"TEXCOORD", 0, gpu::Format::RG32Float, offsetof(Vertex, uv)},
@@ -142,13 +143,13 @@ Renderer::Renderer() {
     contact_temp_ = target(kContactSize, kContactSize, gpu::Format::R8Unorm);
 }
 
-Renderer::Target Renderer::target(int width, int height, gpu::Format format, int samples) {
-    auto d = picture_of(width, height, format, samples > 1 ? gpu::Usage::RenderTarget : gpu::Usage::RenderTarget | gpu::Usage::ShaderResource, "a picture");
+Renderer::Target Renderer::target(int width, int height, gpu::Format format, int samples, bool read) {
+    auto d = picture_of(width, height, format, samples > 1 && !read ? gpu::Usage::RenderTarget : gpu::Usage::RenderTarget | gpu::Usage::ShaderResource, "a picture");
     d.sampleCount = static_cast<std::uint8_t>(samples);
     Target out;
     out.texture = device_->texture(d);
     out.rtv = device_->view(out.texture, gpu::Usage::RenderTarget);
-    if (samples == 1) out.srv = device_->view(out.texture, gpu::Usage::ShaderResource);
+    if (samples == 1 || read) out.srv = device_->view(out.texture, gpu::Usage::ShaderResource);
     return out;
 }
 
