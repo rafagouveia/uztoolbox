@@ -75,6 +75,7 @@ target_sources(uzasset_core PRIVATE src/uv_charts.cpp)       # phase21 1.2-1.3 x
 target_sources(uzasset_core PRIVATE src/uv_checker.cpp)      # phase21 1.4 fixed UV checker evidence PNGs
 target_sources(uzasset_core PRIVATE src/geometry.cpp)        # phase20 validation, simplify, LOD
 target_sources(uzasset_core PRIVATE src/layers.cpp)          # phase20 1.5 layer crossings, silhouette
+target_sources(uzasset_core PRIVATE src/clay.cpp)            # clay pictures on the processor
 target_sources(uzasset_core PRIVATE src/bake.cpp)            # phase22 normal/AO bake
 target_sources(uzasset_core PRIVATE src/assembly.cpp)        # phase19 1.3 rigid assembly
 target_sources(uzasset_core PRIVATE src/rig.cpp)             # phase25 skeleton, weights, contacts
@@ -112,6 +113,7 @@ target_sources(UzAsset3D PRIVATE src/ops_delivery.cpp)       # phase26 1.1-1.2 d
 target_sources(UzAsset3D PRIVATE src/fbx_ops.cpp)            # phase31 export.fbx
 target_sources(UzAsset3D PRIVATE src/blend_ops.cpp)          # phase31 export.blend
 target_sources(UzAsset3D PRIVATE src/ops_surface_probe.cpp)  # phase31 geometry.thickness, geometry.distance, uv.audit
+target_sources(UzAsset3D PRIVATE src/ops_surface_edit.cpp)   # edits of a finished mesh: geometry.clay
 target_include_directories(UzAsset3D SYSTEM PRIVATE third_party)
 target_include_directories(UzAsset3D PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 # phase28 release: reproducible PE (/Brepro replaces the link timestamp with a content hash) and static imports
@@ -354,6 +356,9 @@ if(BUILD_TESTING)
     add_test(NAME surface_probe_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
         -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/surface_probe_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D> -Fixture $<TARGET_FILE:geometry_tests>)
     set_tests_properties(surface_probe_integration PROPERTIES TIMEOUT 60)
+    add_test(NAME surface_edit_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
+        -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/surface_edit_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D> -Fixture $<TARGET_FILE:geometry_tests>)
+    set_tests_properties(surface_edit_integration PROPERTIES TIMEOUT 60)
     add_test(NAME ops_delivery_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
         -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/ops_delivery_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D>)
     set_tests_properties(ops_delivery_integration PROPERTIES TIMEOUT 300)

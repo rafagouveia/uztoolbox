@@ -333,6 +333,7 @@ const std::vector<Family>& families() {
         bake_maps_family(),
         geometry_mesh_family(),
         surface_probe_family(),
+        surface_edit_family(),
         assets_family(),
         hair_family(),
         rig_family(),

@@ -261,3 +261,25 @@ Run with `UzAsset3D op <name> ...`, as jobs or MCP `<name>_submit`; tested by
 
 Written GLBs carry positions, corner UVs and material domains (`domain_<d>`), are
 reload-verified before publication and have no normals or material definitions.
+
+## Edits of a finished mesh (`src/ops_surface_edit.cpp`)
+
+Operations on source documents (`.uzsource`) for work on a mesh that is finished: points, polygons, UV, weights and materials
+stay, only what is asked for changes. Tested by `surface_edit_integration`. Why these: the scripts of the creatures had written each
+of them again and again (Assets3D, `Docs/analysis/toolbox-editing/`).
+
+### `geometry.clay` (`src/clay.cpp`)
+
+Sources `input` and `views`; writes `clay.png`, all views in one sheet, drawn on the processor. `views` is JSON, alone or under the key
+`views`, in the order wanted:
+
+```json
+{"face": [0, 0, [0, -0.1, 1.62], 0.3], "side": [90, 10, [0, 0, 1.0], 1.2]}
+```
+
+Azimuth and elevation in degrees (0 the front, 90 the left side of the figure, 180 the back), the middle of the picture and its width in
+metres; parallel projection. An empty object draws the four sides of the whole. `--size` (700), `--columns` (4), `--samples` (2 per axis),
+`--grid` (metres between ruler lines), `--edges` (the polygons), `--backs` (a face seen from its back is red). Normals are made from the
+faces and shared by points at one place, so the form is seen and not the normals of the document. The report has the scale of every view in
+mm per pixel; a view that shows nothing fails (exit code 2). With one sample the pixels equal those of the script it replaces
+(`mesh_look.py`): 3.4 million triangles, three views, no pixel different.

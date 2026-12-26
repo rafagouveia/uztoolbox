@@ -1,17 +1,14 @@
 // geometry.thickness and geometry.distance: what a surface measures, written into the source document as an attribute of
 // its faces or its vertices. uv.audit: the verdict on the UV of a source document; it writes nothing.
-#include "uzasset/assembly.hpp"
 #include "uzasset/bake.hpp"
-#include "uzasset/fbx_scene.hpp"
 #include "uzasset/geometry.hpp"
 #include "uzasset/operation_families.hpp"
+#include "uzasset/source_ops.hpp"
 #include "uzasset/uv_audit.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <optional>
-#include <stdexcept>
 #include <vector>
 
 namespace uzasset::ops {
@@ -19,23 +16,6 @@ namespace {
 
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
-
-std::string utf8(const fs::path& path) {
-    const auto text = path.generic_u8string();
-    return {reinterpret_cast<const char*>(text.data()), text.size()};
-}
-
-fbx::Scene read_scene(const fs::path& path, const char* role, Json& source_files) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) throw std::runtime_error("Cannot open the source file");
-    std::string bytes(static_cast<std::size_t>(in.tellg()), '\0');
-    in.seekg(0);
-    if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) throw std::runtime_error("Cannot read the source file");
-    source_files.push_back({{"source", role}, {"path", utf8(path)}, {"bytes", bytes.size()}, {"sha256", assembly::sha256_hex(bytes)}});
-    fbx::Scene scene = fbx::parse_scene(bytes);
-    if (scene.meshes.empty()) throw std::invalid_argument(std::string(role) + " has no mesh");
-    return scene;
-}
 
 Vec3 point(const fbx::Double3& p) { return {p[0], p[1], p[2]}; }
 
@@ -53,12 +33,6 @@ void add_triangles(const fbx::Mesh& mesh, IndexedMesh& to) {
 void set_attribute(fbx::Mesh& mesh, const char* name, fbx::Attribute::Domain domain, std::vector<double> values) {
     std::erase_if(mesh.attributes, [&](const fbx::Attribute& a) { return a.name == name; });
     mesh.attributes.push_back({name, domain, fbx::Attribute::Kind::real, std::move(values)});
-}
-
-Json spread(std::vector<double> values) {
-    std::sort(values.begin(), values.end());
-    const auto at = [&](double q) { return values[static_cast<std::size_t>(q * static_cast<double>(values.size() - 1) + 0.5)]; };
-    return {{"min", values.front()}, {"p05", at(0.05)}, {"p50", at(0.5)}, {"p95", at(0.95)}, {"max", values.back()}};
 }
 
 // From the middle of every face one ray inward and one outward, to the next surface of the same mesh, seen from either side.
@@ -198,8 +172,7 @@ Result run_audit(const Json& p, const fs::path& input) {
 
 Result run_probe(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
     if (operation == "uv.audit") return run_audit(p, sources.at("input"));
-    if (out.empty()) throw std::invalid_argument(operation + " requires an output directory");
-    if (fs::exists(out)) throw std::runtime_error("Output directory already exists; existing files are never overwritten");
+    require_new_folder(operation, out);
     Json source_files = Json::array(), meshes = Json::array(), limitations = Json::array(), options = Json::object();
     fbx::Scene scene = read_scene(sources.at("input"), "input", source_files);
     if (operation == "geometry.thickness") {
@@ -223,10 +196,7 @@ Result run_probe(const std::string& operation, const Json& p, const std::map<std
     const std::string bytes = fbx::serialize_scene(scene);
     fs::create_directories(out);
     const fs::path path = out / "measured.uzsource";
-    std::ofstream stream(path, std::ios::binary);
-    stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    stream.close();
-    if (!stream) throw std::runtime_error("Cannot write measured.uzsource");
+    write_file(path, bytes.data(), bytes.size());
 
     Json report = {{"schema_version", 1}, {"operation", operation}, {"operation_version", 1}, {"tool_version", "0.1.0"}, {"source_files", std::move(source_files)}};
     report["coordinate_contract"] = {{"units", "metres"}, {"frame", "as in the document"}};
