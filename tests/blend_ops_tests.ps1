@@ -41,9 +41,9 @@ try {
     Check ($a.summary.meshes -eq 2 -and $a.summary.bones -eq 4 -and $a.summary.clips -eq 2 -and $a.summary.images -eq 5) 'the summary counts the document'
     Check ((@($a.missing_pictures) -join ',') -eq 'pictures/bumps.png') 'the one picture that is not there is named'
 
-    Check ((Export 'probe.uzsource' 'b' @('--uncompressed', '--relative-pictures')) -eq 0) "the probe is exported with every option: $said"
+    Check ((Export 'probe.uzsource' 'b' @('--uncompressed', '--relative-pictures', '--armature')) -eq 0) "the probe is exported with every option: $said"
     $b = Report 'b'
-    Check ($b.options.uncompressed -and $b.options.relative_pictures) 'the options reach the operation'
+    Check ($b.options.uncompressed -and $b.options.relative_pictures -and $b.options.armature -and -not $a.options.armature) 'the options reach the operation'
     Check ($b.summary.bytes -eq $b.summary.bytes_unpacked -and $b.summary.bytes -gt $a.summary.bytes) 'the file is not packed'
     $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Join-Path $work 'b/Probe.blend')))
     Check ($text.StartsWith('BLENDER') -and $text.Contains('//pictures/skin.png')) 'the pictures are named as in the document'

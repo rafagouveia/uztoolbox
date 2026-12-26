@@ -450,6 +450,19 @@ void skeleton_and_clips() {
     }
     check(bones == 4, "four bones");
 
+    // Two bones beside each other come before what hangs on the first one: the pose goes down the tree all the same.
+    Scene beside = s;
+    beside.clips.clear();
+    beside.bones.push_back({"horn", 2, s.bones[2].rest});
+    const File mixed(blend::write_blend(beside).bytes);
+    std::vector<std::string> order;
+    for (const Block* c : mixed.chain(*mixed.follow(named(mixed, "OB", "Probe_Rig"), "pose"), "chanbase")) {
+        order.push_back(mixed.text(*c, "name"));
+        const Block* up = mixed.follow(*c, "parent");
+        check((up ? mixed.text(*up, "name") : "") == (order.back() == "horn" ? "head" : order.back() == "root" ? "" : order.back() == "spine_01" ? "root" : "spine_01"), "the pose parent of " + order.back());
+    }
+    check(order == std::vector<std::string>{"root", "spine_01", "head", "horn", "arm.L"}, "the pose in the order of the tree");
+
     check(f.with_code("AC").size() == 2 && f.with_code("AC")[0] == &named(f, "AC", "turn"), "one action per clip, in their order");
     check(f.chain(named(f, "AC", "turn"), "markers").size() == 2 && f.chain(named(f, "AC", "still"), "markers").empty(), "the markers");
     std::size_t keys = 0, curves = 0;
@@ -499,6 +512,18 @@ void names_and_limits() {
     std::size_t said = 0;
     for (const std::string& n : made.notes) said += n.find("comes twice") != std::string::npos || n.find("the skeleton is called") != std::string::npos;
     check(said == 2, "and the notes say so");
+
+    blend::Options plain;
+    plain.armature = true;
+    const File called(blend::write_blend(s, plain).bytes);
+    check(called.faults().empty() && called.text(*called.follow(named(called, "OB", "Armature"), "data"), "id.name") == "ARArmature", "the skeleton under the name Armature");
+    twice.meshes[1].node = "Armature";
+    try {
+        blend::write_blend(twice, plain);
+        check(false, "a mesh with the name of the skeleton is accepted");
+    } catch (const std::invalid_argument& e) {
+        check(std::string(e.what()).find("'Armature' already") != std::string::npos, "a mesh with the name of the skeleton is refused");
+    }
 
     Scene bare;  // one mesh, nothing else
     bare.name = "Bare";

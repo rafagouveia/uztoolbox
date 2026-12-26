@@ -430,8 +430,12 @@ private:
         mesh_names_ = named(scene_.meshes, "mesh", meshes, [](const fbx::Mesh& m) { return m.name; });
         material_names_ = named(scene_.materials, "material", materials, [](const fbx::Material& m) { return m.name; });
         clip_names_ = named(scene_.clips, "clip", clips, [](const fbx::Clip& c) { return c.name; });
-        if (rigged()) rig_name_ = objects.once(rig_name(scene_));
-        if (rigged() && rig_name_ != rig_name(scene_)) note("a mesh is called '" + rig_name(scene_) + "' already; the skeleton is called '" + rig_name_ + "'");
+        const std::string wanted = rig_name(scene_, options_);
+        if (rigged()) rig_name_ = objects.once(wanted);
+        if (rigged() && rig_name_ != wanted) {
+            if (options_.armature) refuse("a mesh is called 'Armature' already; the skeleton cannot have that name");
+            note("a mesh is called '" + wanted + "' already; the skeleton is called '" + rig_name_ + "'");
+        }
         if (!scene_.clips.empty() && !rigged()) refuse("the document has clips and no bones");
         for (const fbx::Clip& c : scene_.clips)
             if (c.fps != scene_.clips.front().fps) refuse("clips of " + std::to_string(scene_.clips.front().fps) + " and " + std::to_string(c.fps) + " frames a second; a .blend has one rate");
@@ -720,16 +724,35 @@ private:
 
     // ------------------------------------------------------------ skeleton
 
+    std::vector<std::size_t> tree_order() const {
+        const std::size_t n = scene_.bones.size();
+        std::vector<std::vector<std::size_t>> below(n + 1);  // the last one: the roots
+        for (std::size_t i = n; i-- > 0;) below[scene_.bones[i].parent < 0 ? n : static_cast<std::size_t>(scene_.bones[i].parent)].push_back(i);
+        std::vector<std::size_t> open = below[n], order;
+        while (!open.empty()) {
+            const std::size_t i = open.back();
+            open.pop_back();
+            order.push_back(i);
+            open.insert(open.end(), below[i].begin(), below[i].end());
+        }
+        return order;
+    }
+
     void rig_object() {
         std::size_t n = scene_.bones.size();
         Ref pose = book_.ref(), animation = action_refs_.empty() ? Ref{} : book_.ref();
         object(rig_ref_, rig_name_, 25, armature_ref_).set("pose", pose).set("adt", animation);
         std::vector<Ref> channels = book_.refs(n);
         book_.add("bPose", pose).ends("chanbase", channels);
-        for (std::size_t i = 0; i < n; ++i) {
-            const fbx::Bone& b = scene_.bones[i];
-            Rows c = book_.add("bPoseChannel", channels[i]).link(channels, i).set("name", b.name).set("size", {1, 1, 1}).set("quat", {1, 0, 0, 0}).set("rotAxis", {0, 1, 0});
-            if (b.parent >= 0) c.set("parent", channels[b.parent]);
+        // In the order of the tree: a bone, all that hangs on it, then the next one beside it. The document needs only a parent
+        // before its child; from another order Blender opens the file right and poses it wrong.
+        const std::vector<std::size_t> order = tree_order();
+        std::vector<std::size_t> place(n);
+        for (std::size_t k = 0; k < n; ++k) place[order[k]] = k;
+        for (std::size_t k = 0; k < n; ++k) {
+            const fbx::Bone& b = scene_.bones[order[k]];
+            Rows c = book_.add("bPoseChannel", channels[k]).link(channels, k).set("name", b.name).set("size", {1, 1, 1}).set("quat", {1, 0, 0, 0}).set("rotAxis", {0, 1, 0});
+            if (b.parent >= 0) c.set("parent", channels[place[static_cast<std::size_t>(b.parent)]]);
         }
         if (animation.old) book_.add("AnimData", animation).set("action", action_refs_.front()).set("slot_handle", 1).set("slot_name", "OB" + rig_name_).set("act_influence", 1);
     }
@@ -936,7 +959,7 @@ private:
 
 } // namespace
 
-std::string rig_name(const fbx::Scene& scene) { return scene.name + "_Rig"; }
+std::string rig_name(const fbx::Scene& scene, const Options& options) { return options.armature ? "Armature" : scene.name + "_Rig"; }
 
 Written write_blend(const fbx::Scene& scene, const Options& options) {
     fbx::validate_scene(scene);

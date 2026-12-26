@@ -100,6 +100,7 @@ Result run_blend(const std::string&, const Json& p, const std::map<std::string, 
     std::set<std::string> missing;
     blend::Options options;
     options.compress = !p.at("uncompressed").get<bool>();
+    options.armature = p.at("armature").get<bool>();
     options.picture = [&](const std::string& map) {
         const fs::path file = (home / utf8_path(map)).lexically_normal();
         const bool found = fs::is_regular_file(file);
@@ -126,7 +127,7 @@ Result run_blend(const std::string&, const Json& p, const std::map<std::string, 
 
     Json report = {{"schema_version", 1}, {"operation", "export.blend"}, {"operation_version", 1}, {"tool_version", "0.1.0"}, {"source_files", std::move(source_files)}};
     report["coordinate_contract"] = {{"units", "metres"}, {"frame", "right-handed Z-up, front toward -Y, as in the document"}, {"uv", "V from the bottom, as in the document"}};
-    report["options"] = {{"uncompressed", !options.compress}, {"relative_pictures", relative}};
+    report["options"] = {{"uncompressed", !options.compress}, {"relative_pictures", relative}, {"armature", options.armature}};
     report["diagnostics_pass"] = pass;
     report["summary"] = {{"name", scene.name}, {"meshes", scene.meshes.size()}, {"materials", scene.materials.size()}, {"images", made.images}, {"bones", scene.bones.size()},
                          {"clips", scene.clips.size()}, {"keys", made.keys}, {"bytes", made.bytes.size()}, {"bytes_unpacked", made.plain_bytes}};
@@ -147,10 +148,11 @@ Result run_blend(const std::string&, const Json& p, const std::map<std::string, 
 Family blend_family() {
     return {{{"export.blend", 1, {"input"},
               {boolean_parameter("uncompressed", "--uncompressed", "Write the .blend without packing it (gzip)"),
-               boolean_parameter("relative_pictures", "--relative-pictures", "Name the pictures as the document does, for a .blend that will lie in the folder of the document, instead of by absolute paths")},
+               boolean_parameter("relative_pictures", "--relative-pictures", "Name the pictures as the document does, for a .blend that will lie in the folder of the document, instead of by absolute paths"),
+               boolean_parameter("armature", "--armature", "Call the skeleton 'Armature' instead of <scene>_Rig; refused when a mesh has that name")},
               {"export", "writes_outputs", "read_only_sources", "native_worker_process"}, true,
               "A .blend of Blender 5 from a uzasset.source/2 document, written without Blender: <name>.blend with objects, meshes, UV and colour layers, normals, "
-              "attributes, materials with their pictures, skeleton, weights, custom values on objects and meshes, and one action per clip",
+              "attributes, materials with their pictures, skeleton (called Armature on request), weights, custom values on objects and meshes, and one action per clip",
               {"uzsource"}}},
             &run_blend};
 }

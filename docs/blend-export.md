@@ -19,6 +19,7 @@ left out, pictures that were not found.
 | Option | Effect |
 |---|---|
 | `--relative-pictures` | pictures are named as in the document, relative to the .blend. Right when the .blend lies in the folder of the document |
+| `--armature` | the skeleton is called `Armature`, as rig scripts and FBX files for Unreal have it, and not `<scene>_Rig`. Refused when a mesh has that name |
 | `--uncompressed` | without gzip; about five times the size for a creature with 61 clips |
 
 Pictures are linked, never packed. By default the .blend names them by their absolute path, found from the folder of the input. A picture that is
@@ -37,7 +38,7 @@ not found keeps its relative name and stands under `missing_pictures`. **The job
 | attributes | whole number, flag or 32-bit real |
 | `properties` of a mesh | custom properties of the object and of its mesh |
 | material | Principled; base colour, normal, roughness and metallic out of the ORM, light, cut-out, one-sided or two-sided |
-| bones | one armature `<scene>_Rig`: rest, lengths, parents; a bone without `deform` does not deform |
+| bones | one armature `<scene>_Rig`: rest, lengths, parents; a bone without `deform` does not deform. The pose lists them down the tree, whatever their order in the document |
 | weights | vertex groups named after the bones |
 | clips | one action each: place, turn and size per bone, linear keys on every frame, markers. The first one is assigned |
 
