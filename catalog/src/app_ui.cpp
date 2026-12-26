@@ -933,7 +933,10 @@ void App::work_switch() {
 }
 
 void App::work_caption(ImVec2 at, ImVec2 size) {   // to be read from another screen
-    if (!work_.on || !live_work() || work_.at.empty() || view_.mode == Mode::Uv) return;
+    const bool shown = aimed_ && !aiming_ && !aimed_->words.empty();   // by a session, else the part that is being adjusted
+    if (view_.mode == Mode::Uv || (!shown && (!work_.on || !live_work() || work_.at.empty()))) return;
+    const std::string &title = shown ? aimed_->words : work_.at, &said = shown ? aimed_->note : work_.note;
+    const int of = shown ? 0 : work_.of;
     const float edge = px(10), pad = px(10), most = size.x - edge * 2 - pad * 2;
     if (most < px(60)) return;
     const auto line = [&](ImFont* font, float height, const std::string& text, float room) {   // cut to the room, and its size
@@ -944,23 +947,23 @@ void App::work_caption(ImVec2 at, ImVec2 size) {   // to be read from another sc
         return std::pair{cut, takes};
     };
     const float base = ImGui::GetStyle().FontSizeBase;
-    const auto [count, tiny] = line(nullptr, base * 1.1f, work_.of > 1 ? std::to_string(work_.number) + " of " + std::to_string(work_.of) : "", most);
-    const float beside = work_.of > 1 ? tiny.x + px(12) : 0;
-    const auto [name, big] = line(bold(), base * 1.9f, work_.at, most - beside);
-    const auto [note, small_] = line(nullptr, base * 1.3f, work_.note, most);
-    const float below = work_.note.empty() ? 0 : small_.y + px(2);
-    const ImVec2 lo{at.x + edge, at.y + size.y - edge - pad * 1.4f - big.y - below}, hi{lo.x + std::max(big.x + beside, work_.note.empty() ? 0.f : small_.x) + pad * 2, at.y + size.y - edge};
+    const auto [count, tiny] = line(nullptr, base * 1.1f, of > 1 ? std::to_string(work_.number) + " of " + std::to_string(of) : "", most);
+    const float beside = of > 1 ? tiny.x + px(12) : 0;
+    const auto [name, big] = line(bold(), base * 1.9f, title, most - beside);
+    const auto [note, small_] = line(nullptr, base * 1.3f, said, most);
+    const float below = said.empty() ? 0 : small_.y + px(2);
+    const ImVec2 lo{at.x + edge, at.y + size.y - edge - pad * 1.4f - big.y - below}, hi{lo.x + std::max(big.x + beside, said.empty() ? 0.f : small_.x) + pad * 2, at.y + size.y - edge};
     auto* draw = GetWindowDrawList();
     draw->AddRectFilled(lo, hi, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 190), px(4));
     ImGui::PushFont(bold(), base * 1.9f);
     draw->AddText({lo.x + pad, lo.y + pad * .7f}, kText, name.c_str());
     ImGui::PopFont();
-    if (work_.of > 1) {
+    if (of > 1) {
         ImGui::PushFont(nullptr, base * 1.1f);
         draw->AddText({lo.x + pad + big.x + px(12), lo.y + pad * .7f + (big.y - tiny.y) * .8f}, kDim, count.c_str());
         ImGui::PopFont();
     }
-    if (work_.note.empty()) return;
+    if (said.empty()) return;
     ImGui::PushFont(nullptr, base * 1.3f);
     draw->AddText({lo.x + pad, lo.y + pad * .7f + big.y + px(2)}, kDim, note.c_str());
     ImGui::PopFont();

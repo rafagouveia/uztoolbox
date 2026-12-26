@@ -1,6 +1,7 @@
 // What is being made at this moment (owner 2026-12-24: without a sign of it he is lost): the notes of Pipeline/panel/now.py, one small file for each job in cache/now.
 #pragma once
 #include "library.hpp"
+#include <optional>
 
 namespace catalog {
 
@@ -23,6 +24,15 @@ bool makes(const Job& job, const std::string& piece);                          /
 std::string pieces_of(const Job& job);             // BeamA, BeamB +3
 std::string line_of(const Job& job, double now);   // High: BeamA, 1:12
 std::string count_of(const std::vector<Job>& jobs);   // 3 at work, 47 in the queue
+
+// What a session shows the owner in their open window (owner 2026-12-26: "quando for me mostra uma coisa move la a camera"): the one file of Pipeline/panel/show.py, cache/show.json.
+struct Pointed {
+    long long id = 0;
+    std::string model, mode, clip, words, note;   // words and note are written over the picture
+    std::vector<float> eye;              // yaw, pitch, zoom[, x, y, z], as --eye; empty: the camera stays
+    float time = -1;                     // the clip stands still at this moment; less than 0: it plays
+};
+std::optional<Pointed> read_pointed(const std::filesystem::path& file, double now);   // none: nothing is shown, or its time is over
 
 struct Change { std::string item, piece, text; double time = 0; };              // "high ready"; piece empty: of the whole creature or map
 std::vector<Change> changes_between(const Library& before, const Library& after, double now);

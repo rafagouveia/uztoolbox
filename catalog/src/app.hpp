@@ -42,6 +42,15 @@ inline constexpr Upscale kUpscales[] = {{"off", "FSR off", 1}, {"quality", "FSR 
 
 struct PanView { float zoom = 1; ImVec2 centre{.5f, .5f}; };   // 1 fits the picture
 
+// Where the window stands on the desk. Kept with the closed groups, and taken again by the next start.
+struct Stand {
+    RECT frame{};              // with its border, in pixels of the whole desk; of a maximised window: what it goes back to
+    bool maximised = false;
+    bool operator==(const Stand& o) const { return EqualRect(&frame, &o.frame) && maximised == o.maximised; }
+};
+Stand stand_of(HWND window, const WINDOWPLACEMENT* framed = nullptr);   // framed: from before it covered the whole screen
+std::optional<Stand> kept_stand(const std::filesystem::path& file);     // none: nothing was kept, or that screen is gone
+
 class App {
 public:
     App(std::filesystem::path root, HWND window, float scale);   // window null: windowless
@@ -150,6 +159,8 @@ public:
     void fold(const std::string& group, bool closed);   // "<tab>/<group>": its title alone, or with its rows
     bool folded(const std::string& group) const { return folded_.contains(group); }
     void remember(const std::filesystem::path& file, bool keep = true);   // the closed groups and the upscale are read from this file, and kept there
+    Stand stand() const;                         // of the window; the whole screen counts as what it was before
+    void keep_stand() const { keep(); }          // and what is open, for the next start
     void set_upscale(int choice);                // into kUpscales
     int upscale() const { return upscale_; }
     bool upscaled() const { return drawn_scale_ < 1; }   // the last picture of the model was drawn small
@@ -169,6 +180,8 @@ public:
     DWORD next_deadline() const;                 // milliseconds until poll() has something to do
     void start_helpers() { helpers_ = true; refresh_at_ = 1; }
     Tempo& tempo() { return tempo_; }            // of the drawing thread
+    void take_pointed(std::optional<Pointed> pointed);   // opens what a session shows, then its camera goes there; asked once a second
+    bool pointed_at() const { return aimed_ && !aiming_; }
     void pretend(std::vector<Job> jobs) { pretended_ = std::move(jobs); look_at_ = 0; }   // these are at work, whatever the notes say: to measure it
 
 private:
@@ -333,6 +346,9 @@ private:
         std::string at, note;                    // the name of what is visited
         int number = 0, of = 0;
     } work_;
+    std::optional<Pointed> aimed_;             // what a session shows; the hand of the owner ends it
+    long long last_aimed_ = 0;
+    bool aiming_ = false;                      // its model is being read, or a hand holds the picture
     static Side side_of(const Model& m);         // from where a model is seen first
     void aim_work(bool fresh, bool next = false);
     void touch_work();

@@ -600,6 +600,35 @@ void test_background(const fs::path& work) {
     CloseHandle(wake);
 }
 
+void test_stand(const fs::path& work) {   // the window opens again where it stood
+    const auto file = work / "stand.json";
+    const auto keep = [&](const Stand& s) {
+        std::ofstream(file) << json{{"window", {{"frame", {s.frame.left, s.frame.top, s.frame.right, s.frame.bottom}}, {"maximised", s.maximised}}}}.dump();
+    };
+    fs::remove(file);
+    CHECK(!kept_stand(file));
+    std::ofstream(file) << R"({"list": true})";
+    CHECK(!kept_stand(file));
+    const HWND window = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW, 40, 50, 1000, 600, nullptr, nullptr, nullptr, nullptr);   // never shown
+    const auto stood = stand_of(window);
+    CHECK(EqualRect(&stood.frame, std::array{RECT{40, 50, 1040, 650}}.data()) && !stood.maximised);
+    keep(stood);
+    CHECK(kept_stand(file) == stood);
+    keep({stood.frame, true});
+    CHECK(kept_stand(file) == (Stand{stood.frame, true}));
+    WINDOWPLACEMENT before{sizeof before};   // while it covers the whole screen: what it was before that
+    GetWindowPlacement(window, &before);
+    before.showCmd = SW_SHOWMAXIMIZED;
+    SetWindowPos(window, nullptr, 0, 0, 1200, 700, SWP_NOZORDER | SWP_NOACTIVATE);
+    const auto framed = stand_of(window, &before);
+    CHECK(framed.maximised && framed.frame.right - framed.frame.left == 1000);
+    DestroyWindow(window);
+    keep({{90000, 90000, 91000, 90600}, false});   // a screen that is not there any more
+    CHECK(!kept_stand(file));
+    keep({{40, 50, 40, 50}, false});
+    CHECK(!kept_stand(file));
+}
+
 void test_pace() {   // near 60 on every screen, and never more
     for (const auto& [hertz, screens, fps] : {std::tuple{60, 1, 60.}, {59, 1, 59.}, {119, 2, 59.5}, {120, 2, 60.}, {165, 3, 55.}, {240, 4, 60.}, {75, 1, 60.}, {144, 1, 60.}, {360, 1, 60.}, {0, 1, 60.}}) {
         const auto p = pace_of(hertz);
@@ -815,6 +844,36 @@ void test_program(const fs::path& work) {
 }
 
 // A live assembly: the camera goes to the part that is being adjusted, waits for the hand of the owner, and stands still when only the file is new.
+void test_pointed(const fs::path& work) {   // a session shows the owner something in their open window
+    const auto file = work / "show.json", glb = work / "red.glb";
+    fs::remove(file);
+    CHECK(!read_pointed(file, 100));
+    json told{{"format", "uz.show/1"}, {"id", 7}, {"model", glb.string()}, {"mode", "clay"}, {"words", "The hand"}, {"note", "new"}, {"eye", {30, 10, 4, .1, .2, 0}}, {"until", 200}};
+    std::ofstream(file) << told.dump();
+    const auto shown = read_pointed(file, 100);
+    CHECK(shown && shown->id == 7 && shown->words == "The hand" && shown->eye.size() == 6 && shown->time < 0);
+    CHECK(!read_pointed(file, 201));   // its time is over
+    told["eye"] = {1, 2};
+    std::ofstream(file) << told.dump();
+    CHECK(!read_pointed(file, 100));
+    App app(work, nullptr, 1);
+    Hand hand(app);
+    app.take_pointed(shown);
+    CHECK(!app.pointed_at());   // its model is being read
+    hand.settle();
+    app.take_pointed(shown);
+    CHECK(app.pointed_at() && app.view().mode == Mode::Clay);
+    for (int i = 0; i < 40; ++i) hand.frame(.05f);
+    const auto& c = app.view().camera;
+    CHECK(std::abs(c.yaw - 30 * 3.14159265f / 180) < 1e-3f && std::abs(c.pitch - 10 * 3.14159265f / 180) < 1e-3f);
+    app.view().camera.yaw = 0;   // the owner turns it: the same thing is not shown again
+    app.take_pointed(shown);
+    hand.frame(.05f);
+    CHECK(app.view().camera.yaw == 0);
+    app.take_pointed({});
+    CHECK(!app.pointed_at());
+}
+
 void test_follow(const fs::path& work) {
     Model m;   // what is visited, and in what order
     m.box = {{-1, 0, -1}, {1, 2, 1}};
@@ -3498,7 +3557,7 @@ int main(int count, char** list) {
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
     const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"photo", test_photo}, {"pulled", test_pulled},
-                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
+                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;
         const int before = failures;

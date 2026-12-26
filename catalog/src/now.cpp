@@ -57,6 +57,19 @@ std::vector<Job> read_jobs(const std::filesystem::path& folder, double now) {
     return out;
 }
 
+std::optional<Pointed> read_pointed(const std::filesystem::path& file, double now) {
+    try {
+        std::ifstream in(file, std::ios::binary);
+        if (!in) return {};
+        const auto j = nlohmann::json::parse(in);
+        if (j.at("format") != "uz.show/1" || now > j.at("until").get<double>()) return {};
+        Pointed out{j.at("id"), j.at("model"), j.value("mode", std::string()), j.value("clip", std::string()), j.value("words", std::string()), j.value("note", std::string()),
+                    j.value("eye", std::vector<float>{}), j.value("time", -1.f)};
+        if (!out.eye.empty() && out.eye.size() != 3 && out.eye.size() != 6) return {};
+        return out;
+    } catch (const nlohmann::json::exception&) { return {}; }   // it is being written: the next look has it
+}
+
 void settle_queue(std::vector<Job>& jobs) {
     const auto place = [](const Job& j) { return std::make_tuple(j.waiting, j.waiting ? j.pieces.size() : 0, j.since, j.what); };
     std::sort(jobs.begin(), jobs.end(), [&](const Job& a, const Job& b) { return place(a) < place(b); });

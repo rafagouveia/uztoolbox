@@ -267,8 +267,21 @@ void App::show_sides(bool list, bool panel) {
 }
 
 void App::keep() const {
-    if (!kept_.empty()) std::ofstream(kept_) << nlohmann::json{{"folded", folded_}, {"list", list_}, {"panel", panel_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}}.dump(1);
+    if (kept_.empty()) return;
+    nlohmann::json all{{"folded", folded_}, {"list", list_}, {"panel", panel_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}};
+    if (IsWindowVisible(window_)) {
+        const auto [frame, maximised] = stand();
+        all["window"] = {{"frame", {frame.left, frame.top, frame.right, frame.bottom}}, {"maximised", maximised}};
+        all["open"] = open_id();
+    } else {   // it is not on the desk yet: what was kept stays
+        std::ifstream in(kept_);
+        const auto before = nlohmann::json::parse(in, nullptr, false);
+        for (const char* name : {"window", "open"}) if (before.is_object() && before.contains(name)) all[name] = before[name];
+    }
+    std::ofstream(kept_) << all.dump(1);
 }
+
+Stand App::stand() const { return stand_of(window_, covers_ ? &framed_ : nullptr); }
 
 // ---- the live assembly: the part that is being worked on
 
@@ -285,6 +298,11 @@ void App::follow_work(bool on) {
 }
 
 void App::touch_work() {   // the owner's hand wins
+    if (aimed_) {
+        aimed_.reset();
+        aiming_ = false;
+        work_.way = 1;
+    }
     if (!work_.on || !live_work()) return;
     work_.way = 1;
     work_.aimed = false;
@@ -836,12 +854,54 @@ void App::look_for_work(bool beside) {
     if (beside && looking_) return;
     looking_ = true;
     hand_over(beside, [this]() -> Worker::Apply {
-        return [this, found = read_jobs(cache_ / "now", static_cast<double>(std::time(nullptr)))]() mutable {
+        const auto now = static_cast<double>(std::time(nullptr));
+        return [this, found = read_jobs(cache_ / "now", now), pointed = read_pointed(cache_ / "show.json", now)]() mutable {
             const Tempo::In part(tempo_, Tempo::Work);
             looking_ = false;
             take_jobs(std::move(found));
+            if (window_) take_pointed(std::move(pointed));   // a picture made without a window shows what it was asked for
         };
     });
+}
+
+void App::take_pointed(std::optional<Pointed> pointed) {
+    if (!pointed) {
+        if (aimed_) wake();
+        aimed_.reset();
+        aiming_ = false;
+        return;
+    }
+    if (pointed->id != last_aimed_) {
+        try { open(pointed->model); } catch (const std::exception&) { return; }   // not in the list yet: asked again in a second
+        last_aimed_ = pointed->id;
+        aimed_ = std::move(pointed);
+        aiming_ = true;
+        if (!opening_ && level_) show_level(0);
+        show_tab(Tab::Model);
+        show_mode(aimed_->mode == "clay" ? Mode::Clay : Mode::Textured);
+    }
+    if (!aiming_ || opening_ || bringing() || !renderer_.model() || ImGui::IsAnyMouseDown()) return;
+    aiming_ = false;
+    const auto& m = *renderer_.model();
+    if (const auto clip = std::find_if(m.clips.begin(), m.clips.end(), [&](const Clip& c) { return c.name == aimed_->clip; }); clip != m.clips.end()) {
+        view_.clip = static_cast<int>(clip - m.clips.begin());
+        view_.time = std::max(0.f, aimed_->time);
+        playing = aimed_->time < 0;
+        if (!playing) renderer_.settle_cloth(view_);
+    }
+    if (const auto& eye = aimed_->eye; !eye.empty()) {
+        Camera to = view_.camera;
+        to.frame(m.box, side_of(m));
+        to.yaw = eye[0] * DirectX::XM_PI / 180;
+        to.pitch = eye[1] * DirectX::XM_PI / 180;
+        to.zoom = eye[2];
+        if (eye.size() == 6) to.target = {to.target.x + eye[3], to.target.y + eye[4], to.target.z + eye[5]};
+        work_.from = view_.camera;
+        work_.to = to;
+        work_.way = 0;
+    }
+    if (window_) FlashWindow(window_, TRUE);   // it does not come to the front by itself
+    wake();
 }
 
 void App::take_jobs(std::vector<Job> found) {
@@ -1293,6 +1353,49 @@ Pace pace_of(int hertz) {
     return {screens, static_cast<double>(screens) / hertz, true};
 }
 
+namespace {
+
+RECT middle_of(HMONITOR screen) {   // of a first start
+    MONITORINFO monitor{sizeof monitor};
+    GetMonitorInfoW(screen, &monitor);
+    const auto& area = monitor.rcWork;
+    const LONG w = (area.right - area.left) * 85 / 100, h = (area.bottom - area.top) * 88 / 100;
+    const LONG x = area.left + (area.right - area.left - w) / 2, y = area.top + (area.bottom - area.top - h) / 2;
+    return {x, y, x + w, y + h};
+}
+
+}  // namespace
+
+Stand stand_of(HWND window, const WINDOWPLACEMENT* framed) {
+    WINDOWPLACEMENT placed{sizeof placed};
+    if (framed) placed = *framed;
+    else GetWindowPlacement(window, &placed);
+    const bool iconic = placed.showCmd == SW_SHOWMINIMIZED;
+    Stand out{placed.rcNormalPosition, placed.showCmd == SW_SHOWMAXIMIZED || (iconic && placed.flags & WPF_RESTORETOMAXIMIZED)};
+    if (!framed && !iconic && !out.maximised) {
+        GetWindowRect(window, &out.frame);   // also when it is snapped to one half: the placement does not tell that
+        return out;
+    }
+    MONITORINFO monitor{sizeof monitor};   // a placement is counted from the free area of the screen, not from its corner
+    GetMonitorInfoW(MonitorFromRect(&out.frame, MONITOR_DEFAULTTONEAREST), &monitor);
+    OffsetRect(&out.frame, monitor.rcWork.left - monitor.rcMonitor.left, monitor.rcWork.top - monitor.rcMonitor.top);
+    if (const auto on = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST); out.maximised && !iconic && on != MonitorFromRect(&out.frame, MONITOR_DEFAULTTONEAREST))
+        out.frame = middle_of(on);   // it fills another screen than the one it would go back to
+    return out;
+}
+
+std::optional<Stand> kept_stand(const std::filesystem::path& file) {
+    try {
+        std::ifstream in(file);
+        const auto kept = nlohmann::json::parse(in).at("window");
+        const auto at = kept.at("frame").get<std::array<LONG, 4>>();
+        const Stand out{{at[0], at[1], at[2], at[3]}, kept.value("maximised", false)};
+        const RECT title{at[0], at[1], at[2], std::min(at[1] + 32, at[3])};   // what it is dragged by has to be on a screen
+        if (IsRectEmpty(&title) || !MonitorFromRect(&title, MONITOR_DEFAULTTONULL)) return {};
+        return out;
+    } catch (const nlohmann::json::exception&) { return {}; }
+}
+
 int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test) {
     const bool hidden = hidden_seconds > 0;   // the same program with a window that is never shown, to measure it
     ImGui_ImplWin32_EnableDpiAwareness();
@@ -1311,16 +1414,14 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     type.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
     type.lpszClassName = name;
     RegisterClassExW(&type);
-    MONITORINFO monitor{sizeof monitor};
+    const auto choices = root / "Pipeline/panel/cache/view.json";
+    const auto stood = hidden ? std::nullopt : kept_stand(choices);
     POINT cursor{};
     GetCursorPos(&cursor);
-    const HMONITOR screen = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
-    GetMonitorInfoW(screen, &monitor);
-    const auto& area = monitor.rcWork;
-    const int w = (area.right - area.left) * 85 / 100, h = (area.bottom - area.top) * 88 / 100;
+    const HMONITOR screen = stood ? MonitorFromRect(&stood->frame, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
+    const RECT at = stood ? stood->frame : middle_of(screen);
     Shell shell;
-    shell.window = CreateWindowExW(0, name, L"Catalogue", WS_OVERLAPPEDWINDOW, area.left + (area.right - area.left - w) / 2, area.top + (area.bottom - area.top - h) / 2,
-                                   w, h, nullptr, nullptr, instance, nullptr);
+    shell.window = CreateWindowExW(0, name, L"Catalogue", WS_OVERLAPPEDWINDOW, at.left, at.top, at.right - at.left, at.bottom - at.top, nullptr, nullptr, instance, nullptr);
     if (!shell.window) throw std::runtime_error("the window could not be made");
     const BOOL dark = TRUE;
     DwmSetWindowAttribute(shell.window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
@@ -1341,10 +1442,16 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     shell.last = t.QuadPart;
     SetWindowLongPtrW(shell.window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&shell));
 
-    app.remember(root / "Pipeline/panel/cache/view.json", !hidden);
+    std::string last;   // what was open when it was closed
+    if (!hidden && wanted.empty()) {
+        std::ifstream in(choices);
+        const auto kept = nlohmann::json::parse(in, nullptr, false);
+        if (kept.is_object() && kept.contains("open") && kept["open"].is_string()) last = kept["open"];
+    }
+    app.remember(choices, !hidden);
     if (hidden) app.sounds().without_device();
     app.read_index();   // the list of the last run shows at once; the helpers bring it up to date
-    try { app.open(wanted); } catch (const std::exception&) { app.open(""); }
+    try { app.open(wanted.empty() ? last : wanted); } catch (const std::exception&) { app.open(""); }
     if (tab) app.show_tab(*tab);
     if (!moves.empty()) {
         app.show_area("Players");
@@ -1355,7 +1462,9 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     app.start_helpers();
     shell.frame();
     if (!crash_test.empty()) app.crash_test(crash_test);
-    if (!hidden) ShowWindow(shell.window, SW_SHOW);
+    if (!hidden) ShowWindow(shell.window, stood && stood->maximised ? SW_SHOWMAXIMIZED : SW_SHOW);
+    if (stood && !stood->maximised && IsZoomed(shell.window)) ShowWindow(shell.window, SW_RESTORE);   // the program that started it may ask for a big window
+    std::pair<Stand, std::string> kept_as;
 
     HMONITOR paced = nullptr;   // the screen the pace was made for: the window can be dragged to another one
     int hertz = 0;
@@ -1463,6 +1572,11 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
             DispatchMessageW(&m);
         }
         app.poll();
+        if (!hidden)   // at once, not when it closes: a program that is ended from outside does not get to that
+            if (std::pair now{app.stand(), app.open_id()}; now != kept_as) {
+                kept_as = std::move(now);
+                app.keep_stand();
+            }
         const bool drew = draw && since(due) >= -.0003;
         if (drew) {
             shell.frame();
