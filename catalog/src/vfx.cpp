@@ -24,7 +24,7 @@ namespace fs = std::filesystem;
 namespace {
 
 struct Library {   // loaded once and kept: a second effect opens at once
-#define UZVFX_CALLS(X) X(version) X(problem) X(open) X(close) X(about) X(advance) X(seek) X(time) X(lamps) X(draw) X(forget) X(cost)
+#define UZVFX_CALLS(X) X(version) X(problem) X(open) X(close) X(about) X(advance) X(seek) X(time) X(lamps) X(draw) X(show) X(first_view) X(forget) X(cost)
 #define X(name) decltype(&uzvfx_live_##name) name = nullptr;
     UZVFX_CALLS(X)
 #undef X
@@ -51,9 +51,7 @@ struct Sight {   // of vfx.hlsl
     XMFLOAT3 right; float half_width;
     XMFLOAT3 up; float half_height;
     XMFLOAT3 forward; float model;
-    float width, height, lamps, floor_radius;
-    XMFLOAT3 middle; float unused;
-    XMFLOAT4 behind;
+    float width, height, lamps, unused;
     Lamp lamp[8];
 };
 static_assert(sizeof(Lamp) == sizeof(uzvfx_live_lamp));
@@ -188,13 +186,45 @@ std::pair<double, double> LiveEffect::usual_ms() const {
     return {middle(card), middle(wait)};
 }
 void LiveEffect::look_from(Camera& camera) const {
-    const Box box{low(), high()};
-    camera.frame(box, Side::Front);
-    const float width = box.hi.x - box.lo.x, height = box.hi.y - box.lo.y, depth = box.hi.z - box.lo.z;
-    const float flat = std::clamp(2 - 2 * height / std::max({width, depth, 1e-3f}), 0.f, 1.f);   // 1: not half as high as it is wide. A slash or blood on the floor is a line from the side
-    camera.pitch = XMConvertToRadians(25 + 25 * flat);
-    camera.half_height = std::max(1e-3f, (height * std::cos(camera.pitch) + depth * std::sin(camera.pitch)) / 2 / .8f);
-    camera.half_width = std::max(1e-3f, width / 2 / .85f);
+    constexpr float kAspect = 1.6f;   // about that of the middle of our window; in a narrower one all of it is still seen
+    uzvfx_live_picture p{};
+    float target[3];
+    { const Hold hold(library_lock); in_->calls.first_view(in_->effect, kAspect, &p, target); }
+    camera = {};
+    camera.target = {at.x + target[0], at.y + target[1], at.z + target[2]};
+    camera.yaw = std::atan2(-p.forward[0], -p.forward[2]);
+    camera.pitch = std::asin(std::clamp(-p.forward[1], -1.f, 1.f));
+    camera.perspective = true;
+    camera.field = p.half_height;
+    const float to[3] = {target[0] - p.eye[0], target[1] - p.eye[1], target[2] - p.eye[2]};
+    camera.half_height = std::max(1e-3f, std::hypot(to[0], to[1], to[2]) * p.half_height / 1.2f);   // Camera::extent shows 1.2 times as much with a perspective
+    camera.half_width = camera.half_height * kAspect;
+}
+
+gpu::View* LiveEffect::finish(bool done, double since) {
+    auto& in = *in_;
+    if (!done) throw std::runtime_error(std::string("the effect cannot be drawn: ") + in.calls.problem());
+    in.wait = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count() - since;
+    in.card = in.calls.cost();
+    ++in.pictures;
+    return in.result.srv;
+}
+
+gpu::View* LiveEffect::alone(const EffectView& view) {
+    const Hold hold(library_lock);
+    auto& in = *in_;
+    in.resize(view.width, view.height);
+    uzvfx_live_picture p{};
+    p.width = static_cast<std::uint32_t>(view.width);
+    p.height = static_cast<std::uint32_t>(view.height);
+    copy(p.eye, {view.eye.x - at.x, view.eye.y - at.y, view.eye.z - at.z}); copy(p.right, view.right); copy(p.up, view.up); copy(p.forward, view.forward);
+    p.half_width = view.half_width;
+    p.half_height = view.half_height;
+    p.perspective = 1;
+    p.glow = glow;
+    const double start = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    in.device.context().hand_over({in.result.texture});
+    return finish(in.calls.show(in.effect, &p, 0, in.result.handle) != 0, start);
 }
 
 gpu::View* LiveEffect::over(gpu::View* picture, gpu::View* depth, const EffectView& view) {
@@ -207,14 +237,10 @@ gpu::View* LiveEffect::over(gpu::View* picture, gpu::View* depth, const EffectVi
     s.eye = view.eye; s.reach = view.reach;
     s.right = view.right; s.half_width = view.half_width;
     s.up = view.up; s.half_height = view.half_height;
-    s.forward = view.forward; s.model = picture && depth ? 1.f : 0.f;
+    s.forward = view.forward;
     s.width = static_cast<float>(view.width); s.height = static_cast<float>(view.height);
     s.lamps = lamps ? static_cast<float>(in.calls.lamps(in.effect, reinterpret_cast<uzvfx_live_lamp*>(s.lamp), static_cast<std::uint32_t>(std::size(s.lamp)))) : 0;
-    const auto lo = low(), hi = high();
     for (auto& l : s.lamp) l.position = {l.position.x + at.x, l.position.y + at.y, l.position.z + at.z};
-    s.floor_radius = std::max({hi.x - lo.x, hi.z - lo.z, 1.5f}) * 2;
-    s.middle = {(lo.x + hi.x) / 2, at.y, (lo.z + hi.z) / 2};
-    s.behind = view.behind;
     context.write(in.seen, &s, sizeof s);
 
     const auto pass = [&](gpu::Shader* ps, const Shared& to, std::initializer_list<gpu::View*> from) {
@@ -235,8 +261,8 @@ gpu::View* LiveEffect::over(gpu::View* picture, gpu::View* depth, const EffectVi
     context.depth(off);
     context.blend({});
     context.viewport(view.width, view.height);
-    pass(in.ps_depth, in.depth, {picture ? picture : nullptr, depth, nullptr});
-    pass(in.ps_picture, in.color, {picture ? picture : nullptr, depth, in.depth.srv});
+    pass(in.ps_depth, in.depth, {picture, depth, nullptr});
+    pass(in.ps_picture, in.color, {picture, depth, in.depth.srv});
     context.no_targets();
     context.no_resources(0, 3);
 
@@ -246,29 +272,40 @@ gpu::View* LiveEffect::over(gpu::View* picture, gpu::View* depth, const EffectVi
     copy(p.eye, {view.eye.x - at.x, view.eye.y - at.y, view.eye.z - at.z}); copy(p.right, view.right); copy(p.up, view.up); copy(p.forward, view.forward);
     p.half_width = view.half_width;
     p.half_height = view.half_height;
-    const bool studio = s.model > 0;   // about as bright as what stands beside it; on the floor of stone as in the previews of UzVFX
-    copy(p.sky, studio ? XMFLOAT3{.45f, .45f, .47f} : XMFLOAT3{.10f, .12f, .16f});
-    copy(p.ground, studio ? XMFLOAT3{.20f, .20f, .20f} : XMFLOAT3{.05f, .052f, .06f});
-    copy(p.key, studio ? XMFLOAT3{.75f, .74f, .72f} : XMFLOAT3{.22f, .22f, .22f});
+    copy(p.sky, {.45f, .45f, .47f});   // about as bright as what stands beside it
+    copy(p.ground, {.20f, .20f, .20f});
+    copy(p.key, {.75f, .74f, .72f});
     copy(p.to_key, {.707f * view.up.x - .703f * view.forward.x, .707f * view.up.y - .703f * view.forward.y, .707f * view.up.z - .703f * view.forward.z});   // the key of the studio stands over the viewer
     p.glow = glow;
 
-    const auto start = std::chrono::steady_clock::now();
+    const double start = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
     context.hand_over({in.color.texture, in.depth.texture, in.result.texture});
-    if (!in.calls.draw(in.effect, &p, in.color.handle, in.depth.handle, in.result.handle)) throw std::runtime_error(std::string("the effect cannot be drawn: ") + in.calls.problem());
-    in.wait = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    in.card = in.calls.cost();
-    ++in.pictures;
-    return in.result.srv;
+    return finish(in.calls.draw(in.effect, &p, in.color.handle, in.depth.handle, in.result.handle) != 0, start);
 }
 
 // The end of a picture in the studio: the camera of draw() in the words of the effect.
 gpu::View* Renderer::with_effect(const View& view, const Canvas& canvas, gpu::View* shown, int full_width, int full_height) {
     if (view.mode == Mode::Uv) return shown;
-    const Box box = loaded_ ? shown_box(view) : Box{effect->low(), effect->high()};
+    const float aspect = static_cast<float>(full_width) / full_height;
+    if (!loaded_) {   // alone it stands on the stage of UzVFX, seen with a perspective
+        const auto back = camera_direction(view.camera);
+        EffectView e;
+        e.width = full_width;
+        e.height = full_height;
+        XMStoreFloat3(&e.eye, XMLoadFloat3(&view.camera.target) + XMLoadFloat3(&back) * view.camera.away(aspect));
+        XMStoreFloat3(&e.right, to_world(view.camera, 1, 0, 0));
+        XMStoreFloat3(&e.up, to_world(view.camera, 0, 1, 0));
+        e.forward = {-back.x, -back.y, -back.z};
+        e.half_height = view.camera.field;
+        e.half_width = e.half_height * aspect;
+        auto* stage = effect->alone(e);
+        shown_ = effect->drawn();
+        return stage;
+    }
+    const Box box = shown_box(view);
     const float radius = std::max({box.hi.x - box.lo.x, box.hi.y - box.lo.y, box.hi.z - box.lo.z, 1e-3f}) / 2;
     const auto target = XMLoadFloat3(&view.camera.target), centre = (XMLoadFloat3(&box.lo) + XMLoadFloat3(&box.hi)) / 2;
-    const float reach = radius * 6 + XMVectorGetX(XMVector3Length(target - centre)), aspect = static_cast<float>(full_width) / full_height;
+    const float reach = radius * 6 + XMVectorGetX(XMVector3Length(target - centre));
     const auto back = camera_direction(view.camera);
     EffectView e;
     e.width = full_width;
@@ -280,8 +317,7 @@ gpu::View* Renderer::with_effect(const View& view, const Canvas& canvas, gpu::Vi
     e.half_height = view.camera.extent(aspect);
     e.half_width = e.half_height * aspect;
     e.reach = reach * 2;
-    e.behind = {0x4c / 255.f, 0x4d / 255.f, 0x50 / 255.f, 1};   // of the stage of an effect alone: dark smoke is seen on it as fire is
-    auto* with = effect->over(loaded_ ? shown : nullptr, loaded_ ? canvas.depth_srv : nullptr, e);
+    auto* with = effect->over(shown, canvas.depth_srv, e);
     shown_ = effect->drawn();
     return with;
 }

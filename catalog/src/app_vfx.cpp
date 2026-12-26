@@ -1,4 +1,4 @@
-// An effect of the tab VFX, played: alone, on a floor in the dark, seen from anywhere. A loop goes on without an end; what happens once comes again after a pause. Its pictures stay in the tab "process".
+// An effect of the tab VFX, played: alone, on the stage of UzVFX, seen from anywhere. A loop goes on without an end; what happens once comes again after a pause. Its pictures stay in the tab "process".
 #include "app.hpp"
 #include "icons.hpp"
 #include "ui_parts.hpp"
@@ -18,23 +18,27 @@ bool App::in_effect() const { return effect_ && tab_ == Tab::Model && in_area() 
 
 void App::open_effect(const std::string& file, bool keep) {
     const double at = keep && effect_ ? effect_->time() : 0;
+    const Camera seen = view_.camera;
     close_effect();
     if (file.empty()) return;
     opening_ = true;
     status_ = "loading...";
-    loads_->post([this, request = load_.load(), keep, at, from = root_ / wide(file), card = renderer_.device()->rhi().GetAdapterLuid()]() -> Worker::Apply {   // its pictures are shown until it is there
+    loads_->post([this, request = load_.load(), keep, at, seen, from = root_ / wide(file), card = renderer_.device()->rhi().GetAdapterLuid()]() -> Worker::Apply {   // its pictures are shown until it is there
         if (load_ != request) return {};
         try {
             auto opened = read_effect(root_, from, card);
             if (load_ != request) return {};   // another one was asked for
-            return [this, request, keep, at, opened] {
+            return [this, request, keep, at, seen, opened] {
                 if (load_ != request) return;
                 opening_ = false;
                 status_.clear();
                 effect_ = std::make_unique<LiveEffect>(*renderer_.device(), opened);
                 effect_->again = false;   // the pause is ours
                 fall::note("an effect of %.2f seconds", effect_->seconds());
-                if (keep) effect_->seek(std::min(at, effect_->seconds()));
+                if (keep) {
+                    effect_->seek(std::min(at, effect_->seconds()));
+                    view_.camera = seen;
+                }
                 else {
                     effect_->look_from(view_.camera);
                     playing = window_ != nullptr;
@@ -66,6 +70,7 @@ void App::close_effect() {
     if (!effect_) return;   // the picture of the last model stays until the next one is there
     renderer_.effect = nullptr;
     effect_.reset();
+    view_.camera = {};   // a model is not seen through the lens of the stage
     drawn_ = nullptr;
     model_changed_ = true;
 }
@@ -109,13 +114,11 @@ void App::effect_view(ImVec2 at, ImVec2 size) {
         drawn_scale_ = 1;
         model_changed_ = false;
     }
-    auto* draw = GetWindowDrawList();
-    draw->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, {at.x + w, at.y + h});
+    GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, {at.x + w, at.y + h});
     char text[64];
     if (!animating() || pace_ <= 0 || effect_->card_ms() <= 0) return;   // a number that is not known is not shown
     std::snprintf(text, sizeof text, "%ld fps \xc2\xb7 %.2f ms", std::lround(pace_), effect_->card_ms());
-    const float edge = px(10), wide = ImGui::CalcTextSize(text).x;
-    draw->AddText({at.x + size.x - edge - wide, at.y + edge}, kDim, text);
+    counted_ = {text};   // written at the foot of the window
 }
 
 void App::effect_bar(ImVec2 at, float width, float height) {

@@ -69,6 +69,13 @@ UZVFX_LIVE uint32_t uzvfx_live_lamps(const uzvfx_live* effect, uzvfx_live_lamp* 
 // `color` RGBA8 with the values of a screen (sRGB), `depth` R32 float in metres from the eye, 0 for nothing there, and
 // `result` RGBA8, written. Both devices must be done with them: it returns when the card has finished. 1 when it is drawn.
 UZVFX_LIVE uint32_t uzvfx_live_draw(uzvfx_live* effect, const uzvfx_live_picture* picture, void* color, void* depth, void* result);
+// An effect alone: UzVFX draws the whole picture, with the stage and the finish of its own window. Of `picture` it takes the
+// size, the camera, which must have a perspective, and the glow. `day`: 0 is the night of the window, 1 its day.
+UZVFX_LIVE uint32_t uzvfx_live_show(uzvfx_live* effect, const uzvfx_live_picture* picture, uint32_t day, void* result);
+UZVFX_LIVE uint32_t uzvfx_live_show_memory(uzvfx_live* effect, const uzvfx_live_picture* picture, uint32_t day, uint8_t* result);
+// The camera that the window starts with, for a picture that is `aspect` times as wide as high: writes the camera of
+// `picture`, and the point that it turns around.
+UZVFX_LIVE void uzvfx_live_first_view(const uzvfx_live* effect, float aspect, uzvfx_live_picture* picture, float target[3]);
 // The textures of these handles are not used any more. Before they are destroyed or change their size.
 UZVFX_LIVE void uzvfx_live_forget(void);
 // The same from and to memory, for tests: width * height pixels without gaps.
