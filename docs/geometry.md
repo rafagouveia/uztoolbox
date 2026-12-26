@@ -324,8 +324,9 @@ or materials do (`--layers-may-change` lets these pass). The picture options are
 
 ### `geometry.smooth`
 
-Sources `input` and `region`; writes `edited.uzsource`: the same document, other places for the points of the region. All else, the points
-with a share of 0 among them, stays bit for bit. Three ways:
+Sources `input` and `region`; writes `edited.uzsource`: the same document, other places for the points of the region. Points
+with a share of 0, polygons, UV and weights stay bit for bit; normals and tangents that the document holds turn with the skin, also at
+the neighbours of the region. Three ways:
 
 | Options | What it does | For |
 |---|---|---|
