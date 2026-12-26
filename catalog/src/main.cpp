@@ -8,6 +8,7 @@
 //             [--grid] [--backdrop] [--cloth off] [--wind METRES A SECOND] [--film N [--every S]: N pictures of the clip side by side] [--area Creatures|Players|Maps|VFX] [--filter WORDS] [--order newest|name|animations|triangles]
 //             [--texture KIND[:r|g|b]] [--lod N] [--tab model|process|screenshots|render] [--step ID] [--object NAME [--look High|Low|Painted|Render|Cinematic]]
 //             [--shot NAME: the camera of a photograph; without --ui only its set, or its scene] [--edit PIECE: its controls, with that piece chosen]
+//             [--hide "NAME,NAME"] [--only NAME]: pieces of the model, named as in the list over its picture
 //             [--upscale off|quality|balanced|performance]    [--scaling 1.5: of the interface]    no window: one picture (the upscale: as it looks while it moves)
 //   UzCatalog --screenshot out.png --moves CLIP [--time S] [--root-motion] [--skeleton] [--eye yaw,pitch,metres] [--size]    the animations of the players: the program with that clip
 //   UzCatalog --screenshot out.png --moves game [--keys "w 1.5, w+d 1 90, - 1"] [--set stay=.1,looks=1] [--film N] [--size of one picture]   the game plays these keys (seconds; degrees a second of
@@ -40,6 +41,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 
 using namespace catalog;
@@ -61,7 +63,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
+    static const std::set<std::string> valued{"hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -242,6 +244,12 @@ int screenshot(App& app, const Arguments& a) {
             settle(app);
             if (!app.look() || app.look()->name != (a.get("look") == "Render" || a.get("look") == "Cinematic" ? "Painted" : a.get("look")) || !app.on_own_file()) throw std::runtime_error(app.status().empty() ? "this piece has no such look, or its file was not made yet (Pipeline/panel/piece_look.py)" : app.status());
         }
+    }
+    if (a.has("hide") || a.has("only")) {   // --hide "Saddle,Coat", --only "Body": as the eyes of the list do it
+        std::vector<std::string> names;
+        std::istringstream list(a.get("hide"));
+        for (std::string name; std::getline(list, name, ',');) names.push_back(name);
+        if (const auto wrong = app.hide_pieces(names, a.get("only")); !wrong.empty()) throw std::runtime_error(wrong);
     }
     auto& view = app.view();
     const auto* model = app.renderer().model();
@@ -486,7 +494,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return code;
     } catch (const std::exception& e) {
         if (quiet) std::fprintf(stderr, "UzCatalog: %s\n", e.what());
-        else if (!fall::caught(e.what())) MessageBoxW(nullptr, wide(e.what()).c_str(), L"Catalogue", MB_ICONERROR);
+        else if (!fall::caught(e.what())) MessageBoxW(nullptr, wide(e.what()).c_str(), L"UzCatalog", MB_ICONERROR);
         return 1;
     }
 }

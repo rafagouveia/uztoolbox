@@ -883,6 +883,149 @@ void test_pointed(const fs::path& work) {   // a session shows the owner somethi
     CHECK(!app.pointed_at());
 }
 
+void test_pieces(const fs::path& work) {   // each piece of a model is hidden and shown again, by its name
+    CHECK(piece_name("preview_HairLocks") == "Hair locks" && piece_name("Mane and tail") == "Mane and tail" && piece_name("Eye_L") == "Eyes" && piece_name("SM_War_Saddle_Low") == "War saddle" && piece_name("Cape.001") == "Cape" && piece_name("Sword_LOD2") == "Sword");
+    // the block, a green one 2 m beside it, a leather and an iron half of one saddle on the other side, and what a figure wears under everything
+    const auto dressed = [&](const fs::path& to, bool sword = true) {
+        write_changed(work / "red.glb", to, [&](json& doc) {
+            auto part = doc["meshes"][0]["primitives"][0];
+            doc["nodes"][0]["name"] = "Somebody_Low";
+            for (const auto& [name, r, g, b] : {std::tuple{"preview_Sword", 0., 1., 0.}, {"Leather", 0., 0., 1.}, {"Iron", 0., 0., .5}, {"Linen", 1., 1., 1.}})
+                doc["materials"].push_back({{"name", name}, {"pbrMetallicRoughness", {{"baseColorFactor", {r, g, b, 1.}}, {"metallicFactor", 0}, {"roughnessFactor", .8}}}});
+            const auto put = [&](const char* name, double x, std::vector<int> materials) {
+                json mesh{{"primitives", json::array()}};
+                for (const int m : materials) { part["material"] = m; mesh["primitives"].push_back(part); }
+                doc["meshes"].push_back(mesh);
+                doc["scenes"][0]["nodes"].push_back(doc["nodes"].size());
+                doc["nodes"].push_back({{"name", name}, {"mesh", doc["meshes"].size() - 1}, {"translation", {x, 0, 0}}, {"scale", {.6, .6, .6}}});
+            };
+            put("Saddle", -2, {2, 3});
+            if (sword) put("preview_Sword", 2, {1});
+            put("Linen", 0, {4});
+        });
+    };
+    const auto root = work / "pieces";
+    const auto glb = root / "Pipeline/panel/cache/glb";
+    fs::create_directories(glb);
+    dressed(glb / "one.glb");
+    dressed(glb / "two.glb", false);
+    dressed(glb / "three.glb");
+    const auto list = [&](const std::string& file) {
+        write(root / "Pipeline/panel/cache/catalog.json", index_of({entry("Creatures/Demons/First", "First", 50, {listed("00-Body", "Pipeline/panel/cache/glb/" + file, 60, 2)}), entry("Creatures/Demons/Second", "Second", 40, {listed("00-Body", "Pipeline/panel/cache/glb/three.glb", 60, 2)})}));
+    };
+    list("one.glb");
+    {
+    App app(root, nullptr, 1);
+    app.read_index();
+    app.open("Creatures/Demons/First");
+    Hand hand(app);
+    hand.settle();
+    const auto names = [&] { std::string s; for (const auto& p : app.pieces()) s += p.name + (p.always ? "*" : "") + (app.shows_piece(p) ? "+ " : "- "); return s; };
+    CHECK(names() == "Body+ Saddle+ Sword+ Linen*+ " && app.has_pieces());
+    if (app.pieces().size() != 4) throw std::runtime_error("the pieces are " + names());
+    CHECK(app.pieces()[1].draws.size() == 2 && app.pieces()[1].triangles == 24);   // eight materials would be one row as well
+    auto& r = app.renderer();
+    const auto calm = [&] { for (int i = 0; i < 400 && (i < 8 || app.wants_frame() || r.unfinished()); ++i) hand.frame(); return r.read_back(r.drawn()); };
+    const auto count = [&](const Picture& p, int channel) {   // points where it leads
+        int n = 0;
+        for (int i = 0; i < p.width * p.height; ++i) { const auto* c = &p.rgba[std::size_t(i) * 4]; n += c[channel] > 60 && c[channel] > 2 * c[(channel + 1) % 3] && c[channel] > 2 * c[(channel + 2) % 3]; }
+        return n;
+    };
+    const auto press = [&](int row, int times = 1) { const auto at = app.piece_at(row); hand.move(at.x, at.y - kTabs); for (int i = 0; i < times; ++i) { hand.button(0, true); hand.button(0, false); } for (int i = 0; i < 30; ++i) hand.frame(); };   // half a second later the next click is a new one
+
+    app.playing = false;
+    app.view().clip = -1;
+    app.show_side(Side::Front);
+    const auto whole = calm();
+    CHECK(count(whole, 0) > 1000 && count(whole, 1) > 1000 && count(whole, 2) > 1000);
+    press(1);
+    CHECK(names() == "Body+ Saddle- Sword+ Linen*+ ");
+    const auto without = calm();
+    CHECK(count(without, 2) < 20 && count(without, 1) == count(whole, 1));
+    press(1);
+    CHECK(names() == "Body+ Saddle+ Sword+ Linen*+ " && calm().rgba == whole.rgba);
+    press(2, 2);   // it alone, but for what is worn under everything
+    CHECK(names() == "Body- Saddle- Sword+ Linen*+ " && count(calm(), 0) < 20);
+    press(2, 2);
+    CHECK(names() == "Body+ Saddle+ Sword+ Linen*+ ");
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, true);
+    press(0);
+    CHECK(names() == "Body+ Saddle- Sword- Linen*+ ");
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, false);
+    press(2);   // from what is seen now
+    CHECK(names() == "Body+ Saddle- Sword+ Linen*+ ");
+    press(3);   // it has no switch
+    CHECK(names() == "Body+ Saddle- Sword+ Linen*+ ");
+    press(99);   // show all
+    CHECK(names() == "Body+ Saddle+ Sword+ Linen*+ ");
+
+    // in every way to see it: nothing of the hidden one stays, neither its shadow nor an older picture
+    for (const auto mode : {Mode::Textured, Mode::Clay, Mode::Wire, Mode::Uv, Mode::Render, Mode::Cinematic}) {
+        app.show_mode(mode);
+        app.hide_pieces({});
+        const auto before = calm();
+        app.hide_pieces({"sword"});
+        const auto after = calm();
+        app.view().camera.yaw += .5f;   // elsewhere and back: made anew
+        calm();
+        app.view().camera.yaw -= .5f;
+        const auto anew = calm();
+        int left = 0, gone = 0;
+        for (int i = 0; i < after.width * after.height; ++i) {
+            const auto of = [&](const Picture& p) { const auto* c = &p.rgba[std::size_t(i) * 4]; return Pixel{c[0], c[1], c[2]}; };
+            left += apart(of(after), of(anew)) > 12;
+            gone += apart(of(after), of(before)) > 12;
+        }
+        std::printf("mode %d: %d points of the piece, %d that stayed\n", static_cast<int>(mode), gone, left);
+        CHECK(left < 30 && (gone > 300 || mode == Mode::Uv));   // the maps of all blocks lie on each other
+        if (mode != Mode::Uv && mode != Mode::Clay && mode != Mode::Wire) CHECK(count(after, 1) < count(before, 1) / 10 + 50 || mode == Mode::Render);   // out of doors there is grass
+    }
+    app.show_mode(Mode::Textured);
+
+    // a clip goes on
+    app.view().clip = 0;
+    app.playing = true;
+    const float then = app.view().time;
+    for (int i = 0; i < 10; ++i) hand.frame(.03f);
+    CHECK(app.view().time != then && names() == "Body+ Saddle+ Sword- Linen*+ " && count(r.read_back(r.drawn()), 1) < 20);
+
+    // a newer file of the same model, one that has lost the piece, another model, and back
+    app.hide_pieces({"Saddle", "Sword"});
+    list("two.glb");
+    app.read_index();
+    hand.settle();
+    CHECK(names() == "Body+ Saddle- Linen*+ " && count(calm(), 2) < 20);
+    list("one.glb");
+    app.read_index();
+    hand.settle();
+    CHECK(names() == "Body+ Saddle- Sword- Linen*+ ");
+    app.open("Creatures/Demons/Second");
+    hand.settle();
+    CHECK(names() == "Body+ Saddle+ Sword+ Linen*+ ");
+    app.open("Creatures/Demons/First");
+    hand.settle();
+    CHECK(names() == "Body+ Saddle- Sword- Linen*+ ");
+
+    // names from the table beside the model, and what a session shows
+    write(root / "Creatures/Demons/First/Docs/pieces.json", R"({"pieces": {"Tack": ["Iron", "Leather"], "Gear": ["preview_Sword"]}, "always": ["Gear"]})");
+    CHECK(app.hide_pieces({"tack"}).empty() && names() == "Body+ Tack- Gear*+ Linen*+ ");
+    CHECK(!app.hide_pieces({"Linen"}).empty() && !app.hide_pieces({"Hat"}).empty() && names() == "Body+ Tack+ Gear*+ Linen*+ ");
+    write(root / "show.json", json{{"format", "uz.show/1"}, {"id", 8}, {"model", "Creatures/Demons/First"}, {"words", "bare"}, {"only", "Body"}, {"until", 200}}.dump());
+    const auto pointed = read_pointed(root / "show.json", 100);
+    CHECK(pointed && pointed->only == "Body" && pointed->hide.empty());
+    app.take_pointed(pointed);
+    hand.settle();
+    app.take_pointed(pointed);
+    CHECK(names() == "Body+ Tack- Gear*+ Linen*+ ");
+    }
+    App next(root, nullptr, 1);   // a new start shows everything
+    next.read_index();
+    next.open("Creatures/Demons/First");
+    Hand other(next);
+    other.settle();
+    CHECK(next.pieces().size() == 4 && std::all_of(next.pieces().begin(), next.pieces().end(), [&](const Piece& p) { return next.shows_piece(p); }));
+}
+
 void test_icons(const fs::path& work) {   // every one stays on its grid at every scaling, none is empty, no two are alike; icons.png shows them all with their names
     constexpr int kAll = static_cast<int>(Icon::Count), kAcross = 8, kWide = 190, kHigh = 150, kRows = (kAll + kAcross - 1) / kAcross;
     constexpr ImU32 ground = IM_COL32(0x36, 0x37, 0x3a, 255), ink = IM_COL32(255, 255, 255, 255);
@@ -3745,7 +3888,7 @@ int main(int count, char** list) {
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
     const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
-                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
+                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;
         const int before = failures;

@@ -64,7 +64,7 @@ std::optional<Pointed> read_pointed(const std::filesystem::path& file, double no
         const auto j = nlohmann::json::parse(in);
         if (j.at("format") != "uz.show/1" || now > j.at("until").get<double>()) return {};
         Pointed out{j.at("id"), j.at("model"), j.value("mode", std::string()), j.value("clip", std::string()), j.value("words", std::string()), j.value("note", std::string()),
-                    j.value("eye", std::vector<float>{}), j.value("time", -1.f)};
+                    j.value("eye", std::vector<float>{}), j.value("time", -1.f), j.value("hide", std::vector<std::string>{}), j.value("only", std::string())};
         if (!out.eye.empty() && out.eye.size() != 3 && out.eye.size() != 6) return {};
         return out;
     } catch (const nlohmann::json::exception&) { return {}; }   // it is being written: the next look has it

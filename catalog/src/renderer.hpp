@@ -2,6 +2,7 @@
 #pragma once
 #include "cloth.hpp"
 #include "gpu.hpp"
+#include "pieces.hpp"
 
 #include <memory>
 #include <optional>
@@ -44,6 +45,7 @@ struct View {
     int clip = -1;
     float time = 0;
     int only = -1;                              // one draw of a scene without the others
+    Hidden hidden;                              // draws of a model that are left out (pieces.hpp), in everything that is drawn of it
     float uv_zoom = 1;                          // UV layout: 1 fits the picture, around uv_centre
     DirectX::XMFLOAT2 uv_centre{.5f, .5f};
     Weather weather = Weather::Sun;             // of Mode::Render
@@ -53,11 +55,16 @@ struct View {
     float wind = 0;                             // metres a second, on that cloth
     unsigned cloth_state = 0;                   // set by move_cloth() and settle_cloth(): another number, another picture
     bool operator==(const View& o) const {
-        return camera == o.camera && mode == o.mode && maps == o.maps && skeleton == o.skeleton && grid == o.grid && backdrop == o.backdrop && clip == o.clip && time == o.time && only == o.only &&
+        return camera == o.camera && mode == o.mode && maps == o.maps && skeleton == o.skeleton && grid == o.grid && backdrop == o.backdrop && clip == o.clip && time == o.time && only == o.only && hidden == o.hidden &&
                uv_zoom == o.uv_zoom && uv_centre.x == o.uv_centre.x && uv_centre.y == o.uv_centre.y && weather == o.weather && sun == o.sun && sun_from == o.sun_from && photo == o.photo &&
                cloth == o.cloth && cloth_state == o.cloth_state;
     }
 };
+
+inline bool left_out(const Hidden& hidden, const Mesh& mesh, const Draw& draw) {
+    const auto at = static_cast<std::size_t>(&draw - mesh.draws.data());
+    return at < hidden.size() && hidden[at];
+}
 
 struct Texture {
     gpu::Ref<gpu::Texture> texture;
@@ -207,6 +214,7 @@ private:
         Box box;                      // of the model in the open clip, for the maps of its shadows
         int box_clip = -2, box_only = -2;
         unsigned box_maps = 0;
+        Hidden hidden;
         int left = kSides, next = 0, ready = 0;   // sides of the sky: still to be drawn for this pose; which is next; how many can be used
         bool sun_drawn = false;
         DirectX::XMFLOAT2 planes{0, 0};   // the nearest and the farthest that the last picture shows
@@ -292,6 +300,7 @@ private:
     std::unique_ptr<Wardrobe> wardrobe_;   // only for a model with cloth
     gpu::Ref<gpu::Buffer> dressed_;    // its vertices, where they are now
     DirectX::XMFLOAT4 shadow_key_{0, 0, 0, 0};
+    Hidden shadow_hidden_, uv_hidden_;
     DirectX::XMFLOAT4X4 light_{};
     DirectX::XMFLOAT4 floor_{0, 0, 0, 0};
     std::unique_ptr<Day> day_;

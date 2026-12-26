@@ -11,6 +11,7 @@ enum class Icon {
     Skeleton, Grid, Cloth, Follow, Feet, Way,       // what is shown with it
     Play, Pause, Speed, Sound, Muted,
     Return, Controls, FullScreen, Photograph, Edit, Done,
+    Pieces, Shown, Hidden,                          // what the model is made of; the eye of one of them, open and closed
     Count
 };
 const char* name_of(Icon icon);

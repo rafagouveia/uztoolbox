@@ -607,11 +607,16 @@ void App::toolbar(ImVec2 at, float width, float height) {
         ImGui::PopFont();
         ImGui::SameLine(0, px(10));
         const bool live = on_model() && live_work();
-        const float room = ImGui::GetContentRegionAvail().x, wide = live ? px(44) : 0;
+        const bool parts = on_model() && has_pieces();
+        const float room = ImGui::GetContentRegionAvail().x, wide = (live ? px(44) : 0) + (parts ? px(44) : 0);
         const float left = ImGui::GetCursorPosX();
         ImGui::TextDisabled("%s", clipped(facts, room - wide).c_str());
-        if (live) {
+        if (parts) {
             ImGui::SameLine(left + room - wide + px(8));
+            pieces_switch();
+        }
+        if (live) {
+            ImGui::SameLine(left + room - px(36));
             work_switch();
         }
         ImGui::End();
@@ -649,6 +654,10 @@ void App::toolbar(ImVec2 at, float width, float height) {
         }
         beside();
         if (icon_switch({Icon::Grid, "grid"}, view_.grid)) view_.grid = !view_.grid;
+    }
+    if (has_pieces()) {
+        beside();
+        pieces_switch();
     }
     if (live_work()) {
         beside();
@@ -772,6 +781,7 @@ void App::middle(ImVec2 at, ImVec2 size) {
             if ((ImGui::IsItemActive() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) || (ImGui::IsItemHovered() && io.MouseWheel != 0)) touch_work();
         }
         view_.maps = MapAll & ~maps_off_;
+        if (model_changed_) list_pieces();
         View now = view_;
         now.mode = mode();
         renderer_.stand(now);
@@ -792,6 +802,7 @@ void App::middle(ImVec2 at, ImVec2 size) {
     std::string note = keeping_ ? "the picture is being made in 4K\xe2\x80\xa6" : status_;
     if (note.empty() && builder_.running() && building_key_ == shown_.key && !shown_.key.empty()) note = "a new version is being prepared\xe2\x80\xa6";
     if (!note.empty()) GetWindowDrawList()->AddText({at.x + px(12), at.y + px(in_scene() && !in_render() ? 42.f : 8.f)}, kAccent, note.c_str());
+    piece_list({at.x, at.y + (note.empty() ? 0 : px(24))}, size);
     ImGui::End();
 }
 
@@ -1001,6 +1012,7 @@ void App::counts(ImVec2 at, float width) {
     lines.push_back(thousands(level_ || own || !of.triangles ? here : of.triangles) + " triangles");
     if (!level_ && !own && shown_.reduced && here < of.triangles) lines.back() += " (" + shortened(here) + " on screen)";
     lines.push_back(thousands(level_ ? static_cast<std::int64_t>(level_points_) : own ? static_cast<std::int64_t>(own_points_) : of.vertices ? of.vertices : static_cast<std::int64_t>(model.vertices.size())) + " vertices");
+    count_pieces(lines[0], lines[1]);
     lines.push_back(!drawing ? "idle" : pace_ > 0 ? std::to_string(std::lround(pace_)) + " fps" : "\xe2\x80\xa6 fps");
     if (const double ms = renderer_.frame_ms(); ms > 0) {
         char text[24];

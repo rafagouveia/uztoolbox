@@ -444,7 +444,7 @@ void App::show(const Entry& entry, const Listed& model, bool keep) {
     shown_time_ = model.time;
     const int request = ++load_;
     status_ = shown_file_.empty() ? "The first preview of this model is being prepared." : keep ? "" : "loading...";
-    if (window_) SetWindowTextW(window_, (wide(entry.name).wstring() + L" - Catalogue").c_str());
+    if (window_) SetWindowTextW(window_, (L"UzCatalog - " + wide(entry.name).wstring()).c_str());
     wake();
     if (model.glb.empty() && !model.steps.empty()) status_.clear();   // its steps are shown, not one picture
     if (shown_file_.empty() || (model.glb.empty() && !model.steps.empty())) {
@@ -909,6 +909,7 @@ void App::take_pointed(std::optional<Pointed> pointed) {
         work_.to = to;
         work_.way = 0;
     }
+    if (!aimed_->hide.empty() || !aimed_->only.empty()) status_ = hide_pieces(aimed_->hide, aimed_->only);
     if (window_) FlashWindow(window_, TRUE);   // it does not come to the front by itself
     wake();
 }
@@ -1450,7 +1451,7 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
         AdjustWindowRectExForDpi(&at, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem());
     }
     Shell shell;
-    shell.window = CreateWindowExW(0, name, L"Catalogue", WS_OVERLAPPEDWINDOW, at.left, at.top, at.right - at.left, at.bottom - at.top, nullptr, nullptr, instance, nullptr);
+    shell.window = CreateWindowExW(0, name, L"UzCatalog", WS_OVERLAPPEDWINDOW, at.left, at.top, at.right - at.left, at.bottom - at.top, nullptr, nullptr, instance, nullptr);
     if (!shell.window) throw std::runtime_error("the window could not be made");
     const BOOL dark = TRUE;
     DwmSetWindowAttribute(shell.window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);

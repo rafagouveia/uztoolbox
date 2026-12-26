@@ -31,6 +31,8 @@ struct Pointed {
     std::string model, mode, clip, words, note;   // words and note are written over the picture
     std::vector<float> eye;              // yaw, pitch, zoom[, x, y, z], as --eye; empty: the camera stays
     float time = -1;                     // the clip stands still at this moment; less than 0: it plays
+    std::vector<std::string> hide;       // pieces of the model (pieces.hpp); empty, as `only`: what the owner has chosen stays
+    std::string only;
 };
 std::optional<Pointed> read_pointed(const std::filesystem::path& file, double now);   // none: nothing is shown, or its time is over
 

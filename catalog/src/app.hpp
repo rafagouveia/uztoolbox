@@ -187,6 +187,12 @@ public:
     Tempo& tempo() { return tempo_; }            // of the drawing thread
     void take_pointed(std::optional<Pointed> pointed);   // opens what a session shows, then its camera goes there; asked once a second
     bool pointed_at() const { return aimed_ && !aiming_; }
+    // ---- the pieces of the open model (app_pieces.cpp)
+    bool has_pieces() const { return pieces_.size() > 1; }
+    const std::vector<Piece>& pieces() const { return pieces_; }
+    bool shows_piece(const Piece& piece) const;
+    std::string hide_pieces(const std::vector<std::string>& names, const std::string& only = {});   // these and no others; empty: every name was found
+    ImVec2 piece_at(std::size_t i) const { return i < piece_at_.size() ? piece_at_[i] : all_at_; }    // where its row lies, else the one that shows all
     void pretend(std::vector<Job> jobs) { pretended_ = std::move(jobs); look_at_ = 0; }   // these are at work, whatever the notes say: to measure it
 
 private:
@@ -272,6 +278,13 @@ private:
     void renew_set();
     void fly(const Lens& to);
     void gallery(ImVec2 at, ImVec2 size, const std::vector<Shot>& pictures);   // all at once, as large as they fit
+    const PieceChoice& piece_choice() const;
+    void list_pieces();                          // of what is on the card now, and what of it is left out
+    void choose_pieces(PieceChoice choice);
+    void press_piece(const std::string& name, bool twice, bool alone);
+    void pieces_switch();
+    void piece_list(ImVec2 at, ImVec2 size);
+    void count_pieces(std::string& triangles, std::string& vertices) const;   // while one is hidden
     void counts(ImVec2 at, float width);         // over the model: its triangles and vertices, the pace, the levels of detail
     void texture_window();
     bool group_title(const std::string& group, const std::vector<const Entry*>& shown);
@@ -325,6 +338,13 @@ private:
     std::atomic<int> load_{0};                   // the newest request; older ones stop
     std::string status_;
 
+    std::vector<Piece> pieces_;
+    std::map<std::string, PieceChoice> choices_;   // by model, until the program ends: a newer version of it is opened with the same ones hidden
+    PieceChoice before_click_;
+    std::string clicked_;
+    std::vector<ImVec2> piece_at_;
+    ImVec2 all_at_{};
+    bool pieces_open_ = true;
     View view_, drawn_view_;
     gpu::View* drawn_ = nullptr;
     int drawn_width_ = 0, drawn_height_ = 0;

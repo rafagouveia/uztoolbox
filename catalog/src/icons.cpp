@@ -3,6 +3,7 @@
 #include "ui_parts.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <initializer_list>
 #include <iterator>
@@ -240,6 +241,20 @@ void paint(const Pen& p, Icon icon) {
         p.lines({{10.7f, 5.1f}, {13.9f, 8.3f}}, false);
         break;
     case Icon::Done: p.lines({{3, 10}, {7.6f, 14.6f}, {16.5f, 4.8f}}, false, 2); break;
+    case Icon::Pieces:   // three plates that lie over each other
+        p.shape({{9.5f, 1.6f}, {17.5f, 5.8f}, {9.5f, 10}, {1.5f, 5.8f}});
+        p.lines({{1.5f, 9.8f}, {9.5f, 14}, {17.5f, 9.8f}}, false);
+        p.lines({{1.5f, 13.4f}, {9.5f, 17.6f}, {17.5f, 13.4f}}, false);
+        break;
+    case Icon::Shown:
+        p.arc(9.5f, 15.6f, 10.2f, 217, 323);
+        p.arc(9.5f, 3.4f, 10.2f, 37, 143);
+        p.dot(9.5f, 9.5f, 2.9f);
+        break;
+    case Icon::Hidden:   // the lid is down
+        p.arc(9.5f, 1.8f, 10.2f, 33, 147);
+        for (const auto& [x, y, to_x, to_y] : {std::array{4.6f, 10.6f, 2.9f, 13.6f}, {9.5f, 12, 9.5f, 15.6f}, {14.4f, 10.6f, 16.1f, 13.6f}}) p.lines({{x, y}, {to_x, to_y}}, false);
+        break;
     case Icon::Count: break;
     }
 }
@@ -276,7 +291,7 @@ bool pressed(const Choice& what, ImU32 ground, ImU32 ink, bool filled) {
 const char* name_of(Icon icon) {
     static const char* const names[] = {"textured", "clay", "wire", "UV", "render", "cinematic", "front", "three quarters", "side", "back", "above", "sun", "evening", "overcast",
                                         "skeleton", "grid", "cloth", "follow", "feet", "way", "play", "pause", "speed", "sound", "muted",
-                                        "back to the view", "controls", "full screen", "take a picture", "change the scene", "done"};
+                                        "back to the view", "controls", "full screen", "take a picture", "change the scene", "done", "pieces", "shown", "hidden"};
     static_assert(std::size(names) == static_cast<std::size_t>(Icon::Count));
     return names[static_cast<int>(icon)];
 }

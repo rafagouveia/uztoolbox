@@ -247,6 +247,12 @@ gpu::View* Renderer::draw_day(const View& asked, int full_width, int full_height
         day.ready = day.next = 0;
         day.sun_drawn = false;
     }
+    if (view.hidden != day.hidden) {   // what is hidden throws no shadow; the maps lie where they lay
+        day.hidden = view.hidden;
+        day.left = kSides;
+        day.ready = day.next = 0;
+        day.sun_drawn = false;
+    }
     pose(view);
 
     const Air& air = kAir[static_cast<int>(view.weather)];

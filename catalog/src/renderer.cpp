@@ -340,7 +340,7 @@ bool Renderer::lights_skin(const Material& m) const { return m.skin && (m.all_sk
 
 bool Renderer::spreads(const View& view) const {
     if (!skin_spreads || !painted_ || !painted(view.mode) || !(view.maps & MapColor)) return false;
-    return std::any_of(model_.draws.begin(), model_.draws.end(), [&](const auto& d) { return (view.only < 0 || d.object == view.only) && lights_skin(model_.materials[d.material]) && model_.materials[d.material].base >= 0; });
+    return std::any_of(model_.draws.begin(), model_.draws.end(), [&](const auto& d) { return (view.only < 0 || d.object == view.only) && !left_out(view.hidden, model_, d) && lights_skin(model_.materials[d.material]) && model_.materials[d.material].base >= 0; });
 }
 
 // The light that goes into the skin, into a picture of its own, then spread across and down. The constants of the picture are in frame_ already.
@@ -390,7 +390,7 @@ void Renderer::draw_model(unsigned pass, const View& view) {
     context_->vertex_shader(day ? sunny_.model : pass == PassLit || pass == PassUnder || pass == PassOver || pass == PassOpen ? vs_lit_ : vs_depth_);
     context_->resources(0, {bones_view_});
     for (const auto& d : model_.draws) {
-        if (view.only >= 0 && d.object != view.only) continue;
+        if ((view.only >= 0 && d.object != view.only) || left_out(view.hidden, model_, d)) continue;
         const auto& m = model_.materials[d.material];
         if ((pass == PassUnder || pass == PassThin) && (!lights_skin(m) || m.base < 0)) continue;
         if (m.blended ? pass != PassOver && pass != PassWire : pass == PassOver) continue;
@@ -597,16 +597,18 @@ void Renderer::draw_lines(const std::vector<XMFLOAT3>& points, const XMFLOAT4& c
 }
 
 void Renderer::draw_uv(const View& view, int width, int height) {
-    if (!uv_edges_) {   // every edge once, for the whole model
+    if (!uv_edges_ || view.hidden != uv_hidden_) {   // every edge once, for the whole model
         std::vector<std::uint32_t> edges;
         std::unordered_set<std::uint64_t> seen;
         seen.reserve(model_.indices.size());
         for (const auto& d : model_.draws)
-            for (std::uint32_t i = 0; i < d.index_count; ++i) {
+            for (std::uint32_t i = 0; i < d.index_count && !left_out(view.hidden, model_, d); ++i) {
                 const auto a = d.base_vertex + model_.indices[d.first_index + i], b = d.base_vertex + model_.indices[d.first_index + (i % 3 == 2 ? i - 2 : i + 1)];
                 if (seen.insert(std::uint64_t{std::min(a, b)} << 32 | std::max(a, b)).second) { edges.push_back(a); edges.push_back(b); }
             }
+        uv_hidden_ = view.hidden;
         uv_edge_count_ = static_cast<unsigned>(edges.size());
+        if (edges.empty()) edges.push_back(0);   // a buffer has at least one number
         uv_edges_ = device_->buffer(edges.size() * 4, uz::RHIBufferUsage::IndexBuffer, edges.data());
     }
     const float side = std::max(64.f, std::min(width, height) - 30.f) * view.uv_zoom;
@@ -709,9 +711,10 @@ gpu::View* Renderer::draw(const View& view, int full_width, int full_height, flo
     if (model) {
         pose(view);
         const XMFLOAT4 key{view.camera.yaw, view.camera.pitch, static_cast<float>(view.only), static_cast<float>(1 + (view.mode == Mode::Clay) * 64 + (view.maps & MapColor))};
-        if (lit && std::memcmp(&key, &shadow_key_, sizeof key)) {
+        if (lit && (std::memcmp(&key, &shadow_key_, sizeof key) || view.hidden != shadow_hidden_)) {
             draw_shadows(view);
             shadow_key_ = key;
+            shadow_hidden_ = view.hidden;
         }
     }
     lap("shadows");
