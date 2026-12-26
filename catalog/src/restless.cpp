@@ -45,7 +45,7 @@ Restless be_restless(App& app, int steps, unsigned seed, const std::function<voi
         case 10: app.show_level(of(app.shown().lods.size() + 1)); break;
         case 11: case 12: if (app.in_scene()) app.show_object(of(m->objects.size() + 1) - 1); break;
         case 13: { constexpr const char* looks[] = {"High", "Low", "Painted", "Render"}; app.show_look(looks[of(4)]); break; }
-        case 14: case 15: app.show_mode(static_cast<Mode>(of(5))); break;
+        case 14: case 15: app.show_mode(static_cast<Mode>(of(6))); break;
         case 16: if (m && !m->clips.empty()) { app.view().clip = of(m->clips.size() + 1) - 1; app.view().time = 0; app.playing = of(2) != 0; } break;
         case 17: app.read_index(true); ++out.lists; break;
         case 18: app.show_area(kAreas[of(std::size(kAreas))]); break;

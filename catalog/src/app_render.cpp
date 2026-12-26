@@ -1,6 +1,7 @@
 // The tab Render: a scene that is lit like a photograph (asset.extras.photo), drawn live in the mode Render over the whole middle of the window. One walks through it, a click on a photograph
 // flies the camera to where it was taken, and what is seen can be kept as a picture in 4K.
 #include "app.hpp"
+#include "icons.hpp"
 #include "ui_parts.hpp"
 
 #include <nlohmann/json.hpp>
@@ -294,21 +295,14 @@ void App::render_view(ImVec2 at, ImVec2 size) {
 }
 
 void App::render_bar() {
-    const float names = ImGui::CalcTextSize("back to the viewshow the controlsfull screenkeep a picture in 4K").x + 8 * ImGui::GetStyle().FramePadding.x + px(24);
-    const bool room = ImGui::GetContentRegionAvail().x >= names;   // a narrow window gets the short names, so that the last button stays whole
-    if (ImGui::Button(room ? "back to the view###back" : "back###back") && seen_ >= 0) look_from(seen_);
-    ImGui::SameLine(0, px(8));
-    if (ImGui::Button(!room ? "controls###panel" : panel_ ? "hide the controls###panel" : "show the controls###panel")) show_sides(list_, !panel_);
-    ImGui::SetItemTooltip("The key H, or F3 as in every tab.");
-    ImGui::SameLine(0, px(8));
-    if (ImGui::Button("full screen")) full_screen(true);
-    ImGui::SetItemTooltip("The key F; escape leads back.");
-    ImGui::SameLine(0, px(8));
-    ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
-    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0x26, 0x24, 0x1e, 255));
-    if (ImGui::Button(room ? "keep a picture in 4K###keep" : "keep in 4K###keep")) keeping_ = 3;
-    ImGui::PopStyleColor(2);
-    ImGui::SetItemTooltip("3840 \xc3\x97 2160, as it is seen here: %s", shown_path(pictures_folder()).c_str());
+    if (icon_button({Icon::Return, "back to the view"}) && seen_ >= 0) look_from(seen_);
+    ImGui::SameLine(0, px(12));
+    if (icon_switch({Icon::Controls, "controls", "The key H, or F3 as in every tab."}, panel_)) show_sides(list_, !panel_);
+    ImGui::SameLine(0, px(3));
+    if (icon_button({Icon::FullScreen, "full screen", "The key F; escape leads back."})) full_screen(true);
+    ImGui::SameLine(0, px(12));
+    const auto where = "3840 \xc3\x97 2160, as it is seen here: " + shown_path(pictures_folder());
+    if (icon_button({Icon::Photograph, "keep a picture in 4K", where.c_str()}, true)) keeping_ = 3;
 }
 
 std::string App::shown_path(const std::filesystem::path& file) const {

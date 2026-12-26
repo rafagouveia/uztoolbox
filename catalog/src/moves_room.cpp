@@ -1,4 +1,5 @@
 #include "moves_room.hpp"
+#include "icons.hpp"
 #include "ui_parts.hpp"
 
 #include <imgui_internal.h>
@@ -30,14 +31,6 @@ const std::pair<const char*, int> kKeys[] = {{"shift", VK_SHIFT}, {"ctrl", VK_CO
 const std::pair<const char*, WORD> kPad[] = {{"pad a", XINPUT_GAMEPAD_A}, {"pad b", XINPUT_GAMEPAD_B}, {"pad x", XINPUT_GAMEPAD_X}, {"pad y", XINPUT_GAMEPAD_Y}, {"pad lb", XINPUT_GAMEPAD_LEFT_SHOULDER},
                                              {"pad rb", XINPUT_GAMEPAD_RIGHT_SHOULDER}, {"pad ls", XINPUT_GAMEPAD_LEFT_THUMB}, {"pad rs", XINPUT_GAMEPAD_RIGHT_THUMB}, {"pad start", XINPUT_GAMEPAD_START},
                                              {"pad back", XINPUT_GAMEPAD_BACK}, {"pad up", XINPUT_GAMEPAD_DPAD_UP}, {"pad down", XINPUT_GAMEPAD_DPAD_DOWN}, {"pad left", XINPUT_GAMEPAD_DPAD_LEFT}, {"pad right", XINPUT_GAMEPAD_DPAD_RIGHT}};
-
-bool toggle(const char* name, bool on) {   // true: pressed
-    ImGui::PushStyleColor(ImGuiCol_Button, on ? kSelected : kRaised);
-    ImGui::PushStyleColor(ImGuiCol_Text, on ? kAccent : kDim);
-    const bool pressed = ImGui::Button(name);
-    ImGui::PopStyleColor(2);
-    return pressed;
-}
 
 }  // namespace
 
@@ -365,8 +358,9 @@ void MovesRoom::middle(ImVec2 at, ImVec2 size, float bar) {
 }
 
 void MovesRoom::toolbar(ImVec2 at, float width, float height) {
+    const BarStyle style;
     column("moves toolbar", at, {width, height}, ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::SetCursorPosY((height - ImGui::GetFrameHeight()) / 2);
+    ImGui::SetCursorPosY(std::floor((height - ImGui::GetFrameHeight()) / 2));
     GetWindowDrawList()->AddLine({at.x, at.y + height - 1}, {at.x + width, at.y + height - 1}, kLine);
     static const char* const modes[] = {"clip", "game"};
     if (const int to = segments("mode", modes, 2, static_cast<int>(mode_)); to >= 0) { mode_ = static_cast<Mode>(to); if (mode_ == Mode::Clip) hold_mouse(false); }
@@ -375,26 +369,27 @@ void MovesRoom::toolbar(ImVec2 at, float width, float height) {
         static const char* const ways[] = {"in place", "root motion"};
         if (const int to = segments("ways", ways, 2, on_its_way_); to >= 0) { on_its_way_ = to == 1; at_ = 0; }
         ImGui::SameLine(0, px(18));
-        static const char* const sides[] = {"front", "quarter", "side", "back", "above"};
-        if (const int side = segments("side", sides, 5, -1); side >= 0) {
+        static constexpr Choice sides[] = {{Icon::Front, "front"}, {Icon::Quarter, "three quarters"}, {Icon::Side, "side"}, {Icon::Back, "back"}, {Icon::Above, "above"}};
+        if (const int side = icon_segments("side", sides, 5, -1); side >= 0) {
             yaw_ = std::array{0.f, .7f, kRound / 4, kRound / 2, 0.f}[side];
             pitch_ = side == 4 ? 1.45f : .12f;
         }
         ImGui::SameLine(0, px(18));
-        if (on_its_way_) { if (toggle("follow", follow_)) follow_ = !follow_; ImGui::SameLine(0, px(3)); if (toggle("way", way_)) way_ = !way_; ImGui::SameLine(0, px(3)); }
+        if (on_its_way_) { if (icon_switch({Icon::Follow, "follow", "The camera goes with the body."}, follow_)) follow_ = !follow_; ImGui::SameLine(0, px(3)); if (icon_switch({Icon::Way, "way", "Draws the line on the ground that the body walks along."}, way_)) way_ = !way_; ImGui::SameLine(0, px(3)); }
     }
-    if (toggle("feet", feet_)) feet_ = !feet_;
+    if (icon_switch({Icon::Feet, "feet", "Marks each foot while it carries the body."}, feet_)) feet_ = !feet_;
     ImGui::SameLine(0, px(3));
-    if (toggle("skeleton", bones_)) bones_ = !bones_;
+    if (icon_switch({Icon::Skeleton, "skeleton"}, bones_)) bones_ = !bones_;
     ImGui::End();
 }
 
 void MovesRoom::bottom(ImVec2 at, float width, float height) {
+    const BarStyle style;
     column("moves bottom", at, {width, height}, ImGuiWindowFlags_NoScrollWithMouse);
     GetWindowDrawList()->AddLine(at, {at.x + width, at.y}, kLine);
-    ImGui::SetCursorPosY((height - ImGui::GetFrameHeight()) / 2);
+    ImGui::SetCursorPosY(std::ceil((height - ImGui::GetFrameHeight()) / 2));
     const auto& clip = library_->moves.clips[clip_];
-    if (ImGui::Button(playing_ ? "pause" : "play", {px(58), 0}) || (ImGui::IsKeyPressed(ImGuiKey_Space, false) && !ImGui::GetIO().WantTextInput)) playing_ = !playing_;
+    if (icon_button(playing_ ? Choice{Icon::Pause, "pause", "The space bar."} : Choice{Icon::Play, "play", "The space bar."}) || (ImGui::IsKeyPressed(ImGuiKey_Space, false) && !ImGui::GetIO().WantTextInput)) playing_ = !playing_;
     ImGui::SameLine();
     static const char* const speeds[] = {"25%", "50%", "100%"};
     static constexpr float values[] = {.25f, .5f, 1};

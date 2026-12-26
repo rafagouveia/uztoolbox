@@ -20,6 +20,7 @@ PICTURES = {
     "studio-feathers": ["--model", "Animals/Farm Hen"],
     "studio-backdrop": ["--model", OX, "--backdrop"],
     "clay": ["--model", GOAT, "--mode", "clay"],
+    "cinematic": ["--model", GOAT, "--mode", "cinematic"],
     "wire": ["--model", "Demons/Abyssal Broodling", "--mode", "wire"],
     "uv": ["--model", "Demons/Abyssal Broodling", "--mode", "uv"],
     "skeleton": ["--model", "Demons/Abyssal Lasher", "--skeleton"],

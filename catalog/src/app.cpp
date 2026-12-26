@@ -35,7 +35,7 @@ std::filesystem::file_time_type stamp(const std::filesystem::path& file) {
     return none ? std::filesystem::file_time_type{} : time;
 }
 
-constexpr const char *kTabs[] = {"model", "process", "screenshots", "render"}, *kModes[] = {"textured", "clay", "wire", "uv", "render"};
+constexpr const char *kTabs[] = {"model", "process", "screenshots", "render"}, *kModes[] = {"textured", "clay", "wire", "uv", "render", "cinematic"};
 
 }  // namespace
 
@@ -268,7 +268,7 @@ void App::show_sides(bool list, bool panel) {
 
 void App::keep() const {
     if (kept_.empty()) return;
-    nlohmann::json all{{"folded", folded_}, {"list", list_}, {"panel", panel_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"portrait", portrait_on_}};
+    nlohmann::json all{{"folded", folded_}, {"list", list_}, {"panel", panel_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"mode", kModes[static_cast<int>(view_.mode == Mode::Cinematic ? Mode::Cinematic : Mode::Textured)]}};   // the others are for a look in between
     if (IsWindowVisible(window_)) {
         const auto [frame, maximised] = stand();
         all["window"] = {{"frame", {frame.left, frame.top, frame.right, frame.bottom}}, {"maximised", maximised}};
@@ -361,20 +361,6 @@ void App::set_volume(float volume) {
     wake();
 }
 
-void App::light_portrait() {
-    renderer_.studio = portrait_on_ && !in_scene() ? portrait_ : std::nullopt;
-    ++renderer_.studio_changed;
-    relit_ = true;
-}
-
-void App::set_portrait(bool on) {
-    if (on == portrait_on_) return;
-    portrait_on_ = on;
-    light_portrait();
-    keep();
-    wake();
-}
-
 void App::set_upscale(int choice) {
     if (choice == upscale_) return;
     upscale_ = choice;
@@ -392,7 +378,7 @@ void App::remember(const std::filesystem::path& file, bool keep) {
         panel_ = kept.value("panel", panel_);
         set_volume(kept.value("volume", sounds_.volume()));
         work_.on = kept.value("follow", work_.on);
-        portrait_on_ = kept.value("portrait", portrait_on_);
+        if (kept.value("mode", kept.value("portrait", false) ? "cinematic" : "") == std::string("cinematic")) view_.mode = Mode::Cinematic;   // "portrait": the switch it was until 2026-12-26
         const auto name = kept.value("upscale", std::string());
         for (int i = 0; i < static_cast<int>(std::size(kUpscales)); ++i) if (name == kUpscales[i].name) upscale_ = i;
     } catch (const nlohmann::json::exception&) {}   // no file yet: all open
@@ -572,13 +558,8 @@ void App::apply(Model&& model, bool painted, bool keep, std::optional<Renderer::
     renderer_.set_ground(root_ / "Environments/Farm/Concept/Swatches", renderer_.model()->meadow || has_meadow(root_ / "Environments/biomes.json", find(*library_, open_id()).entry));
     stands_ = in_scene() ? stands_of(*renderer_.model()) : Stands{};
     sounds_.open(root_ / wide(entry_id_));
-    portrait_.reset();
-    if (std::error_code none; std::filesystem::exists(root_ / wide(entry_id_) / "portrait.json", none)) {
-        try {
-            portrait_ = read_studio(root_ / wide(entry_id_) / "portrait.json");
-        } catch (const std::exception& e) { fall::note("portrait.json: %s", e.what()); }   // half written, or wrong: the every-day studio does
-    }
-    light_portrait();
+    renderer_.studio = studio_for(entry_id_.empty() ? std::filesystem::path() : root_ / wide(entry_id_));   // for Mode::Cinematic
+    ++renderer_.studio_changed;
     const auto& m = *renderer_.model();
     fall::note("on the card: %zu triangles, %zu draws, %zu materials, %zu clips", static_cast<std::size_t>(m.triangles()), m.draws.size(), m.materials.size(), m.clips.size());
     model_changed_ = true;
@@ -669,21 +650,24 @@ const Look* App::look() const {
         if (l.name == look_ || (!found && l.name == of->look)) found = &l;
         if (l.name == kPainted) painted = &l;
     }
-    return view_.mode == Mode::Render && painted ? painted : found;
+    return (view_.mode == Mode::Render || view_.mode == Mode::Cinematic) && painted ? painted : found;
 }
 
 void App::show_look(const std::string& name) {
     if (alone_ < 0) return;
     if (name == "Render") return show_mode(Mode::Render);
+    if (name == "Cinematic") return show_mode(Mode::Cinematic);
     look_ = name == object_counts(alone_).look ? "" : name;
-    show_mode(view_.mode == Mode::Render ? Mode::Textured : view_.mode);
+    show_mode(view_.mode == Mode::Render || view_.mode == Mode::Cinematic ? Mode::Textured : view_.mode);
 }
 
 void App::show_mode(Mode mode) {
     if (mode == Mode::Render && photographed()) return show_tab(Tab::Render);   // it has its own place for that
     if (view_.mode != mode) fall::note("mode %s", kModes[static_cast<int>(mode)]);
+    const bool kept = (view_.mode == Mode::Cinematic) != (mode == Mode::Cinematic);
     view_.mode = mode;
-    bring();   // of a piece alone Mode::Render shows the painted look
+    if (kept) keep();
+    bring();   // of a piece alone Mode::Render and Mode::Cinematic show the painted look
     wake();
 }
 
@@ -900,7 +884,7 @@ void App::take_pointed(std::optional<Pointed> pointed) {
         aiming_ = true;
         if (!opening_ && level_) show_level(0);
         show_tab(Tab::Model);
-        show_mode(aimed_->mode == "clay" ? Mode::Clay : Mode::Textured);
+        show_mode(aimed_->mode == "clay" ? Mode::Clay : aimed_->mode == "cinematic" ? Mode::Cinematic : Mode::Textured);
     }
     if (!aiming_ || opening_ || bringing() || !renderer_.model() || ImGui::IsAnyMouseDown()) return;
     aiming_ = false;
@@ -1418,7 +1402,14 @@ std::optional<Stand> kept_stand(const std::filesystem::path& file) {
     } catch (const nlohmann::json::exception&) { return {}; }
 }
 
-int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::pair<int, int> wanted_size, const std::string& wanted_clip) {
+void stand_at(Camera& c, const std::vector<float>& eye) {
+    c.yaw = eye.at(0) * 3.14159265f / 180;
+    c.pitch = eye.at(1) * 3.14159265f / 180;
+    c.zoom = eye.at(2);
+    if (eye.size() == 6) c.target = {c.target.x + eye[3], c.target.y + eye[4], c.target.z + eye[5]};
+}
+
+int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::optional<Mode> looks, std::pair<int, int> wanted_size, const std::string& wanted_clip, const std::vector<float>& eye) {
     const bool hidden = hidden_seconds > 0;   // the same program with a window that is never shown, to measure it
     ImGui_ImplWin32_EnableDpiAwareness();
     const auto instance = GetModuleHandleW(nullptr);
@@ -1480,6 +1471,7 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     app.read_index();   // the list of the last run shows at once; the helpers bring it up to date
     try { app.open(wanted.empty() ? last : wanted); } catch (const std::exception&) { app.open(""); }
     if (tab) app.show_tab(*tab);
+    if (looks) app.show_mode(*looks);
     if (!moves.empty()) {
         app.show_area("Players");
         app.show_moves(true);
@@ -1568,6 +1560,7 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
                     app.view().clip = clip;
                     app.view().time = 0;
                 }
+                if (!eye.empty()) stand_at(app.view().camera, eye);
                 begin_phase(names[0]);
             }
         } else if (hidden) {

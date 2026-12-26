@@ -6,16 +6,16 @@
 //             [--light sun|evening|overcast] [--sun DEGREES round the model]    of the mode render
 //             [--side front|quarter|side|back] [--clip NAME] [--time S] [--off colour,normal,orm,ao,glow] [--skeleton]
 //             [--grid] [--backdrop] [--cloth off] [--wind METRES A SECOND] [--film N [--every S]: N pictures of the clip side by side] [--area Creatures|Players|Maps|VFX] [--filter WORDS] [--order newest|name|animations|triangles]
-//             [--texture KIND[:r|g|b]] [--lod N] [--tab model|process|screenshots|render] [--step ID] [--object NAME [--look High|Low|Painted|Render]]
+//             [--texture KIND[:r|g|b]] [--lod N] [--tab model|process|screenshots|render] [--step ID] [--object NAME [--look High|Low|Painted|Render|Cinematic]]
 //             [--shot NAME: the camera of a photograph; without --ui only its set, or its scene] [--edit PIECE: its controls, with that piece chosen]
-//             [--upscale off|quality|balanced|performance]    no window: one picture (the upscale: as it looks while it moves)
+//             [--upscale off|quality|balanced|performance]    [--scaling 1.5: of the interface]    no window: one picture (the upscale: as it looks while it moves)
 //   UzCatalog --screenshot out.png --moves CLIP [--time S] [--root-motion] [--skeleton] [--eye yaw,pitch,metres] [--size]    the animations of the players: the program with that clip
 //   UzCatalog --screenshot out.png --moves game [--keys "w 1.5, w+d 1 90, - 1"] [--set stay=.1,looks=1] [--film N] [--size of one picture]   the game plays these keys (seconds; degrees a second of
 //                                                        the mouse): N pictures side by side, and what was measured; without --film the program as it looks at the end
 //   UzCatalog --check                                    no window: opens every model of the list
 //   UzCatalog --switches N --report out.json [--older DIR] [--hold S]    no window: video memory and time per switch; waits S
 //                                                        seconds on the first model and again on it at the end
-//   UzCatalog --hidden-run S --report out.json [--tour]  the window loop without showing it: frames, CPU and what held up the drawing, playing/idle/minimised;
+//   UzCatalog --hidden-run S --report out.json [--mode M] [--size WxH] [--clip NAME] [--eye yaw,pitch,zoom[,x,y,z]] [--tour]  the window loop without showing it: frames, CPU and what held up the drawing, playing/idle/minimised;
 //                                                        the tour goes on with a sign that turns, a list that is read again, other models and the pictures of their steps
 //   UzCatalog --bench N --report out.json [as for a picture]     no window: what a picture of that view costs on the processor and on the card, over N of them while the camera turns
 //   UzCatalog --restless N [--seed S] [--filter WORDS]   no window: N steps through whatever there is, in any order
@@ -57,7 +57,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
+    static const std::set<std::string> valued{"studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -97,6 +97,18 @@ template <class T> T choose(const std::string& value, const std::vector<std::pai
 }
 
 Tab tab_of(const Arguments& a) { return choose<Tab>(a.get("tab"), {{"model", Tab::Model}, {"process", Tab::Process}, {"screenshots", Tab::Screenshots}, {"render", Tab::Render}}); }
+
+std::vector<float> eye_of(const Arguments& a) {
+    std::istringstream in(a.get("eye"));
+    std::vector<float> v;
+    for (std::string part; std::getline(in, part, ',');) v.push_back(std::stof(part));
+    if (v.size() != 3 && v.size() != 6) throw std::runtime_error("--eye takes yaw,pitch,zoom[,x,y,z]");
+    return v;
+}
+
+Mode mode_of(const Arguments& a, const char* usual) {
+    return choose<Mode>(a.get("mode", usual), {{"textured", Mode::Textured}, {"clay", Mode::Clay}, {"wire", Mode::Wire}, {"uv", Mode::Uv}, {"render", Mode::Render}, {"cinematic", Mode::Cinematic}});
+}
 
 double milliseconds(LONGLONG from) {
     LARGE_INTEGER now, frequency;
@@ -223,15 +235,16 @@ int screenshot(App& app, const Arguments& a) {
         if (a.has("look")) {   // of a piece of a map: its High, its Low, Painted
             app.show_look(a.get("look"));
             settle(app);
-            if (!app.look() || app.look()->name != (a.get("look") == "Render" ? "Painted" : a.get("look")) || !app.on_own_file()) throw std::runtime_error(app.status().empty() ? "this piece has no such look, or its file was not made yet (Pipeline/panel/piece_look.py)" : app.status());
+            if (!app.look() || app.look()->name != (a.get("look") == "Render" || a.get("look") == "Cinematic" ? "Painted" : a.get("look")) || !app.on_own_file()) throw std::runtime_error(app.status().empty() ? "this piece has no such look, or its file was not made yet (Pipeline/panel/piece_look.py)" : app.status());
         }
     }
     auto& view = app.view();
     const auto* model = app.renderer().model();
     if (!model && !a.has("ui")) throw std::runtime_error(app.status().empty() ? "this entry has no 3D model" : app.status());
-    app.show_mode(choose<Mode>(a.get("mode", a.get("look") == "Render" ? "render" : "textured"), {{"textured", Mode::Textured}, {"clay", Mode::Clay}, {"wire", Mode::Wire}, {"uv", Mode::Uv}, {"render", Mode::Render}}));
+    app.show_mode(mode_of(a, a.get("look") == "Render" ? "render" : a.get("look") == "Cinematic" ? "cinematic" : "textured"));
     settle(app);   // of a piece alone it shows another look
     if (view.mode == Mode::Render && !app.can_render()) throw std::runtime_error("this model is not painted yet");
+    if (view.mode == Mode::Cinematic && !app.can_film()) throw std::runtime_error("the cinematic light is for one thing: a creature, or one piece (--object)");
     view.weather = choose<Weather>(a.get("light", "sun"), {{"sun", Weather::Sun}, {"evening", Weather::Evening}, {"overcast", Weather::Overcast}});
     if (a.has("light")) app.weather() = view.weather;
     if (a.has("sun")) view.sun = app.light().sun_turn = std::stof(a.get("sun"));
@@ -250,15 +263,7 @@ int screenshot(App& app, const Arguments& a) {
             return;
         }
         if (!a.has("eye")) return;
-        std::istringstream in(a.get("eye"));
-        std::vector<float> v;
-        for (std::string part; std::getline(in, part, ',');) v.push_back(std::stof(part));
-        if (v.size() != 3 && v.size() != 6) throw std::runtime_error("--eye takes yaw,pitch,zoom[,x,y,z]");
-        auto& c = view.camera;
-        c.yaw = v[0] * 3.14159265f / 180;
-        c.pitch = v[1] * 3.14159265f / 180;
-        c.zoom = v[2];
-        if (v.size() == 6) c.target = {c.target.x + v[3], c.target.y + v[4], c.target.z + v[5]};
+        stand_at(view.camera, eye_of(a));
     };
     view.skeleton = a.has("skeleton");
     view.grid = a.has("grid");
@@ -398,7 +403,7 @@ int restless(App& app, const Arguments& a) {
 }
 
 int without_window(const std::filesystem::path& root, const Arguments& a) {
-    App app(root, nullptr, 1);
+    App app(root, nullptr, std::stof(a.get("scaling", "1")));
     if (!wide(a.get("model")).has_extension()) app.read_index();
     if (a.has("crash-test")) {
         app.open(a.get("model"));
@@ -443,7 +448,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Renderer::wanted.debug = a.has("card-debug") || a.has("card-validate");
         std::pair<int, int> inside{};
         if (const auto s = a.get("size"); a.has("hidden-run") && !s.empty()) inside = {std::stoi(s), std::stoi(s.substr(s.find('x') + 1))};
-        const int code = windowless ? without_window(root, a) : run_window(root, a.get("model"), std::stod(a.get("hidden-run", "0")), wide(a.get("report")), a.has("tab") ? std::optional(tab_of(a)) : std::nullopt, a.get("moves"), a.has("tour"), a.get("crash-test"), inside, a.get("clip"));
+        const int code = windowless ? without_window(root, a) : run_window(root, a.get("model"), std::stod(a.get("hidden-run", "0")), wide(a.get("report")), a.has("tab") ? std::optional(tab_of(a)) : std::nullopt, a.get("moves"), a.has("tour"), a.get("crash-test"), a.has("mode") ? std::optional(mode_of(a, "")) : std::nullopt, inside, a.get("clip"), a.has("eye") ? eye_of(a) : std::vector<float>());
         fall::over();
         return code;
     } catch (const std::exception& e) {

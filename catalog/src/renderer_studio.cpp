@@ -29,7 +29,7 @@ XMFLOAT2 even(int i) {
 }
 
 // Every model without a light of its own stands in this one.
-constexpr const char* kStandard = R"({"rounds": 40, "exposure": 0.66, "hue": 0.5, "around": 0.012, "sheen": 4.0, "blunt": 0.05, "flesh": 1.6, "round": 0.9, "window": 0.3, "bands": [3.0, 2.5, 2.0],
+constexpr const char* kStandard = R"({"rounds": 40, "exposure": 0.66, "hue": 0.5, "around": 0.012, "sheen": 4.0, "blunt": 0.05, "flesh": 1.6, "round": 0.9, "window": 0.3, "bands": [0.8, 2.5, 2.0], "dye": 0.7,
  "middle": [0.215, 0.235, 0.27], "edge": [0.055, 0.065, 0.085],
  "lamps": [
   {"at": [0.76, 0.52, 0.66], "half": [24, 28], "power": 4.6, "count": 4, "colour": [1.0, 0.93, 0.84], "shine": 1.2, "hair": 1.4},

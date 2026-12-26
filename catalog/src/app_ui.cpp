@@ -1,6 +1,7 @@
 // The interface: the tabs across the top; below them the layout of the former web viewer - the list on the left, the model in the
 // middle, its data on the right.
 #include "app.hpp"
+#include "icons.hpp"
 #include "ui_parts.hpp"
 
 #include <imgui_impl_dx11.h>
@@ -556,8 +557,9 @@ void App::list_column(ImVec2 at, ImVec2 size) {
 // ---- middle
 
 void App::toolbar(ImVec2 at, float width, float height) {
+    const BarStyle style;
     column("toolbar", at, {width, height}, ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::SetCursorPosY((height - ImGui::GetFrameHeight()) / 2);
+    ImGui::SetCursorPosY(std::floor((height - ImGui::GetFrameHeight()) / 2));
     GetWindowDrawList()->AddLine({at.x, at.y + height - 1}, {at.x + width, at.y + height - 1}, kLine);
     if ((!shown_.steps.empty() && !shown_.glb.empty()) || photographed()) {
         std::vector<Tab> tabs{Tab::Model};
@@ -597,7 +599,7 @@ void App::toolbar(ImVec2 at, float width, float height) {
         ImGui::PopFont();
         ImGui::SameLine(0, px(10));
         const bool live = on_model() && live_work();
-        const float room = ImGui::GetContentRegionAvail().x, wide = live ? ImGui::CalcTextSize("follow the work").x + ImGui::GetFrameHeight() + px(20) : 0;
+        const float room = ImGui::GetContentRegionAvail().x, wide = live ? px(44) : 0;
         const float left = ImGui::GetCursorPosX();
         ImGui::TextDisabled("%s", clipped(facts, room - wide).c_str());
         if (live) {
@@ -609,48 +611,45 @@ void App::toolbar(ImVec2 at, float width, float height) {
     }
     ImGui::BeginDisabled(!renderer_.model());
     std::vector<Mode> modes{Mode::Textured, Mode::Clay, Mode::Wire};
-    std::vector<const char*> mode_names{"textured", "clay", "wire"};
-    if (!in_scene()) { modes.push_back(Mode::Uv); mode_names.push_back("UV"); }
-    if (can_render()) { modes.push_back(Mode::Render); mode_names.push_back("render"); }
-    static const char* const sides[] = {"front", "\xc2\xbe", "side", "back"};
+    std::vector<Choice> shown{{Icon::Textured, "textured", "The model in its paint, in the studio."}, {Icon::Clay, "clay", "The form alone, without its paint."}, {Icon::Wire, "wire", "Its triangles."}};
+    if (!in_scene()) { modes.push_back(Mode::Uv); shown.push_back({Icon::Uv, "UV", "How the maps lie on it, laid flat."}); }
+    if (can_render()) { modes.push_back(Mode::Render); shown.push_back({Icon::Render, "render", "Out of doors, with a sun and a sky."}); }
+    if (can_film()) { modes.push_back(Mode::Cinematic); shown.push_back({Icon::Cinematic, "cinematic", "Large soft lamps, as for a portrait. At rest it gets softer still."}); }
+    static constexpr Choice sides[] = {{Icon::Front, "front"}, {Icon::Quarter, "three quarters"}, {Icon::Side, "side"}, {Icon::Back, "back"}};
+    const float apart = px(12), together = px(3);   // between two groups; within one
     const auto on = std::find(modes.begin(), modes.end(), mode()) - modes.begin();
-    if (const int m = segments("mode", mode_names.data(), static_cast<int>(modes.size()), static_cast<int>(on)); m >= 0) show_mode(modes[m]);
-    ImGui::SameLine(0, px(14));
-    if (const int s = segments("side", sides, 4, -1); s >= 0) {
+    if (const int m = icon_segments("mode", shown.data(), static_cast<int>(shown.size()), static_cast<int>(on)); m >= 0) show_mode(modes[m]);
+    ImGui::SameLine(0, apart);
+    if (const int s = icon_segments("side", sides, 4, -1); s >= 0) {
         show_side(static_cast<Side>(s));
         touch_work();
     }
+    bool first = true;   // of the switches
+    const auto beside = [&] { ImGui::SameLine(0, first ? apart : together); first = false; };
     if (mode() == Mode::Render) {   // its light; bones and grid belong to the studio
-        static const char* const weathers[] = {"sun", "evening", "overcast"};   // as Weather
-        ImGui::SameLine(0, px(14));
-        if (const int w = segments("weather", weathers, 3, static_cast<int>(view_.weather)); w >= 0) view_.weather = static_cast<Weather>(w);
+        static constexpr Choice weathers[] = {{Icon::Sun, "sun"}, {Icon::Evening, "evening"}, {Icon::Overcast, "overcast"}};   // as Weather
+        ImGui::SameLine(0, apart);
+        if (const int w = icon_segments("weather", weathers, 3, static_cast<int>(view_.weather)); w >= 0) view_.weather = static_cast<Weather>(w);
         ImGui::SameLine(0, px(8));
         ImGui::SetNextItemWidth(px(110));
         ImGui::SliderFloat("##sun", &view_.sun, -180, 180, "%.0f\xc2\xb0", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("Turns the sun round the model.");
-    } else if (!in_portrait()) {
+    } else if (mode() != Mode::Cinematic) {
         if (renderer_.model() && !renderer_.model()->clips.empty()) {
-            ImGui::SameLine(0, px(14));
-            ImGui::Checkbox("skeleton", &view_.skeleton);
+            beside();
+            if (icon_switch({Icon::Skeleton, "skeleton"}, view_.skeleton)) view_.skeleton = !view_.skeleton;
         }
-        ImGui::SameLine(0, px(14));
-        ImGui::Checkbox("grid", &view_.grid);
-    }
-    if (has_portrait() && mode() == Mode::Textured && !in_scene()) {
-        ImGui::SameLine(0, px(14));
-        bool on = portrait_on_;
-        if (ImGui::Checkbox("portrait light", &on)) set_portrait(on);
-        ImGui::SetItemTooltip("Large soft lamps, as for a portrait. Off: the studio all other models are seen in, with skeleton and grid.");
+        beside();
+        if (icon_switch({Icon::Grid, "grid"}, view_.grid)) view_.grid = !view_.grid;
     }
     if (live_work()) {
-        ImGui::SameLine(0, px(14));
+        beside();
         work_switch();
     }
     if (renderer_.cloth()) {
-        ImGui::SameLine(0, px(14));
-        ImGui::Checkbox("cloth", &view_.cloth);
-        ImGui::SetItemTooltip("Off: the cloth hangs on the bones of the clip, as in a far level of detail.");
-        ImGui::SameLine(0, px(8));
+        beside();
+        if (icon_switch({Icon::Cloth, "cloth", "Off: the cloth hangs on the bones of the clip, as in a far level of detail."}, view_.cloth)) view_.cloth = !view_.cloth;
+        ImGui::SameLine(0, together);
         ImGui::SetNextItemWidth(px(110));
         ImGui::BeginDisabled(!view_.cloth);
         ImGui::SliderFloat("##wind", &view_.wind, 0, 12, "wind %.0f m/s", ImGuiSliderFlags_AlwaysClamp);
@@ -789,7 +788,6 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
         if (drawn_ && !model_changed_) GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, {at.x + w, at.y + h});
         return;
     }
-    if (in_portrait()) now.mode = Mode::Cinematic;
     const bool swings = [&] { const Tempo::In part(tempo_, Tempo::Cloth); return renderer_.move_cloth(now, passed_, animating() ? speed : 0); }();
     const bool moved = !(now == drawn_view_), resized = w != drawn_width_ || h != drawn_height_;
     const bool solid = now.mode != Mode::Wire && now.mode != Mode::Uv;   // lines one pixel wide are not worth enlarging
@@ -798,21 +796,20 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
     renderer_.studio_step = 1;   // at rest a round of its lamps is added to a portrait with every picture, until it is as soft as it gets
     renderer_.studio_moves = moved || held;
     if (model_changed_) warm_ = 4;   // the first pictures bring the maps to the card: their time says nothing about the model
-    if (warm_ > 0 || moved || resized || relit_ || scale != drawn_scale_ || renderer_.unfinished()) {   // else the last picture still holds
+    if (warm_ > 0 || moved || resized || scale != drawn_scale_ || renderer_.unfinished()) {   // else the last picture still holds
         const Tempo::In part(tempo_, Tempo::Model);
         try {
             drawn_ = renderer_.draw(now, w, h, scale);
         } catch (const std::runtime_error&) {   // the card is full, a generator may be at work on it: the studio needs much less
-            if (now.mode != Mode::Render && !in_portrait()) throw;
+            if (now.mode != Mode::Render && now.mode != Mode::Cinematic) throw;
             renderer_.leave_day();
-            if (in_portrait()) renderer_.studio.reset();   // until the next model, or until it is asked for again
-            else if (in_render()) {
+            if (in_render()) {
                 tab_ = Tab::Model;
                 now = view_;
             } else show_mode(Mode::Textured);
             now.mode = mode();
             renderer_.stand(now);
-            status_ = asked.mode == Mode::Render ? "The video card has no room for the render mode now." : "The video card has no room for the portrait light now.";
+            status_ = asked.mode == Mode::Render ? "The video card has no room for the render mode now." : "The video card has no room for the cinematic mode now.";
             drawn_ = renderer_.draw(now, w, h, scale);
         }
         drawn_scale_ = scale;
@@ -821,7 +818,7 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
         drawn_view_ = now;
         drawn_width_ = w;
         drawn_height_ = h;
-        model_changed_ = relit_ = false;
+        model_changed_ = false;
         if (warm_ > 0 && warm_--) wake();
     }
     if (swings && !animating()) wake(2);   // the clip stands, the cloth not yet
@@ -867,6 +864,8 @@ void App::object_names(ImVec2 at, ImVec2 size) {
             const int looks = static_cast<int>(names.size());
             if (can_render()) names.push_back("Render");
             if (mode() == Mode::Render) on = looks;
+            if (mode() == Mode::Cinematic) on = static_cast<int>(names.size());
+            names.push_back("Cinematic");
             ImGui::SameLine(0, px(12));
             if (const int l = segments("look", names.data(), static_cast<int>(names.size()), on); l >= 0) show_look(names[l]);
         }
@@ -937,9 +936,8 @@ void App::object_names(ImVec2 at, ImVec2 size) {
 }
 
 void App::work_switch() {
-    bool on = work_.on;
-    if (ImGui::Checkbox("follow the work", &on)) follow_work(on);
-    ImGui::SetItemTooltip("The camera goes to the part that is being adjusted (blue), to one after the other when there are several.\nMove it yourself and it waits half a minute.");
+    if (icon_switch({Icon::Follow, "follow the work", "The camera goes to the part that is being adjusted (blue), to one after the other when there are several.\nMove it yourself and it waits half a minute."}, work_.on))
+        follow_work(!work_.on);
 }
 
 void App::work_caption(ImVec2 at, ImVec2 size) {   // to be read from another screen
@@ -1111,8 +1109,9 @@ void App::gallery(ImVec2 at, ImVec2 size, const std::vector<Shot>& pictures) {
 }
 
 void App::clip_bar(ImVec2 at, float width, float height) {
+    const BarStyle style;
     column("clips", at, {width, height}, ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::SetCursorPosY((height - ImGui::GetFrameHeight()) / 2);
+    ImGui::SetCursorPosY(std::ceil((height - ImGui::GetFrameHeight()) / 2));
     const auto& clips = renderer_.model()->clips;
     const auto start = [&](int i) { view_.clip = i; view_.time = 0; playing = true; };
     const float length = clips[std::max(0, view_.clip)].duration;
@@ -1125,10 +1124,9 @@ void App::clip_bar(ImVec2 at, float width, float height) {
         ImGui::EndCombo();
     }
     ImGui::SameLine();
-    if (ImGui::Button(playing ? "pause" : "play", {px(62), 0})) playing = !playing;
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("speed");
+    if (icon_button(playing ? Choice{Icon::Pause, "pause"} : Choice{Icon::Play, "play"})) playing = !playing;
+    ImGui::SameLine(0, px(12));
+    icon_mark({Icon::Speed, "speed of the clip"});
     ImGui::SameLine();
     ImGui::SetNextItemWidth(px(84));
     ImGui::SliderFloat("##speed", &speed, .05f, 2, "", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
@@ -1139,10 +1137,8 @@ void App::clip_bar(ImVec2 at, float width, float height) {
     const std::string open = view_.clip >= 0 ? clips[view_.clip].name : "";
     if (!sounds_.empty()) {
         const bool on = sounds_.volume() > 0;
-        ImGui::PushStyleColor(ImGuiCol_Text, on ? kText : kDim);
-        if (ImGui::Button(on ? "sound" : "muted", {px(62), 0})) { set_volume(on ? 0 : louder_); keep(); }
-        ImGui::PopStyleColor();
-        if (!sounds_.problem().empty()) ImGui::SetItemTooltip("%s", sounds_.problem().c_str());
+        const char* problem = sounds_.problem().empty() ? nullptr : sounds_.problem().c_str();
+        if (icon_button(on ? Choice{Icon::Sound, "sound", problem} : Choice{Icon::Muted, "muted", problem})) { set_volume(on ? 0 : louder_); keep(); }
         ImGui::SameLine();
         ImGui::SetNextItemWidth(px(70));
         float volume = sounds_.volume();

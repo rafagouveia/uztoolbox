@@ -2,6 +2,7 @@
 // photograph flies the camera to where it was taken; a photograph can be taken from anywhere.
 #include "app.hpp"
 #include "fall.hpp"
+#include "icons.hpp"
 
 #include <imgui_internal.h>
 #include <nlohmann/json.hpp>
@@ -182,18 +183,13 @@ void App::lens_bar() {
     slider("##mm", &lens_.mm, 14, 200, "lens %.0f mm", 88, false, "Short: more of the set. Long: nearer, and flatter.");
     slider("##stop", &lens_.stop, 1.4f, 22, "aperture f/%.1f", 100, false, "A small number blurs what is out of focus. A double click in the picture sets the focus.");
     slider("##light", &lens_.light, -2.5f, 2.5f, "light %+.1f", 66, true, "In stops: +1 is twice the light.");
-    if (ImGui::Button("back to the picture") && shot_ >= 0) go_to(shot_);
-    ImGui::SameLine(0, px(8));
+    if (icon_button({Icon::Return, "back to the picture"}) && shot_ >= 0) go_to(shot_);
+    ImGui::SameLine(0, px(3));
     if (stage_->live()) {
-        if (ImGui::Button(editing_ ? "done" : "change the scene")) edit_scene(!editing_);
-        ImGui::SetItemTooltip("Move, turn, add and take away pieces; the creature, its clip and its place; every lamp.");
-        ImGui::SameLine(0, px(8));
+        if (icon_switch({Icon::Edit, editing_ ? "done with the scene" : "change the scene", "Move, turn, add and take away pieces; the creature, its clip and its place; every lamp."}, editing_)) edit_scene(!editing_);
+        ImGui::SameLine(0, px(12));
     }
-    ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
-    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0x26, 0x24, 0x1e, 255));
-    if (ImGui::Button("take a picture")) take_photograph();
-    ImGui::PopStyleColor(2);
-    ImGui::SetItemTooltip("Kept at once as it is seen here; the final one in 4K is made in the background and takes its place.");
+    if (icon_button({Icon::Photograph, "take a picture", "Kept at once as it is seen here; the final one in 4K is made in the background and takes its place."}, true)) take_photograph();
 }
 
 void App::screenshots_view(ImVec2 at, ImVec2 size) {

@@ -3,6 +3,8 @@
 #include "app.hpp"
 #include "fall.hpp"
 #include "follow.hpp"
+#include "icons.hpp"
+#include "ui_draw.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -717,27 +719,29 @@ void test_program(const fs::path& work) {
     hand.move(788, 434);
     hand.wheel(2);
     CHECK(view.camera.zoom > 1.1f);
-    hand.click(390, 19);
+    hand.click(357, 19);
     CHECK(view.mode == Mode::Clay);
-    hand.click(462, 19);
+    hand.click(423, 19);
     CHECK(view.mode == Mode::Uv);
     hand.move(788, 434);
     hand.wheel(3);
     CHECK(view.uv_zoom > 1.2f);
-    hand.click(505, 19);   // out of doors: a sky behind it, another weather, the sun from elsewhere
+    hand.click(456, 19);   // out of doors: a sky behind it, another weather, the sun from elsewhere
     CHECK(view.mode == Mode::Render && app.mode() == Mode::Render && seen(788, 434).r > 80 && seen(788, 434).b * 3 < seen(788, 434).r && apart(seen(320, 60), kBack) > 150);
-    hand.click(773, 19);
+    hand.click(709, 19);
     CHECK(view.weather == Weather::Evening && seen(320, 60).r > seen(320, 60).b);
     const float sun = view.sun;
-    hand.click(955, 19);
+    hand.click(850, 19);
     CHECK(view.sun > sun + 20);
-    hand.click(338, 19);
+    hand.click(489, 19);   // under soft lamps
+    CHECK(view.mode == Mode::Cinematic && app.mode() == Mode::Cinematic && apart(seen(320, 60), kBack) > 0 && seen(788, 434).r > seen(788, 434).b);
+    hand.click(324, 19);
     CHECK(view.mode == Mode::Textured && apart(seen(320, 60), kBack) == 0);
-    hand.click(565, 19);   // front: everything in view again
+    hand.click(533, 19);   // front: everything in view again
     CHECK(about(view.camera.yaw, 0) && about(view.camera.zoom, 1));
-    hand.click(721, 19);
+    hand.click(676, 19);
     CHECK(view.skeleton);
-    hand.click(812, 19);
+    hand.click(711, 19);
     CHECK(view.grid);
 
     // the clip bar: play, the time slider, and time that passes only while it plays
@@ -745,11 +749,11 @@ void test_program(const fs::path& work) {
     app.playing = false;
     hand.frame(.1f);
     CHECK(about(view.time, still));
-    hand.click(554, 851);
+    hand.click(540, 851);
     CHECK(app.playing);
     hand.frame(.1f);
     CHECK(about(view.time, still + .1f));
-    hand.click(962, 851);
+    hand.click(944, 851);
     CHECK(!app.playing && about(view.time, .5f, .06f));
 
     // a newer version of the open model: the camera, the clip and the moment stay
@@ -870,8 +874,67 @@ void test_pointed(const fs::path& work) {   // a session shows the owner somethi
     app.take_pointed(shown);
     hand.frame(.05f);
     CHECK(app.view().camera.yaw == 0);
+    auto lit = *shown;
+    ++lit.id;
+    lit.mode = "cinematic";
+    app.take_pointed(lit);
+    CHECK(app.view().mode == Mode::Cinematic && app.mode() == Mode::Cinematic);
     app.take_pointed({});
     CHECK(!app.pointed_at());
+}
+
+void test_icons(const fs::path& work) {   // every one stays on its grid at every scaling, none is empty, no two are alike; icons.png shows them all with their names
+    constexpr int kAll = static_cast<int>(Icon::Count), kAcross = 8, kWide = 190, kHigh = 150, kRows = (kAll + kAcross - 1) / kAcross;
+    constexpr ImU32 ground = IM_COL32(0x36, 0x37, 0x3a, 255), ink = IM_COL32(255, 255, 255, 255);
+    App app(work, nullptr, 1);
+    auto& device = *app.renderer().device();
+    auto* context = app.renderer().context();
+    UiDraw ui(device);
+    const auto drawn = [&](int width, int height, const std::function<void(ImDrawList*)>& what) {
+        const auto screen = device.texture({.width = static_cast<std::uint32_t>(width), .height = static_cast<std::uint32_t>(height), .usage = gpu::Usage::RenderTarget});
+        const auto target = device.view(screen, gpu::Usage::RenderTarget);
+        auto& io = ImGui::GetIO();
+        io.DisplaySize = {static_cast<float>(width), static_cast<float>(height)};
+        io.DeltaTime = 1 / 60.f;
+        ImGui::NewFrame();
+        auto* draw = ImGui::GetBackgroundDrawList();
+        draw->AddRectFilled({0, 0}, io.DisplaySize, ground);
+        what(draw);
+        ImGui::Render();
+        const float black[4] = {0, 0, 0, 1};
+        context->clear(target, black);
+        context->targets(target);
+        ui.draw(ImGui::GetDrawData());
+        context->no_targets();
+        return app.renderer().read_back(screen);
+    };
+    for (const float scale : {1.f, 1.25f, 1.5f, 2.f}) {
+        const int side = static_cast<int>(20 * scale), cell = side + 8;
+        const auto all = drawn(cell * kAll, cell, [&](ImDrawList* draw) { for (int i = 0; i < kAll; ++i) draw_icon(draw, static_cast<Icon>(i), {static_cast<float>(i * cell + 4), 4}, scale, ink); });
+        const auto light = [&](int i, int x, int y) { return at(all, i * cell + x, y).g - 0x37; };
+        for (int i = 0; i < kAll; ++i) {
+            int in = 0, out = 0;
+            for (int y = 0; y < cell; ++y)
+                for (int x = 0; x < cell; ++x) (x >= 4 && x < side + 4 && y >= 4 && y < side + 4 ? in : out) += light(i, x, y) > 12;
+            if (in < side * side / 12 || out) std::printf("the icon %s at %.2f: %d pixels, %d beside its place\n", name_of(static_cast<Icon>(i)), scale, in, out);
+            CHECK(in >= side * side / 12 && out == 0);
+            for (int j = 0; j < i; ++j) {
+                int other = 0;
+                for (int y = 0; y < cell; ++y) for (int x = 0; x < cell; ++x) other += std::abs(light(i, x, y) - light(j, x, y)) > 60;
+                if (other <= side) std::printf("the icons %s and %s at %.2f: only %d pixels apart\n", name_of(static_cast<Icon>(i)), name_of(static_cast<Icon>(j)), scale, other);
+                CHECK(other > side);
+            }
+        }
+    }
+    write_png(work / "icons.png", drawn(kAcross * kWide, kRows * kHigh, [&](ImDrawList* draw) {
+        for (int i = 0; i < kAll; ++i) {
+            const auto icon = static_cast<Icon>(i);
+            const float x = static_cast<float>(i % kAcross * kWide), y = static_cast<float>(i / kAcross * kHigh);
+            draw_icon(draw, icon, {x + 24, y + 16}, 4, IM_COL32(0xc6, 0xc6, 0xc3, 255));
+            draw_icon(draw, icon, {x + 128, y + 46}, 1, IM_COL32(0xc6, 0xc6, 0xc3, 255));
+            draw->AddText({x + 24, y + 110}, IM_COL32(0xe5, 0xe4, 0xe0, 255), name_of(icon));
+        }
+    }));
 }
 
 void test_follow(const fs::path& work) {
@@ -1510,14 +1573,15 @@ void test_over(const fs::path& work) {   // a material that is blended lies over
         CHECK(!r.unfinished());
         const auto done = draw();
         CHECK(std::abs(at(first, 100, 100).b - at(done, 100, 100).b) < 12);   // a round is as bright as all of them
-        r.studio_moves = true;                                                // something moves: one picture has all lamps
+        r.studio_moves = true;   // something moves: one picture has all lamps
         const auto moving = draw();
         CHECK(r.unfinished() && std::abs(at(moving, 100, 100).b - at(done, 100, 100).b) < 16 && apart(at(moving, 2, 2), at(done, 2, 2)) <= 1);
-        r.studio_moves = false;                                               // and at rest it goes over into the same picture as before
+        r.studio_moves = false;   // and at rest it goes over into the same picture as before
         draw();
         CHECK(r.unfinished() == (step > 0));
         for (int i = 0; i < studio.rounds; ++i) draw();
         CHECK(draw().rgba == done.rgba);
+        r.studio.reset();
         v.mode = Mode::Textured;
         CHECK(draw().rgba == before.rgba);                                    // and the every-day studio knows nothing of it
         return done;
@@ -1529,7 +1593,7 @@ void test_over(const fs::path& work) {   // a material that is blended lies over
     write(work / "none.json", "{\"lamps\": []}");
     CHECK(throws([&] { read_studio(work / "none.json"); }));
 
-    // in the window: only a creature that has a portrait.json has the switch, it is on, and what the owner sets is kept
+    // in the window: Mode::Cinematic is there for every model, with the lamps of its portrait.json or with the usual ones; the others know nothing of it; it is remembered
     const auto root = work / "portraits", cache = root / "Pipeline/panel/cache";
     fs::create_directories(cache / "glb");
     fs::copy_file(work / "blue.glb", cache / "glb/one.glb", fs::copy_options::overwrite_existing);
@@ -1545,15 +1609,19 @@ void test_over(const fs::path& work) {   // a material that is blended lies over
         app.read_index();
         app.open("Demons/Plain");
         Hand hand(app);
-        hand.settle();
-        CHECK(!app.has_portrait() && !app.in_portrait());
-        const auto usual = middle(app);
-        app.open("Demons/Fair");
-        hand.settle();
-        CHECK(app.has_portrait() && app.in_portrait());
-        rest(app, hand);
-        const auto soft = middle(app);
-        CHECK(apart(soft, usual) > 0);
+        const auto now = [&](const char* name, Mode mode) {
+            app.open(name);
+            app.show_mode(mode);
+            hand.settle();
+            CHECK(app.mode() == mode && app.status().empty());
+            rest(app, hand);
+            return middle(app);
+        };
+        const auto usual = now("Demons/Plain", Mode::Textured), standard = now("Demons/Plain", Mode::Cinematic);
+        CHECK(apart(standard, usual) > 0);
+        CHECK(apart(now("Demons/Fair", Mode::Textured), usual) == 0);   // its own lamps are of the cinematic mode alone
+        const auto soft = now("Demons/Fair", Mode::Cinematic);
+        CHECK(apart(soft, usual) > 0 && apart(soft, standard) > 0);
         hand.move(700, 400);
         hand.button(0, true);
         hand.move(760, 400);
@@ -1562,27 +1630,22 @@ void test_over(const fs::path& work) {   // a material that is blended lies over
         hand.button(0, false);
         rest(app, hand);
         CHECK(apart(middle(app), soft) <= 1);   // back where it was, and as soft as before
-        app.show_mode(Mode::Clay);
-        hand.settle();
-        CHECK(!app.in_portrait() && app.has_portrait() && !app.renderer().unfinished());
-        app.show_mode(Mode::Textured);
-        app.set_portrait(false);
-        hand.settle();
-        CHECK(!app.in_portrait() && apart(middle(app), usual) == 0);
-        app.open("Demons/Torn");
-        hand.settle();
-        CHECK(!app.has_portrait() && app.status().empty());   // a file that is wrong: the every-day studio
+        const auto clay = now("Demons/Fair", Mode::Clay);
+        CHECK(apart(now("Demons/Plain", Mode::Clay), clay) == 0 && !app.renderer().unfinished());
+        CHECK(apart(now("Demons/Torn", Mode::Cinematic), standard) == 0);   // a file that is wrong: the usual lamps
     }
-    App again(root, nullptr, 1);
-    again.remember(cache / "view.json");
-    again.read_index();
-    again.open("Demons/Fair");
-    Hand hand(again);
-    hand.settle();
-    CHECK(again.has_portrait() && !again.in_portrait());
-    again.set_portrait(true);
-    hand.settle();
-    CHECK(again.in_portrait());
+    const auto started = [&](Mode mode) {
+        App again(root, nullptr, 1);
+        again.remember(cache / "view.json");
+        again.read_index();
+        again.open("Demons/Fair");
+        Hand hand(again);
+        hand.settle();
+        CHECK(again.mode() == mode);
+        again.show_mode(Mode::Textured);
+    };
+    started(Mode::Cinematic);
+    started(Mode::Textured);
 }
 
 void test_pulled(const fs::path& work) {   // a scale of its own for each axis: the light falls on the piece as on one that was made that wide
@@ -2098,9 +2161,14 @@ shutil.copy(cache.parents[3] / 'blue.glb', cache / 'pieces/altar-high.glb')
     CHECK(app.look()->name == "High" && !sky());
     app.show_look("Render");
     CHECK(sky() && app.look()->name == "Painted");
+    app.show_look("Cinematic");
+    hand.settle();
+    CHECK(app.mode() == Mode::Cinematic && app.look()->name == "Painted" && app.on_own_file());
     app.show_look("Low");
     CHECK(app.mode() == Mode::Textured && app.look()->name == "Low" && !sky());
+    app.show_mode(Mode::Cinematic);
     app.show_object(-1);
+    CHECK(!app.can_film() && app.mode() == Mode::Textured);   // a whole place has no soft lamps round it
     app.show_mode(Mode::Render);   // the whole scene: a click takes what is seen there
     CHECK(sky() && app.can_render() && app.object() == -1);
     const auto altar = app.view().camera.place({-2, 1, .5f}, 976.f / 831);
@@ -2985,9 +3053,9 @@ void test_sound(const fs::path& work) {
     CHECK(app.sounds().started().empty());
     const float bar = 869 - 19;   // the row under the model
     const float volume = app.sounds().volume();
-    hand.click(795, bar);
+    hand.click(745, bar);
     CHECK(app.sounds().volume() == 0 && json::parse(std::ifstream(root / "view.json"))["volume"] == 0);
-    hand.click(795, bar);
+    hand.click(745, bar);
     CHECK(app.sounds().volume() == volume);
 }
 
@@ -3677,7 +3745,7 @@ int main(int count, char** list) {
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
     const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
-                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
+                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;
         const int before = failures;

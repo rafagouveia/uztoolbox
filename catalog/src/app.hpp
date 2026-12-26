@@ -129,13 +129,14 @@ public:
     bool in_scene() const { return !shown_.scene.empty() && renderer_.model(); }   // many objects side by side, each an object of the model
     void show_object(int object);                // one object of the scene alone; -1: all of them
     int find_object(const std::string& name) const;   // -1: none
-    void show_look(const std::string& name);     // of the piece alone: "High", "Low", "Painted", and "Render": the painted one out of doors; the one it is in goes on with the work
+    void show_look(const std::string& name);     // of the piece alone: "High", "Low", "Painted", and "Render" and "Cinematic": the painted one out of doors, and under soft lamps; the one it is in goes on with the work
     const Look* look() const;                    // the one that is wanted of it; null: no piece alone, or it has none of its own
     bool on_own_file() const { return own_piece_ >= 0; }   // the piece is on the card from its own file, and nothing else of the scene
     bool bringing() const;                       // another file will take the place of what is on the card
     void show_mode(Mode mode);
     bool can_render() const;                     // it has textures; of a piece alone: it is painted
-    Mode mode() const { return view_.mode == Mode::Render && !can_render() ? Mode::Textured : view_.mode; }   // what is drawn: a piece that is not painted yet waits in the studio
+    bool can_film() const { return renderer_.model() && (!in_scene() || alone_ >= 0); }   // soft lamps stand round one thing, not round a place
+    Mode mode() const { return (view_.mode == Mode::Render && !can_render()) || (view_.mode == Mode::Cinematic && !can_film()) ? Mode::Textured : view_.mode; }   // what is drawn: a piece that is not painted yet waits in the studio
     void switch_map(unsigned flag) { maps_off_ ^= flag; wake(); }
     unsigned maps_off() const { return maps_off_; }
     const Library& library() const { return *library_; }
@@ -161,9 +162,6 @@ public:
     void remember(const std::filesystem::path& file, bool keep = true);   // the closed groups and the upscale are read from this file, and kept there
     Stand stand() const;                         // of the window; the whole screen counts as what it was before
     void keep_stand() const { keep(); }          // and what is open, for the next start
-    bool in_portrait() const { return renderer_.studio && mode() == Mode::Textured; }
-    bool has_portrait() const { return portrait_.has_value(); }
-    void set_portrait(bool on);                  // the soft light of a portrait, for a creature that has a portrait.json in its folder
     void set_upscale(int choice);                // into kUpscales
     int upscale() const { return upscale_; }
     bool upscaled() const { return drawn_scale_ < 1; }   // the last picture of the model was drawn small
@@ -321,9 +319,6 @@ private:
     int drawn_width_ = 0, drawn_height_ = 0;
     float drawn_scale_ = 1;                      // below 1: it moved; at rest it is drawn once more in full
     int upscale_ = 1;
-    std::optional<Studio> portrait_;             // of the open creature
-    bool portrait_on_ = true, relit_ = false;    // wanted, wherever there is one; the light has changed since the last picture
-    void light_portrait();
     bool model_changed_ = true;
     int pointed_ = -1, listed_ = -1;             // the object under the mouse: anywhere, in the list of the right column
     bool reveal_ = false;                        // the list goes to the object that was chosen in the picture
@@ -455,7 +450,8 @@ private:
 void settle(App& app);                                  // without a window: until all that was asked for has been read and is on the card
 Picture picture_of(App& app, int width, int height);    // the whole interface without a window, once everything in it is there
 
-int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab = {}, const std::string& moves = {}, bool tour = false, const std::string& crash_test = {}, std::pair<int, int> inside = {}, const std::string& clip = {});   // moves: a clip of the players, or "game"; tour: the hidden run goes on to what is hard on the drawing
+void stand_at(Camera& camera, const std::vector<float>& eye);   // yaw, pitch in degrees, zoom[, x, y, z from where it looks now]
+int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab = {}, const std::string& moves = {}, bool tour = false, const std::string& crash_test = {}, std::optional<Mode> mode = {}, std::pair<int, int> inside = {}, const std::string& clip = {}, const std::vector<float>& eye = {});   // moves: a clip of the players, or "game"; tour: the hidden run goes on to what is hard on the drawing
 
 // Opens whatever the list has, in any order, and seldom waits for it: tabs, pieces, levels, photographs, new lists. What falls only now and then falls here.
 struct Restless { int opened = 0, lists = 0, pictures = 0, refused = 0; std::uint64_t most = 0; };   // most: bytes on the card
