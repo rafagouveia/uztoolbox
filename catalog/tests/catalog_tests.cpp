@@ -1501,6 +1501,7 @@ void test_over(const fs::path& work) {   // a material that is blended lies over
         v.camera.frame(r.model()->box, Side::Front);
         const auto draw = [&] { r.draw(v, 200, 200); return r.read_back(r.drawn()); };
         const auto before = draw();
+        v.mode = Mode::Cinematic;
         r.studio = studio;
         r.studio_step = step;
         const auto first = draw();
@@ -1509,7 +1510,15 @@ void test_over(const fs::path& work) {   // a material that is blended lies over
         CHECK(!r.unfinished());
         const auto done = draw();
         CHECK(std::abs(at(first, 100, 100).b - at(done, 100, 100).b) < 12);   // a round is as bright as all of them
-        r.studio.reset();
+        r.studio_moves = true;                                                // something moves: one picture has all lamps
+        const auto moving = draw();
+        CHECK(r.unfinished() && std::abs(at(moving, 100, 100).b - at(done, 100, 100).b) < 16 && apart(at(moving, 2, 2), at(done, 2, 2)) <= 1);
+        r.studio_moves = false;                                               // and at rest it goes over into the same picture as before
+        draw();
+        CHECK(r.unfinished() == (step > 0));
+        for (int i = 0; i < studio.rounds; ++i) draw();
+        CHECK(draw().rgba == done.rgba);
+        v.mode = Mode::Textured;
         CHECK(draw().rgba == before.rgba);                                    // and the every-day studio knows nothing of it
         return done;
     };

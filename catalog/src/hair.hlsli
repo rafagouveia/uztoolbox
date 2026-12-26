@@ -11,6 +11,7 @@ float hair_bell(float width, float x) { return exp(-.5 * x * x / (width * width)
 float hair_own(float2 uv) { return frac(uv.x * 977.3 + uv.y * .37); }
 
 static float3 HAIR_BANDS = 1;   // the white shine, the coloured one, what comes through: more than 1 under the many wide lamps of a portrait, which draw the bands out
+static float HAIR_DYE = 0;      // how much deeper in the colour of the hair the coloured shine is: the light has gone through the hair more than once
 
 // What a lamp gives, to be multiplied by its light and by the part of it that is seen. t: the way of the hair; n: of the lock; rough: how wide the bands are; own: hair_own.
 float3 hair_lamp(float3 t, float3 n, float3 v, float3 l, float3 colour, float rough, float own) {
@@ -21,7 +22,7 @@ float3 hair_lamp(float3 t, float3 n, float3 v, float3 l, float3 colour, float ro
     const float fresnel = .046 + .954 * pow(1 - vh, 5), grey = dot(dye, 1 / 3.);
     const float lit = saturate(dot(n, l) * .75 + .35) * grey / (grey + .012);   // a hair that lies deep comes with a darker colour: the light has gone through others before it, so it shines less too
     float3 sum_ = HAIR_BANDS.x * hair_bell(wide * .9, sum + .07 + lean) * .11 * half_ * fresnel * lit;                                   // from its skin
-    sum_ += HAIR_BANDS.y * hair_bell(wide * 2, sum - .10 + lean) * .5 * pow(dye, .75) * exp(3.2 * turned - 3.4) * .7 * lit;              // in, mirrored at the back, out again
+    sum_ += HAIR_BANDS.y * hair_bell(wide * 2, sum - .10 + lean) * .5 * pow(dye, .75 + HAIR_DYE) * exp(3.2 * turned - 3.4) * .7 * lit;              // in, mirrored at the back, out again
     sum_ += HAIR_BANDS.z * hair_bell(wide * 1.5, sum - .035 + lean) * .5 * pow(dye, .5 / max(half_, .3)) * exp(-3.65 * turned - 3.98) * .9;   // straight through, seen against the light
     sum_ += colour / 3.14159265 * lerp(saturate(dot(n, l) * .6 + .4), cosL * saturate(dot(vp, l) * .5 + .5), .4);         // thrown about between the hairs
     return max(sum_, 0) * lerp(.6, 1, cosV);
@@ -39,7 +40,7 @@ float3 hair_lamp_strand(float3 t, float3 n, float3 v, float3 l, float3 colour, f
     const float turned = clamp(dot(lp, vp), -1, 1), half_ = sqrt(saturate(.5 + .5 * turned)), vh = saturate(dot(v, normalize(l + v)));
     const float fresnel = .046 + .954 * pow(1 - vh, 5), lit = saturate(dot(n, l) * .8 + .25) * lerp(.35, 1, smoothstep(0, .18, s.way));   // little shine where the hairs leave the skin
     float3 sum_ = HAIR_BANDS.x * look.x * hair_bell(wide * .9, sum + .07 + lean) * .25 * half_ * fresnel * lit;
-    sum_ += HAIR_BANDS.y * look.y * hair_bell(wide * 2, sum - .12 + lean * 1.4) * .5 * pow(dye, .6) * exp(3.2 * turned - 3.4) * lit * lerp(.25, 1.75, other);   // in the colour of the hair, and stronger on some hairs than on others
+    sum_ += HAIR_BANDS.y * look.y * hair_bell(wide * 2, sum - .12 + lean * 1.4) * .5 * pow(dye, .6 + HAIR_DYE) * exp(3.2 * turned - 3.4) * lit * lerp(.25, 1.75, other);   // in the colour of the hair, and stronger on some hairs than on others
     sum_ += HAIR_BANDS.z * hair_bell(wide * 1.5, sum - .035 + lean) * .5 * pow(dye, .5 / max(half_, .3)) * exp(-3.65 * turned - 3.98) * lerp(1, 1.8, s.way);   // straight through, most at the ends
     sum_ += colour / 3.14159265 * lerp(saturate(dot(n, l) * .6 + .4), cosL * saturate(dot(vp, l) * .5 + .5), .4);
     return max(sum_, 0) * lerp(.6, 1, cosV);

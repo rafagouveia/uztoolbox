@@ -136,7 +136,7 @@ float3 eye_in_studio(Lit i, float3 n) {
 Strand strand_of(float2 uv) { const float2 p = ormMap.Sample(aniso, uv).gb; const Strand s = {p.x, p.y}; return s; }
 float3 hair_in_studio(Lit i, float3 n, float3 colour) {
     float key = keyIrradiance;
-    [branch] if (gather.x > 0) { key = lamp.z; HAIR_BANDS = bands.xyz; }
+    [branch] if (gather.x > 0) { key = lamp.z; HAIR_BANDS = bands.xyz; HAIR_DYE = bands.w; }
     [branch] if (maps & MAP_STRAND) {
         const Strand s = strand_of(i.uv);
         const float3 t = normalize(i.tangent.xyz);
@@ -235,7 +235,7 @@ float3 skin_in_studio(Lit i, float3 flat_, float3 n, float3 colour, float rough,
         if (under.a > UNDER_NONE && abs(under.a - deep) < .02) light = under.rgb * fine;
     }
     const float mirrored = lerp(SKIN_FLOOR, SKIN_SKY, smoothstep(-.3, .6, reflect(-viewDir, bright).y)) * (SKIN_F0 + .12 * pow(1 - saturate(dot(n, viewDir)), 5));
-    return colour / PI * skin_evened(light, usual, meant, 1, .72) + (SKIN_SHEEN * keyIrradiance * skin_shine(bright, viewDir, keyDir, rough, .45) * seen + mirrored) * hollow * mirrors;
+    return colour / PI * skin_evened(light, usual, meant, 1, .72) + ((gather.x > 0 ? skin_raised(SKIN_SHEEN, viewDir, keyDir) : SKIN_SHEEN) * keyIrradiance * skin_shine(bright, viewDir, keyDir, rough, .45) * seen + mirrored) * hollow * mirrors;
 }
 
 // What comes through a thin part from the lamp behind it: how long the light goes inside is read from the skin as the lamp sees it. Nothing where hair or cloth lies before the place it goes in.
@@ -273,7 +273,8 @@ float4 PSLit(Lit i, bool front : SV_IsFrontFace) : SV_Target {
     float side = front ? 1 : -1;
     float3 geometric = normalize(i.normal) * side, n = geometric;
     [branch] if (maps & MAP_EYE) return float4(encode(eye_in_studio(i, geometric)), 1);
-    [branch] if (maps & MAP_HAIR) return float4(encode(hair_in_studio(i, normalize(i.normal), albedo.rgb)), 1);   // its two faces have the light of the lock already
+    const float over = !(maps & MAP_OVER) ? 1 : gather.x > 0 ? albedo.a : 1 - encode((1 - albedo.a).xxx).x;   // alpha is told for linear light; this picture is encoded already
+    [branch] if (maps & MAP_HAIR) return float4(encode(hair_in_studio(i, normalize(i.normal), albedo.rgb)), over);   // its two faces have the light of the lock already
     if (maps & MAP_NORMAL) {
         float3 t = normalize(i.tangent.xyz), b = normalize(cross(normalize(i.normal), t) * i.tangent.w);
         float3 m;
@@ -310,8 +311,7 @@ float4 PSLit(Lit i, bool front : SV_IsFrontFace) : SV_Target {
     float3 glow = emissive;
     if (maps & MAP_EMISSIVE) glow *= emissiveMap.Sample(aniso, i.uv).rgb;
     [branch] if (gather.x > 0) glow *= lamp.x;   // once, not with every lamp
-    [branch] if (maps & MAP_OVER) return float4(encode(color + glow), gather.x > 0 ? albedo.a : 1 - encode((1 - albedo.a).xxx).x);   // alpha is told for linear light; this picture is encoded already
-    return float4(encode(color + glow), 1);
+    return float4(encode(color + glow), over);
 }
 
 // Cloth is lit like everything else, but torn at each of the four samples of a pixel by itself: its edge and its loose threads are as soft as the outline of the body, not a staircase of whole pixels.
@@ -433,6 +433,7 @@ float4 PSPortrait(float4 clip : SV_Position) : SV_Target {
     seen += behind * (1 - saturate(sum.a));
     return float4(seen + (frac(52.9829189 * frac(dot(clip.xy, float2(.06711056, .00583715)))) - .5) / 255, 1);   // the grain keeps the background from falling into steps
 }
+float4 PSFade(float4 clip : SV_Position) : SV_Target { return float4(sourceMap.Load(int3(clip.xy, 0)).rgb, lineColor.x); }   // over another picture
 float PSDepth(Flat i) : SV_Target { return depths.Load(int2(lineColor.xy), 0); }   // of one place of a picture
 struct UiVertex { float4 clip : SV_Position; float4 color : COLOR0; float2 uv : TEXCOORD0; };
 float4 PSPictureUi(UiVertex i) : SV_Target { return picture(i.uv) * i.color; }

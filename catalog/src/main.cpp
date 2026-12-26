@@ -58,7 +58,7 @@ std::string narrow(const wchar_t* text) {
 
 Arguments parse() {
     static const std::set<std::string> valued{"studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
-        plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "tour", "card-debug", "card-validate"};
+        plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
     Arguments out;
@@ -281,7 +281,7 @@ int screenshot(App& app, const Arguments& a) {
         app.switch_map(choose<unsigned>(off.substr(0, at), {{"colour", MapColor}, {"normal", MapNormal}, {"orm", MapOrm}, {"ao", MapAo}, {"glow", MapGlow}}));
     }
     auto& r = app.renderer();
-    if (a.has("studio")) r.studio = read_studio(wide(a.get("studio")));   // a portrait (renderer_studio.cpp)
+    if (a.has("studio")) { r.studio = read_studio(wide(a.get("studio"))); r.studio_moves = a.has("moving"); view.mode = Mode::Cinematic; }   // a portrait (renderer_studio.cpp)
     const auto file = wide(a.get("screenshot"));
     if (!a.has("ui")) {
         View shot = app.in_render() ? app.scene_view(static_cast<float>(width) / height) : view;
@@ -289,7 +289,7 @@ int screenshot(App& app, const Arguments& a) {
         const float scale = choose<float>(a.get("upscale", "off"), {{kUpscales[0].name, kUpscales[0].scale}, {kUpscales[1].name, kUpscales[1].scale}, {kUpscales[2].name, kUpscales[2].scale}, {kUpscales[3].name, kUpscales[3].scale}});
         if (a.has("bench")) {
             const float length = model && shot.clip >= 0 ? model->clips[shot.clip].duration : 0;
-            r.studio_step = 1;   // what moves has one round of a portrait
+            r.studio_moves = true;
             return bench_of(app, a, width, height, true, [&](int) {
                 shot.camera.yaw += .01f;
                 if (length > 0) {
@@ -309,7 +309,7 @@ int screenshot(App& app, const Arguments& a) {
                     shot.time = std::fmod(shot.time + passes, length);
                     r.move_cloth(shot, passes, 1);
                 }
-                do r.draw(shot, width, height, scale); while (r.unfinished());
+                do r.draw(shot, width, height, scale); while (r.unfinished() && !r.studio_moves);
                 const auto one = r.read_back(r.drawn());
                 for (int y = 0; y < height; ++y) std::memcpy(&film.rgba[(std::size_t(y) * film.width + std::size_t(i) * width) * 4], &one.rgba[std::size_t(y) * width * 4], std::size_t(width) * 4);
             }
@@ -319,7 +319,7 @@ int screenshot(App& app, const Arguments& a) {
         }
         const auto start = ticks();
         int pictures = 0;
-        do { r.draw(shot, width, height, scale); ++pictures; } while (r.unfinished());   // out of doors it takes some to be done
+        do { r.draw(shot, width, height, scale); ++pictures; } while (r.unfinished() && !r.studio_moves);   // out of doors it takes some to be done
         const auto done = r.read_back(r.drawn());
         tell_cloth(r, view);
         if (shot.mode == Mode::Render) std::printf("%d pictures in %.1f ms\n", pictures, milliseconds(start));
@@ -441,7 +441,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Renderer::hair_by_sample = choose<bool>(a.get("hair-cut", "pixel"), {{"sample", true}, {"pixel", false}});
         Renderer::wanted.validate = a.has("card-validate");
         Renderer::wanted.debug = a.has("card-debug") || a.has("card-validate");
-        const int code = windowless ? without_window(root, a) : run_window(root, a.get("model"), std::stod(a.get("hidden-run", "0")), wide(a.get("report")), a.has("tab") ? std::optional(tab_of(a)) : std::nullopt, a.get("moves"), a.has("tour"), a.get("crash-test"));
+        std::pair<int, int> inside{};
+        if (const auto s = a.get("size"); a.has("hidden-run") && !s.empty()) inside = {std::stoi(s), std::stoi(s.substr(s.find('x') + 1))};
+        const int code = windowless ? without_window(root, a) : run_window(root, a.get("model"), std::stod(a.get("hidden-run", "0")), wide(a.get("report")), a.has("tab") ? std::optional(tab_of(a)) : std::nullopt, a.get("moves"), a.has("tour"), a.get("crash-test"), inside, a.get("clip"));
         fall::over();
         return code;
     } catch (const std::exception& e) {

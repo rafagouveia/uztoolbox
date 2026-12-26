@@ -27,6 +27,10 @@ public:
     // Where the sheet is between the last two steps, seen from the pose shown now, and what is drawn of it: vertices of the draw, in the world.
     void shown(const Pose& now, float between, std::vector<Mass>& points) const;
     void dress(const std::vector<Mass>& points, const Vertex* rest, Vertex* out) const;
+    // The same in two parts, for several threads: how each point of the sheet is turned, then the vertices from one to another.
+    struct Turned { Mass at, x, y, z; };                // where the point is, and where the three axes of the rest form go
+    void turn(const std::vector<Mass>& points, std::vector<Turned>& out) const;
+    void dress(const std::vector<Turned>& turned, const Vertex* rest, Vertex* out, std::size_t from, std::size_t to) const;
 
     std::vector<Mass>& points() { return at_; }
     std::size_t count() const { return count_; }
@@ -99,7 +103,10 @@ private:
     std::vector<DirectX::XMFLOAT4X4> world_;
     DirectX::XMFLOAT4X4 home_{};                        // of the clip
     bool loops_ = false;                                // its end goes over into its start
-    std::vector<Mass> points_;
+    struct Block { std::size_t sheet, from, to; };      // vertices of one sheet: what one thread dresses at a time
+    std::vector<Block> blocks_;
+    std::vector<std::vector<Mass>> points_;             // of each sheet, in the picture
+    std::vector<std::vector<Cloth::Turned>> turned_;
     int root_ = 0, clip_ = -2;
     float time_ = 0, made_ = 0, wind_ = 0, step_ = 1 / 60.f, teleport_ = 1000;   // the moment of the picture, and of the last step
     float lead_ = 0;                                    // seconds the last step is ahead of the picture

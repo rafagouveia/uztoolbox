@@ -1418,7 +1418,7 @@ std::optional<Stand> kept_stand(const std::filesystem::path& file) {
     } catch (const nlohmann::json::exception&) { return {}; }
 }
 
-int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test) {
+int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::pair<int, int> wanted_size, const std::string& wanted_clip) {
     const bool hidden = hidden_seconds > 0;   // the same program with a window that is never shown, to measure it
     ImGui_ImplWin32_EnableDpiAwareness();
     const auto instance = GetModuleHandleW(nullptr);
@@ -1441,7 +1441,12 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     POINT cursor{};
     GetCursorPos(&cursor);
     const HMONITOR screen = stood ? MonitorFromRect(&stood->frame, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
-    const RECT at = stood ? stood->frame : middle_of(screen);
+    RECT at = stood ? stood->frame : middle_of(screen);
+    if (hidden && wanted_size.first > 0) {   // as large inside as it is asked for
+        at.right = at.left + wanted_size.first;
+        at.bottom = at.top + wanted_size.second;
+        AdjustWindowRectExForDpi(&at, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem());
+    }
     Shell shell;
     shell.window = CreateWindowExW(0, name, L"Catalogue", WS_OVERLAPPEDWINDOW, at.left, at.top, at.right - at.left, at.bottom - at.top, nullptr, nullptr, instance, nullptr);
     if (!shell.window) throw std::runtime_error("the window could not be made");
@@ -1547,13 +1552,22 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
             shell.screens = pace.screens;
         }
         if (hidden && !born) {
-            if (!model_ready && app.settled() && !app.wants_frame()) model_ready = age_seconds();
+            if (!model_ready && app.settled() && (!app.wants_frame() || app.animating())) model_ready = age_seconds();
             if (model_ready && app.settled() && !app.helping()) {
                 QueryPerformanceCounter(&t);
                 born = t.QuadPart;
                 measured_from = age_seconds();
                 cpu = cpu_seconds();
                 phase_frames = shell.frames;
+                if (!wanted_clip.empty()) {
+                    const auto* m = app.renderer().model();
+                    const int count = m ? static_cast<int>(m->clips.size()) : 0;
+                    int clip = 0;
+                    while (clip < count && m->clips[clip].name != wanted_clip) ++clip;
+                    if (clip == count) throw std::runtime_error("no clip called " + wanted_clip);
+                    app.view().clip = clip;
+                    app.view().time = 0;
+                }
                 begin_phase(names[0]);
             }
         } else if (hidden) {

@@ -782,8 +782,6 @@ void App::middle(ImVec2 at, ImVec2 size) {
     ImGui::End();
 }
 
-static constexpr int kRestRounds = 2;
-
 void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
     View now = asked;
     const int w = static_cast<int>(size.x), h = static_cast<int>(size.y);
@@ -791,13 +789,14 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
         if (drawn_ && !model_changed_) GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, {at.x + w, at.y + h});
         return;
     }
-    const bool swings = renderer_.move_cloth(now, passed_, animating() ? speed : 0);
+    if (in_portrait()) now.mode = Mode::Cinematic;
+    const bool swings = [&] { const Tempo::In part(tempo_, Tempo::Cloth); return renderer_.move_cloth(now, passed_, animating() ? speed : 0); }();
     const bool moved = !(now == drawn_view_), resized = w != drawn_width_ || h != drawn_height_;
     const bool solid = now.mode != Mode::Wire && now.mode != Mode::Uv;   // lines one pixel wide are not worth enlarging
     const bool held = drawn_scale_ < 1 && in_hand;   // a hand that rests for a moment is still turning the model
     const float scale = solid && !model_changed_ && !resized && (moved || held) ? kUpscales[upscale_].scale : 1;
-    // a portrait that moves has one round of its lamps; at rest a few are added with every picture, until it is as soft as it gets
-    renderer_.studio_step = moved || held ? 1 : kRestRounds;
+    renderer_.studio_step = 1;   // at rest a round of its lamps is added to a portrait with every picture, until it is as soft as it gets
+    renderer_.studio_moves = moved || held;
     if (model_changed_) warm_ = 4;   // the first pictures bring the maps to the card: their time says nothing about the model
     if (warm_ > 0 || moved || resized || relit_ || scale != drawn_scale_ || renderer_.unfinished()) {   // else the last picture still holds
         const Tempo::In part(tempo_, Tempo::Model);

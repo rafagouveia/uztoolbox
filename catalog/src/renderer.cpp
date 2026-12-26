@@ -8,6 +8,12 @@
 #include "shaders/PSFloor.hpp"
 #include "shaders/PSLine.hpp"
 #include "shaders/PSLit.hpp"
+#include "shaders/PSFade.hpp"
+#include "shaders/PSMany.hpp"
+#include "shaders/PSManyCloth.hpp"
+#include "shaders/PSManyCut.hpp"
+#include "shaders/PSManyTorn.hpp"
+#include "shaders/PSManyUnder.hpp"
 #include "shaders/PSMomentsH.hpp"
 #include "shaders/PSMomentsV.hpp"
 #include "shaders/PSPicture.hpp"
@@ -117,6 +123,7 @@ Renderer::Renderer() {
     SHADER(Pixel, ps_lit_, PSLit); SHADER(Pixel, ps_cloth_, PSCloth); SHADER(Pixel, ps_cutout_, PSCutout); SHADER(Pixel, ps_contact_, PSContact);
     SHADER(Pixel, ps_moments_v_, PSMomentsV); SHADER(Pixel, ps_moments_h_, PSMomentsH); SHADER(Pixel, ps_blur_, PSBlur);
     SHADER(Pixel, ps_floor_, PSFloor); SHADER(Pixel, ps_line_, PSLine); SHADER(Pixel, ps_picture_, PSPicture); SHADER(Pixel, ps_picture_ui_, PSPictureUi); SHADER(Pixel, ps_depth_, PSDepth);
+    SHADER(Pixel, ps_fade_, PSFade); SHADER(Pixel, ps_many_, PSMany); SHADER(Pixel, ps_many_cloth_, PSManyCloth); SHADER(Pixel, ps_many_under_, PSManyUnder); SHADER(Pixel, ps_many_torn_, PSManyTorn); SHADER(Pixel, ps_many_cut_, PSManyCut);
     SHADER(Pixel, ps_under_, PSUnder); SHADER(Pixel, ps_gather_, PSStudio); SHADER(Pixel, ps_portrait_, PSPortrait); SHADER(Pixel, ps_spread_, PSSpread); SHADER(Pixel, ps_easu_, PSEasu); SHADER(Pixel, ps_rcas_, PSRcas);
 #undef SHADER
     mesh_layout_ = device_->layout({{"POSITION", 0, gpu::Format::RGB32Float, offsetof(Vertex, position)}, {"NORMAL", 0, gpu::Format::RGB32Float, offsetof(Vertex, normal)},
@@ -331,12 +338,12 @@ void Renderer::settle_cloth(View& view) {
 bool Renderer::lights_skin(const Material& m) const { return m.skin && (m.all_skin || skin_of_all) && skin_in_studio; }
 
 bool Renderer::spreads(const View& view) const {
-    if (!skin_spreads || !painted_ || view.mode != Mode::Textured || !(view.maps & MapColor)) return false;
+    if (!skin_spreads || !painted_ || !painted(view.mode) || !(view.maps & MapColor)) return false;
     return std::any_of(model_.draws.begin(), model_.draws.end(), [&](const auto& d) { return (view.only < 0 || d.object == view.only) && lights_skin(model_.materials[d.material]) && model_.materials[d.material].base >= 0; });
 }
 
 // The light that goes into the skin, into a picture of its own, then spread across and down. The constants of the picture are in frame_ already.
-void Renderer::draw_under(const View& view, Canvas& canvas, int width, int height, gpu::View* shadow) {
+void Renderer::draw_under(const View& view, Canvas& canvas, int width, int height, gpu::View* shadow, gpu::Shader* shader) {
     if (!canvas.under.texture) {
         canvas.under = target(width, height, gpu::Format::RGBA16Float);
         canvas.under_temp = target(width, height, gpu::Format::RGBA16Float);
@@ -351,7 +358,7 @@ void Renderer::draw_under(const View& view, Canvas& canvas, int width, int heigh
     context_->clear_depth(canvas.under_dsv);
     context_->blend(opaque_);
     context_->depth(depth_on_);
-    context_->pixel_shader(ps_under_);
+    context_->pixel_shader(shader ? shader : ps_under_.get());
     context_->resources(6, {shadow});
     context_->resources(24, {thin_srv_});
     draw_model(PassUnder, view);
@@ -364,7 +371,7 @@ void Renderer::draw_under(const View& view, Canvas& canvas, int width, int heigh
 }
 
 void Renderer::draw_blended(const View& view) {
-    if (!painted_ || view.mode != Mode::Textured || std::none_of(model_.draws.begin(), model_.draws.end(), [&](const Draw& d) { return model_.materials[d.material].blended; })) return;
+    if (!painted_ || !painted(view.mode) || std::none_of(model_.draws.begin(), model_.draws.end(), [&](const Draw& d) { return model_.materials[d.material].blended; })) return;
     context_->blend(glazed_);
     context_->depth(depth_read_);
     draw_model(PassOver, view);
@@ -379,7 +386,7 @@ void Renderer::draw_model(unsigned pass, const View& view) {
     context_->indices(indices_);
     context_->topology(gpu::Topology::TriangleList);
     const bool day = pass == PassFirst || pass == PassDay;
-    context_->vertex_shader(day ? sunny_.model : pass == PassLit || pass == PassUnder || pass == PassOver ? vs_lit_ : vs_depth_);
+    context_->vertex_shader(day ? sunny_.model : pass == PassLit || pass == PassUnder || pass == PassOver || pass == PassOpen ? vs_lit_ : vs_depth_);
     context_->resources(0, {bones_view_});
     for (const auto& d : model_.draws) {
         if (view.only >= 0 && d.object != view.only) continue;
@@ -451,18 +458,20 @@ void Renderer::draw_model(unsigned pass, const View& view) {
         context_->write(object_, &o, sizeof o);
         context_->resources(1, maps);
         const bool cutout = o.cutoff > 0;
-        if (pass == PassLit || pass == PassOver || pass == PassUnder || pass == PassThin || day) context_->raster(m.two_sided ? cull_none_ : cull_back_);
+        if (pass == PassLit || pass == PassOver || pass == PassUnder || pass == PassThin || pass == PassOpen || day) context_->raster(m.two_sided ? cull_none_ : cull_back_);
         if (pass == PassCast || pass == PassFirst) context_->pixel_shader(!cutout ? nullptr : day ? sunny_.cut : ps_cutout_);
         if (pass == PassShadow) {   // opaque pieces cast from their back faces: from the front ones they would shade themselves
             context_->raster(cutout ? cull_none_ : cull_front_);
             context_->pixel_shader(cutout ? ps_cutout_ : nullptr);
         }
-        const bool torn = pass == PassLit && (d.sheet >= 0 || ((hair_by_sample || m.strand) && o.maps & kHair)) && cutout && o.maps & MapColor;
-        if (torn) context_->pixel_shader(ps_cloth_);
+        const bool torn = (pass == PassLit || pass == PassOpen) && (d.sheet >= 0 || ((hair_by_sample || m.strand) && o.maps & kHair)) && cutout && o.maps & MapColor;
+        const bool swift = in_portrait_ && portrait_ && portrait_->swift;
+        if (pass == PassOpen) context_->pixel_shader(torn ? ps_many_torn_ : cutout ? ps_many_cut_ : nullptr);
+        else if (torn) context_->pixel_shader(swift ? ps_many_cloth_ : ps_cloth_);
         if (moves) context_->vertices(dressed_, stride);
         context_->draw_indexed(d.index_count, d.instances, d.first_index, static_cast<int>(moves ? wardrobe_->first(d.sheet) : d.base_vertex));
         if (moves) context_->vertices(vertices_, stride);
-        if (torn) context_->pixel_shader(ps_lit_);
+        if (torn && pass == PassLit) context_->pixel_shader(swift ? ps_many_ : ps_lit_);
     }
 }
 
@@ -682,11 +691,11 @@ void Renderer::pose(const View& view) {
 gpu::View* Renderer::draw(const View& view, int full_width, int full_height, float scale) {
     full_width = std::clamp(full_width, 16, 8192);
     full_height = std::clamp(full_height, 16, 8192);
-    in_portrait_ = studio && loaded_ && painted_ && view.mode == Mode::Textured;
-    if (!studio) portrait_.reset();   // its pictures are large
+    in_portrait_ = studio && loaded_ && view.mode == Mode::Cinematic;
+    if (!in_portrait_) { portrait_.reset(); swift_.reset(); }   // its pictures are large
     if (loaded_ && view.mode == Mode::Render) return draw_day(view, full_width, full_height, scale);
     leave_day();
-    if (in_portrait_) return draw_studio(view, full_width, full_height);
+    if (in_portrait_) return studio_moves ? draw_swift(view, full_width, full_height, scale) : draw_studio(view, full_width, full_height);
     const bool reduced = scale < 1;
     const int width = reduced ? std::max(16, static_cast<int>(std::lround(full_width * scale))) : full_width;
     const int height = reduced ? std::max(16, static_cast<int>(std::lround(full_height * scale))) : full_height;

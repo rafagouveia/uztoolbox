@@ -12,8 +12,8 @@ namespace catalog {
 
 class Tempo {
 public:
-    enum Part { Wait, Loads, Work, List, Helpers, Interface, Model, Present, kParts };   // Wait: nothing to do. Loads: what was read beside the drawing takes its place. Helpers: the rest of poll()
-    static constexpr const char* kNames[kParts] = {"wait", "loads", "work", "list", "helpers", "interface", "model", "present"};
+    enum Part { Wait, Loads, Work, List, Helpers, Interface, Cloth, Model, Present, kParts };   // Wait: nothing to do. Loads: what was read beside the drawing takes its place. Helpers: the rest of poll()
+    static constexpr const char* kNames[kParts] = {"wait", "loads", "work", "list", "helpers", "interface", "cloth", "model", "present"};
 
     class In {   // a part, as long as this lives; a part within a part is counted once
     public:

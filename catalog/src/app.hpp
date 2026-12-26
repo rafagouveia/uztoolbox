@@ -455,7 +455,7 @@ private:
 void settle(App& app);                                  // without a window: until all that was asked for has been read and is on the card
 Picture picture_of(App& app, int width, int height);    // the whole interface without a window, once everything in it is there
 
-int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab = {}, const std::string& moves = {}, bool tour = false, const std::string& crash_test = {});   // moves: a clip of the players, or "game"; tour: the hidden run goes on to what is hard on the drawing
+int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab = {}, const std::string& moves = {}, bool tour = false, const std::string& crash_test = {}, std::pair<int, int> inside = {}, const std::string& clip = {});   // moves: a clip of the players, or "game"; tour: the hidden run goes on to what is hard on the drawing
 
 // Opens whatever the list has, in any order, and seldom waits for it: tabs, pieces, levels, photographs, new lists. What falls only now and then falls here.
 struct Restless { int opened = 0, lists = 0, pictures = 0, refused = 0; std::uint64_t most = 0; };   // most: bytes on the card

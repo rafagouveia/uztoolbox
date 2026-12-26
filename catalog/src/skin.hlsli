@@ -48,4 +48,9 @@ float skin_shine(float3 n, float3 v, float3 l, float rough, float sharp = .3) { 
     const float gloss = lerp(skin_gloss(nh, nl, nv, clamp(rough * 1.25, .5, 1)), skin_gloss(nh, nl, nv, clamp(rough * .8, .34, 1)), sharp);
     return nl * f * gloss / (1 + gloss * .35);   // it never grows into a white spot
 }
+// A shine raised by `sheen`: only what is mirrored into the eye is, not what a lamp from behind throws off at a grazing angle, where skin is as bright as anything.
+float skin_raised(float sheen, float3 v, float3 l) {
+    const float grazing = (1 - SKIN_F0) * pow(1 - saturate(dot(v, normalize(l + v))), 5);
+    return (sheen * SKIN_F0 + grazing) / (SKIN_F0 + grazing);
+}
 #endif

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <execution>
 #include <functional>
 #include <map>
 #include <memory>
@@ -21,6 +22,7 @@ constexpr float kRound = .05f;               // metres: a clip whose end lies so
 constexpr float kJump = .25f, kNudge = .1f;  // seconds of a clip: more in one picture is a jump, while it plays and by hand
 constexpr float kSlow = .008f;               // metres a second: it hardly moves
 constexpr int kSettle = 30;                  // steps on the pose after a jump, before it is seen
+constexpr std::size_t kBlock = 2048;         // vertices one thread dresses at a time
 
 // How stiff a link is, in newtons a metre, for a number between 0 (gives way) and 1 (does not give): at one half, and growing without end towards 1.
 constexpr float kStretch = 5000, kShear = 200, kBend = 100;
@@ -67,6 +69,11 @@ struct Clock {   // adds the time it lives
     double from = now_ms();
     ~Clock() { to += now_ms() - from; }
 };
+
+// Every one of them, on as many threads as are free; the calling one works along. None may need what another one makes.
+template <class T, class Do> void side_by_side(std::vector<T>& all, Do&& each) {
+    std::for_each(std::execution::par, all.begin(), all.end(), [&](T& one) { each(one, static_cast<std::size_t>(&one - all.data())); });
+}
 
 }  // namespace
 
@@ -415,6 +422,12 @@ void Cloth::shown(const Pose& now, float between, std::vector<Mass>& points) con
 }
 
 void Cloth::dress(const std::vector<Mass>& points, const Vertex* rest, Vertex* out) const {
+    std::vector<Turned> turned;
+    turn(points, turned);
+    dress(turned, rest, out, 0, bind_.size());
+}
+
+void Cloth::turn(const std::vector<Mass>& points, std::vector<Turned>& out) const {
     std::vector<XMVECTOR> normal(count_, XMVectorZero()), tangent(count_, XMVectorZero());
     for (std::size_t t = 0; t < triangles_.size(); t += 3) {
         const auto* i = &triangles_[t];
@@ -424,23 +437,28 @@ void Cloth::dress(const std::vector<Mass>& points, const Vertex* rest, Vertex* o
             tangent[i[k]] += e * along_[t + k].a + f * along_[t + k].b;
         }
     }
-    struct Turned { XMVECTOR x, y, z; };   // where the three axes of the rest form go
-    std::vector<Turned> turned(count_);
+    out.resize(count_);
     for (std::size_t i = 0; i < count_; ++i) {
         const auto& r = rest_[i];
         const XMVECTOR n = XMVector3Normalize(normal[i]), t = XMVector3Normalize(tangent[i] - n * XMVector3Dot(n, tangent[i])), b = XMVector3Cross(n, t);
-        turned[i] = {t * r.tangent.x + n * r.normal.x + b * r.across.x, t * r.tangent.y + n * r.normal.y + b * r.across.y, t * r.tangent.z + n * r.normal.z + b * r.across.z};
+        out[i].at = points[i];
+        save(out[i].x, t * r.tangent.x + n * r.normal.x + b * r.across.x);
+        save(out[i].y, t * r.tangent.y + n * r.normal.y + b * r.across.y);
+        save(out[i].z, t * r.tangent.z + n * r.normal.z + b * r.across.z);
     }
+}
+
+void Cloth::dress(const std::vector<Turned>& turned, const Vertex* rest, Vertex* out, std::size_t from, std::size_t to) const {
     // Threads hang off the sheet by up to a hand. What would go into the ground is pressed into the last millimetres above it; the deeper, the lower, so that folds that lie on each other stay in their order.
     const float low = floor + thickness_, give = .05f;
-    for (std::size_t i = 0; i < bind_.size(); ++i) {
+    for (std::size_t i = from; i < to; ++i) {
         const auto& on = bind_[i];
         XMVECTOR p = XMVectorZero(), x = p, y = p, z = p;
         for (int k = 0; k < 3; ++k) {
             const auto& m = turned[on.point[k]];
             const XMVECTOR w = XMVectorReplicate(on.weight[k]);
-            p += load(points[on.point[k]]) * w;
-            x += m.x * w; y += m.y * w; z += m.z * w;
+            p += load(m.at) * w;
+            x += load(m.x) * w; y += load(m.y) * w; z += load(m.z) * w;
         }
         const auto goes = [&](const float* v) { return x * v[0] + y * v[1] + z * v[2]; };
         Vertex v = rest[i];
@@ -456,7 +474,7 @@ void Cloth::dress(const std::vector<Mass>& points, const Vertex* rest, Vertex* o
 
 // ---- all of them, and the clip
 
-Wardrobe::Wardrobe(const Model& model) : model_(model), first_{0}, pose_(model.sheets.size()), next_(pose_), shown_(pose_) {
+Wardrobe::Wardrobe(const Model& model) : model_(model), first_{0}, pose_(model.sheets.size()), next_(pose_), shown_(pose_), points_(pose_.size()), turned_(pose_.size()) {
     int rate = 0;
     for (const auto& s : model.sheets) rate = std::max(rate, s.rate);   // all of them at one pace
     for (const auto& s : model.sheets) {
@@ -464,6 +482,7 @@ Wardrobe::Wardrobe(const Model& model) : model_(model), first_{0}, pose_(model.s
         same.rate = rate;
         cloths_.emplace_back(same).floor = model.box.lo.y;
         first_.push_back(first_.back() + s.bind.size());
+        for (std::size_t from = 0; from < s.bind.size(); from += kBlock) blocks_.push_back({cloths_.size() - 1, from, std::min(from + kBlock, s.bind.size())});
         teleport_ = std::min(teleport_, s.teleport);
     }
     if (rate) step_ = 1.f / rate;
@@ -480,7 +499,7 @@ std::size_t Wardrobe::points() const {
 
 void Wardrobe::pose(int clip, float time, std::vector<Cloth::Pose>& out) {
     pose_nodes(model_, clip, time, world_);
-    for (std::size_t i = 0; i < cloths_.size(); ++i) cloths_[i].pose(model_.sheets[i], model_, world_, out[i]);
+    side_by_side(cloths_, [&](Cloth& c, std::size_t i) { c.pose(model_.sheets[i], model_, world_, out[i]); });
 }
 
 float Wardrobe::apart(const std::vector<Cloth::Pose>& a, const std::vector<Cloth::Pose>& b, bool middle) const {
@@ -531,11 +550,11 @@ void Wardrobe::reset(int clip, float time) {
 }
 
 void Wardrobe::advance(bool stands, float calm) {   // the cloths from pose_ to next_, or on pose_
-    for (std::size_t i = 0; i < cloths_.size(); ++i) {
+    side_by_side(cloths_, [&](Cloth& c, std::size_t i) {
         const auto& s = model_.sheets[i];
         const XMFLOAT3 wind{s.wind.x + kWind.x * wind_, s.wind.y + kWind.y * wind_, s.wind.z + kWind.z * wind_};
-        cloths_[i].step(pose_[i], stands ? pose_[i] : next_[i], wind, wind_ > 0 ? .8f : 0, static_cast<float>(clock_) * step_, calm);
-    }
+        c.step(pose_[i], stands ? pose_[i] : next_[i], wind, wind_ > 0 ? .8f : 0, static_cast<float>(clock_) * step_, calm);
+    });
     ++clock_;
     ++steps_;
 }
@@ -620,10 +639,13 @@ void Wardrobe::dress(Vertex* out) {
     if (cloths_.empty()) return;
     const Clock clock{dress_spent_};
     pose(clip_, time_, shown_);
-    for (std::size_t i = 0; i < cloths_.size(); ++i) {
-        cloths_[i].shown(shown_[i], std::clamp(1 - lead_ / step_, 0.f, 1.f), points_);
-        cloths_[i].dress(points_, &model_.vertices[model_.draws[model_.sheets[i].draw].base_vertex], out + first_[i]);
-    }
+    side_by_side(cloths_, [&](Cloth& c, std::size_t i) {
+        c.shown(shown_[i], std::clamp(1 - lead_ / step_, 0.f, 1.f), points_[i]);
+        c.turn(points_[i], turned_[i]);
+    });
+    side_by_side(blocks_, [&](const Block& b, std::size_t) {
+        cloths_[b.sheet].dress(turned_[b.sheet], &model_.vertices[model_.draws[model_.sheets[b.sheet].draw].base_vertex], out + first_[b.sheet], b.from, b.to);
+    });
     ++dressed_;
 }
 
