@@ -238,6 +238,8 @@ void container() {
     auto word = [&](std::size_t bytes) { std::uint32_t v{}; std::memcpy(&v, d.data() + at, bytes); at += bytes; return v; };
     for (std::uint32_t n = word(4); n; --n) { word(2); at += word(2) * std::size_t(4); }
     check(d.size() - at < 4, "DNA1 ends with its description");
+    const Block& scene = *f.with_code("SC").front();
+    check(f.text(scene, "view_settings.view_transform") == "Standard" && f.text(scene, "view_settings.look") == "None", "the view shows the colours as they are");
     int nodes = 0, storages = 0;
     for (const Block& node : f.blocks()) {
         if (f.dna().structures[std::size_t(node.structure)].name != "bNode") continue;

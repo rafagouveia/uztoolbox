@@ -48,6 +48,8 @@ bone name with `"` or `\`, weights on a bone that does not deform, clips of diff
 **Not in it:** tangents (Blender computes its own), the occlusion of the ORM (its material has no place for it; the picture still holds it), and what
 a document does not hold: hair, cloth simulation, cameras, lights, blend shapes, bone collections, seams.
 
+The scene shows colours with the view transform `Standard`, as the pictures of the material have them, not with the `AgX` of an untouched scene. It is a setting of the scene and changes no value of the model.
+
 The file has one window with a single 3D view. Blender's own start screen has more areas; open the file with "Load UI" off to keep the
 layout that is on the screen.
 
@@ -79,7 +81,7 @@ Blender is GPL, this repository Apache 2.0. No source of Blender, its add-ons in
 
 - A .blend describes its own structures (block `DNA1`), and a reader matches them by name. `blend_schema.inc` names **only the structures and members that
   we fill**, in our own order; offsets are computed. The names, types and enum numbers were read out of files saved by an installed Blender.
-- `blend_defaults.inc` is a **table of values observed in a file saved by Blender**: the settings of an untouched scene, object, mesh and rig that are not
+- `blend_defaults.inc` (what the writer sets itself wins: the view transform) is a **table of values observed in a file saved by Blender**: the settings of an untouched scene, object, mesh and rig that are not
   zero, 3D view and tools included. No block of that file is embedded; the values are written member by member. `blend_scene_defaults.py`
   (same folder as above) makes the table; what it leaves out stands in its list `SKIP`.
 - The rest was learned by writing small files and looking at what Blender does. The list, with the study: `Docs/analysis/blender-free/06-blend-export.md`.

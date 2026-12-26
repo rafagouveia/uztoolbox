@@ -492,7 +492,8 @@ private:
         double last = scene_.clips.empty() ? 0 : scene_.clips.front().frames;
         b.add("Scene", scene_ref_, 1, "SC").standard().set("id.name", "SCScene").set("id.us", 1).set("toolsettings", tools).set("r.efra", last).set("r.frs_sec", whole).set("r.frs_sec_base", whole / fps)
             .set("r.mblur_shutter_curve.cm[0].totpoint", 3).set("r.mblur_shutter_curve.cm[0].curve", shutter).ends("r.views", eyes)
-            .ends("view_layers", std::vector<Ref>{layer}).set("master_collection", collection);
+            .ends("view_layers", std::vector<Ref>{layer}).set("master_collection", collection)
+            .set("view_settings.view_transform", "Standard");  // the AgX of an untouched scene would show the pictures darker than they are
         // A shutter that is open for the whole frame. Cycles reads this curve in every render and crashes when it is not there.
         Rows points = b.add("CurveMapPoint", shutter, 3);
         for (std::size_t i = 0; i < 3; ++i) points.row(i).set("x", 0.5 * static_cast<double>(i)).set("y", 1);
