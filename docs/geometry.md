@@ -336,3 +336,12 @@ with a share of 0 among them, stays bit for bit. Three ways:
 `--along-normal` lets a point go only along its normal, `--limit` holds its way (metres). Report per mesh: points in the region, points moved,
 their ways, faces that turned over and the volume before and after: measured, not judged; look at it with `geometry.compare`. A region that
 holds no point is an error.
+
+### `geometry.carry`
+
+Sources `input` (the new form) and `from` (the old one); writes `carried.uzsource`: `input` with the layers of the nearest place on the
+surface of `from`. Asked for by name: `--weights` (and the bones, when the input has none), `--uv` (every layer; the corners of a polygon stay
+on one island), `--attributes`. Which places a point may ask: `--same-part` only polygons with its number in the face attribute `part`,
+`--min-cosine` only faces that look its way (0 for the two sides of a thin sheet). `--influences` (8) and `--min-weight` cut the weights,
+which then add up to 1 again. `--max-distance`: a place farther away is a defect (exit code 2), and so is a point with no allowed place.
+The report counts both, the ways, and polygons whose UV has no area or turned over. Normals are not carried: they come from the form.

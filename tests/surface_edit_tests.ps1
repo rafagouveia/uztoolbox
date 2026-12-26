@@ -76,6 +76,23 @@ try {
     Check ((Op @('geometry.compare', '--source', "before=$net", '--source', "after=$edited", '--source', "region=$ball", '--source', "views=$(Text 'top.json' '{"top": [0, 90, [0, 0, 0], 0.2]}')", '--size', '64', '--tolerance', '0', '--output-dir', (Join-Path $work 'p'))) -eq 0) "outside the region nothing moved, not by a bit: $said"
     Check ((Smooth 'q' (Text 'whole.json' '{"schema": "uzasset.region/1", "places": [{"whole": true}]}') @('--plate')) -eq 1 -and $said -match 'edge to run on from') 'a plate without an edge is refused'
     Check ((Smooth 'r' (Text 'far.json' '{"schema": "uzasset.region/1", "places": [{"line": [[9, 9, 9]], "radius": 0.1}]}') @()) -eq 2) 'a region without a point is a defect'
+
+    # Weights, UV and attributes from the flat net of 20 x 20 cells to one of 10 x 10 on the same ground: weight and UV grow evenly with x and y, so they are known everywhere.
+    $flat = Join-Path $work 'flat.uzsource'; $coarse = Join-Path $work 'coarse.uzsource'
+    function Send-Layers([string]$Out, [string]$To, [string[]]$Words) { return Op (@('geometry.carry', '--source', "input=$(Join-Path $work $To)", '--source', "from=$flat", '--output-dir', (Join-Path $work $Out)) + $Words) }
+    Check ((Send-Layers 'u' 'coarse.uzsource' @('--weights', '--uv', '--attributes')) -eq 0) "layers are carried: $said"
+    $row = (Report 'u').summary.meshes[0]
+    Check ($row.weights.places_without_weight -eq 0 -and $row.weights.most_influences -eq 2 -and (Near $row.weights.way_mm.max 0 1e-9) -and $row.uv.faces_turned_over -eq 0) 'on the ground nothing is far'
+    & $Fixture --check-carried (Join-Path $work 'u/carried.uzsource')
+    Check ($LASTEXITCODE -eq 0) 'weights, UV and attributes are those of the place'
+    Check ((Send-Layers 'v' 'coarse.uzsource' @()) -eq 1 -and $said -match 'nothing to carry') 'nothing asked for is refused'
+    $tube = Join-Path $work 'tube.uzsource'
+    Check ((Op @('geometry.carry', '--source', "input=$tube", '--source', "from=$tube", '--uv', '--output-dir', (Join-Path $work 'x'))) -eq 0) "a tube onto itself: $said"
+    Check ((Op @('geometry.compare', '--source', "before=$tube", '--source', "after=$(Join-Path $work 'x/carried.uzsource')", '--source', "region=$(Text 'all.json' '{"schema": "uzasset.region/1", "places": [{"whole": true}]}')", '--source', "views=$(Text 'four.json' '{}')", '--size', '64', '--output-dir', (Join-Path $work 'y'))) -eq 0) "an island that meets itself at a seam keeps its UV: $said"
+    Check ((Send-Layers 'v' 'boxes.uzsource' @('--uv', '--max-distance', '0.01')) -eq 2 -and (Report 'v').summary.meshes[0].uv.too_far -gt 0) 'a place too far away is a defect'
+    Check ((Send-Layers 'w' 'coarse.uzsource' @('--weights', '--same-part')) -eq 0) "by parts: $said"
+    & $Fixture --check-carried (Join-Path $work 'w/carried.uzsource')
+    Check ($LASTEXITCODE -eq 0) 'by parts the weights are the same here'
     "surface_edit_tests: $count checks passed"
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

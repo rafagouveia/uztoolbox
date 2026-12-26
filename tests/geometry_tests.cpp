@@ -1398,7 +1398,67 @@ void test_uv_legality_guard() {
 
 // The scenes of surface_probe_tests.ps1: two boxes of 1 x 1 x 0.2 m, 0.5 m apart, in one mesh; a square 3 m up; and two
 // squares of 0.1 m with a UV and a material each, the second one mirrored in the UV.
+// A flat net on the ground, 0.2 m wide, of so many cells a side: part 1 on the right of the middle, else 0.
+fbx::Scene flat_net(int cells) {
+    fbx::Scene scene;
+    scene.name = "Net";
+    fbx::Mesh mesh;
+    mesh.name = mesh.node = "Net";
+    for (int y = 0; y <= cells; ++y)
+        for (int x = 0; x <= cells; ++x) mesh.positions.push_back({0.2 * x / cells, 0.2 * y / cells, 0.0});
+    mesh.face_offsets.assign(1, 0);
+    fbx::Attribute part{"part", fbx::Attribute::Domain::face, fbx::Attribute::Kind::whole, {}};
+    for (int y = 0; y < cells; ++y)
+        for (int x = 0; x < cells; ++x) {
+            const auto a = static_cast<std::uint32_t>(y * (cells + 1) + x), up = static_cast<std::uint32_t>(cells + 1);
+            mesh.corners.insert(mesh.corners.end(), {a, a + 1, a + up + 1, a + up});
+            mesh.face_offsets.push_back(static_cast<std::uint32_t>(mesh.corners.size()));
+            part.values.push_back(2 * x >= cells);
+        }
+    mesh.attributes.push_back(std::move(part));
+    scene.meshes.push_back(std::move(mesh));
+    return scene;
+}
+
+fbx::Double2 net_uv(const fbx::Double3& p) { return {0.1 + p[0] * 2 + p[1], 0.2 + p[1] * 3}; }
+
+bool carried_right(const std::filesystem::path& path) {
+    const fbx::Scene scene = fbx::load_scene(path);
+    const fbx::Mesh& mesh = scene.meshes.at(0);
+    if (scene.bones.size() != 2 || !mesh.skin) return false;
+    for (std::size_t v = 0; v < mesh.positions.size(); ++v) {
+        double second = 0, whole = 0;
+        for (std::uint32_t w = mesh.skin->offsets[v]; w < mesh.skin->offsets[v + 1]; ++w) {
+            whole += mesh.skin->weights[w].weight;
+            if (mesh.skin->weights[w].bone == 1) second = mesh.skin->weights[w].weight;
+        }
+        if (std::abs(whole - 1) > 1e-9 || std::abs(second - mesh.positions[v][0] / 0.2) > 1e-9) return false;
+    }
+    if (!mesh.uv_layers.empty())
+        for (std::size_t c = 0; c < mesh.corners.size(); ++c) {
+            const fbx::Double2 is = mesh.uv_layers[0].values[c], want = net_uv(mesh.positions[mesh.corners[c]]);
+            if (std::abs(is[0] - want[0]) > 1e-9 || std::abs(is[1] - want[1]) > 1e-9) return false;
+        }
+    for (std::size_t f = 0; f < mesh.face_count(); ++f)
+        if (mesh.attributes.at(0).name != "part" || (mesh.attributes[0].values[f] != 0) != (mesh.positions[mesh.corners[mesh.face_offsets[f]]][0] > 0.0999)) return false;
+    return true;
+}
+
 void write_probe_scenes(const std::filesystem::path& folder) {
+    fbx::Scene flat = flat_net(20), coarse = flat_net(10);
+    std::ofstream(folder / "coarse.uzsource", std::ios::binary) << fbx::serialize_scene(coarse);
+    for (const char* name : {"left", "right"}) flat.bones.push_back({name, -1, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}});
+    fbx::Mesh& net_mesh = flat.meshes[0];
+    net_mesh.skin.emplace();
+    net_mesh.skin->offsets.push_back(0);
+    for (const auto& p : net_mesh.positions) {
+        for (const std::uint32_t bone : {0u, 1u})
+            if (const double w = bone ? p[0] / 0.2 : 1 - p[0] / 0.2; w > 0) net_mesh.skin->weights.push_back({bone, w});
+        net_mesh.skin->offsets.push_back(static_cast<std::uint32_t>(net_mesh.skin->weights.size()));
+    }
+    net_mesh.uv_layers.push_back({"UVMap", {}});
+    for (const std::uint32_t c : net_mesh.corners) net_mesh.uv_layers[0].values.push_back(net_uv(net_mesh.positions[c]));
+    std::ofstream(folder / "flat.uzsource", std::ios::binary) << fbx::serialize_scene(flat);
     const auto write = [&](const char* name, const std::vector<std::array<double, 3>>& positions, const std::vector<std::array<int, 4>>& faces) {
         fbx::Scene scene;
         scene.name = "Probe";
@@ -1450,6 +1510,27 @@ void write_probe_scenes(const std::filesystem::path& folder) {
     box(0.4, 0.4, 0.75, 0.5, false);
     box(0.4, 0.4, 0.1, 0.2, true);
     write("nested.uzsource", shells, skins);
+    {  // a tube of eight sides unrolled into one island, which meets itself along a seam
+        fbx::Scene tube;
+        tube.name = "Tube";
+        fbx::Mesh mesh;
+        mesh.name = mesh.node = "Tube";
+        mesh.face_offsets.assign(1, 0);
+        fbx::UvLayer uv{"UVMap", {}};
+        for (int ring = 0; ring < 3; ++ring)
+            for (int i = 0; i < 8; ++i) mesh.positions.push_back({std::cos(i * 0.7853981633974483), std::sin(i * 0.7853981633974483), 0.5 * ring});
+        for (int ring = 0; ring < 2; ++ring)
+            for (int i = 0; i < 8; ++i) {
+                for (const auto& c : {std::array{0, 0}, std::array{1, 0}, std::array{1, 1}, std::array{0, 1}}) {
+                    mesh.corners.push_back(static_cast<std::uint32_t>((ring + c[1]) * 8 + (i + c[0]) % 8));
+                    uv.values.push_back({(i + c[0]) / 8.0, (ring + c[1]) / 2.0});
+                }
+                mesh.face_offsets.push_back(static_cast<std::uint32_t>(mesh.corners.size()));
+            }
+        mesh.uv_layers.push_back(std::move(uv));
+        tube.meshes.push_back(std::move(mesh));
+        std::ofstream(folder / "tube.uzsource", std::ios::binary) << fbx::serialize_scene(tube);
+    }
     // In the big box, 0.05 m beside the small one; in both; in the hollow; outside, 0.5 m over the big one.
     write("probe.uzsource", {{0.35, 0.5, 0.8}, {0.5, 0.5, 0.75 + 0.05}, {0.5, 0.5, 0.2}, {0.0, 0.0, 1.5}}, {{0, 1, 2, 3}});
     auto other = faces;
@@ -1506,6 +1587,7 @@ int main(int argc, char** argv) {
             write_probe_scenes(argv[2]);
             return 0;
         }
+        if (argc == 3 && std::string(argv[1]) == "--check-carried") return carried_right(argv[2]) ? 0 : 1;
         test_validation_known_answer();
         test_self_intersections();
         test_uv_seam_kept();
