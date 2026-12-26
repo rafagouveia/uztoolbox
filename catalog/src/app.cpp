@@ -4,6 +4,7 @@
 #include "fall.hpp"
 #include "follow.hpp"
 #include "ui_draw.hpp"
+#include "ui_parts.hpp"
 
 #include <imgui_impl_win32.h>
 #include <imgui_internal.h>
@@ -87,18 +88,19 @@ void App::set_scale(float scale) {
     const auto color = [&](ImGuiCol at, unsigned rgb, float alpha = 1) {
         style.Colors[at] = ImVec4((rgb >> 16 & 255) / 255.f, (rgb >> 8 & 255) / 255.f, (rgb & 255) / 255.f, alpha);
     };
-    // palette of the former web viewer: list left, model in the middle, its data on the right
-    color(ImGuiCol_Text, 0xe5e4e0); color(ImGuiCol_TextDisabled, 0x999a9d);
-    color(ImGuiCol_WindowBg, 0x2d2e31); color(ImGuiCol_ChildBg, 0x2d2e31, 0); color(ImGuiCol_PopupBg, 0x2d2e31);
-    color(ImGuiCol_Border, 0x434448); color(ImGuiCol_Separator, 0x434448);
-    for (const auto at : {ImGuiCol_FrameBg, ImGuiCol_Button, ImGuiCol_Header}) color(at, 0x36373a);
-    for (const auto at : {ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive, ImGuiCol_ButtonHovered, ImGuiCol_ButtonActive, ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive}) color(at, 0x47484c);
-    color(ImGuiCol_CheckMark, 0xd6c9a6); color(ImGuiCol_SliderGrab, 0xd6c9a6); color(ImGuiCol_SliderGrabActive, 0xe8ddbd);
-    color(ImGuiCol_TextSelectedBg, 0xd6c9a6, .35f); color(ImGuiCol_NavCursor, 0xd6c9a6);
-    color(ImGuiCol_ScrollbarBg, 0, 0); color(ImGuiCol_ScrollbarGrab, 0x54555a); color(ImGuiCol_ScrollbarGrabHovered, 0x77787d); color(ImGuiCol_ScrollbarGrabActive, 0x77787d);
+    // colours and roundings of the editor of UzEngine (editor/src/ui/theme.cpp); the size of the text and the space round it are the catalogue's own
+    color(ImGuiCol_Text, 0xe5e5e5); color(ImGuiCol_TextDisabled, 0x999999);
+    color(ImGuiCol_WindowBg, 0x191a1b); color(ImGuiCol_ChildBg, 0, 0); color(ImGuiCol_PopupBg, 0x202122);
+    color(ImGuiCol_Border, 0x323334); color(ImGuiCol_Separator, 0x323334);
+    color(ImGuiCol_FrameBg, 0x121314); color(ImGuiCol_FrameBgHovered, 0x1c1c1c); color(ImGuiCol_FrameBgActive, 0x121212);
+    color(ImGuiCol_Button, 0x252627); color(ImGuiCol_ButtonHovered, 0x343537); color(ImGuiCol_ButtonActive, 0x464646);
+    color(ImGuiCol_Header, 0x343537); color(ImGuiCol_HeaderHovered, 0x2b2c2e); color(ImGuiCol_HeaderActive, 0x343537);
+    color(ImGuiCol_CheckMark, 0xeeeeee); color(ImGuiCol_CheckboxSelectedBg, 0x4a4a4a); color(ImGuiCol_SliderGrab, 0xc8c8c8); color(ImGuiCol_SliderGrabActive, 0xeeeeee);
+    color(ImGuiCol_TextSelectedBg, 0x89b9ef, .35f); color(ImGuiCol_NavCursor, 0x89b9ef);
+    color(ImGuiCol_ScrollbarBg, 0, 0); color(ImGuiCol_ScrollbarGrab, 0x4a4a4a); color(ImGuiCol_ScrollbarGrabHovered, 0x626262); color(ImGuiCol_ScrollbarGrabActive, 0x767676);
     style.WindowPadding = {8, 8}; style.FramePadding = {7, 4}; style.ItemSpacing = {6, 5};
-    style.FrameRounding = 4; style.PopupRounding = 4; style.ScrollbarSize = 8; style.ScrollbarRounding = 8; style.GrabRounding = 4; style.GrabMinSize = 10;
-    style.WindowBorderSize = 0; style.FrameBorderSize = 1; style.ChildBorderSize = 0;
+    style.FrameRounding = 5; style.PopupRounding = 8; style.ScrollbarSize = 8; style.ScrollbarRounding = 5; style.GrabRounding = 4; style.GrabMinSize = 10;
+    style.WindowBorderSize = 0; style.FrameBorderSize = 0; style.ChildBorderSize = 0; style.PopupBorderSize = 1;
     style.FontSizeBase = 17;
     style.ScaleAllSizes(scale);
     style.FontScaleDpi = scale;
@@ -260,9 +262,9 @@ void App::fold(const std::string& group, bool closed) {
 }
 
 void App::show_sides(bool list, bool panel) {
-    if (list == list_ && panel == panel_) return;
-    list_ = list;
-    panel_ = panel;
+    if (list == sides_.list && panel == sides_.panel) return;
+    sides_.list = list;
+    sides_.panel = panel;
     listed_ = -1;   // nothing is pointed at in a list that is not there
     keep();
     wake();
@@ -270,7 +272,7 @@ void App::show_sides(bool list, bool panel) {
 
 void App::keep() const {
     if (kept_.empty()) return;
-    nlohmann::json all{{"folded", folded_}, {"list", list_}, {"panel", panel_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"mode", kModes[static_cast<int>(view_.mode == Mode::Cinematic ? Mode::Cinematic : Mode::Textured)]}};   // the others are for a look in between
+    nlohmann::json all{{"folded", folded_}, {"list", sides_.list}, {"panel", sides_.panel}, {"below", sides_.below}, {"list wide", sides_.list_wide}, {"panel wide", sides_.panel_wide}, {"below high", sides_.below_high}, {"work", work_side_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"mode", kModes[static_cast<int>(view_.mode == Mode::Cinematic ? Mode::Cinematic : Mode::Textured)]}};   // the others are for a look in between
     if (IsWindowVisible(window_)) {
         const auto [frame, maximised] = stand();
         all["window"] = {{"frame", {frame.left, frame.top, frame.right, frame.bottom}}, {"maximised", maximised}};
@@ -376,8 +378,9 @@ void App::remember(const std::filesystem::path& file, bool keep) {
     try {
         const auto kept = nlohmann::json::parse(in);
         folded_ = kept.value("folded", folded_);
-        list_ = kept.value("list", list_);
-        panel_ = kept.value("panel", panel_);
+        sides_ = {kept.value("list", sides_.list), kept.value("below", sides_.below), kept.value("panel", sides_.panel), std::clamp(kept.value("list wide", sides_.list_wide), kNarrowest, kWidest),
+                  std::clamp(kept.value("panel wide", sides_.panel_wide), kNarrowest, kWidest), std::clamp(kept.value("below high", sides_.below_high), 0.f, kHighest)};
+        work_side_ = kept.value("work", work_side_);
         set_volume(kept.value("volume", sounds_.volume()));
         work_.on = kept.value("follow", work_.on);
         if (kept.value("mode", kept.value("portrait", false) ? "cinematic" : "") == std::string("cinematic")) view_.mode = Mode::Cinematic;   // "portrait": the switch it was until 2026-12-26
@@ -953,7 +956,7 @@ void App::go_to_job(Job job) {
         if (id != open_id() || area_ != entry->area) open(id);
     };
     for (const auto& m : entry->models)
-        if ((!job.model.empty() && m.piece == job.model) || std::any_of(m.scene.begin(), m.scene.end(), [&](const Counted& o) { return !o.state.empty() && makes(job, o.name); })) {
+        if ((!job.model.empty() && m.piece == job.model) || makes(job, m.piece) || std::any_of(m.scene.begin(), m.scene.end(), [&](const Counted& o) { return !o.state.empty() && makes(job, o.name); })) {
             open_model(m);
             show_tab(Tab::Model);
             return;
@@ -973,7 +976,7 @@ bool App::animating() const { if (in_moves()) return moves_ && moves_->running()
 std::vector<HANDLE> App::handles() const {
     std::vector<HANDLE> all{wake_event_};
     for (const auto* child : {&lister_, &builder_, &photographer_, &composer_, &maker_}) if (child->running()) all.push_back(child->handle());
-    for (const auto& w : watches_) all.push_back(w->handle());
+    for (const auto& [folder, w] : watches_) all.push_back(w->handle());
     return all;
 }
 
@@ -1005,14 +1008,26 @@ void App::poll() {
         else aim_work(false, true), wake();
     }
     if (!helpers_) return;
-    if (watches_.empty())
-        for (const auto* folder : {"Creatures", "Environments"}) watches_.push_back(std::make_unique<FolderWatch>(root_ / folder));
-    for (auto& w : watches_)
-        if (WaitForSingleObject(w->handle(), 0) == WAIT_OBJECT_0 && w->changed()) {
-            const auto now = GetTickCount64(), due = open_file_changed() ? now + 100 : std::max(now + 2000, refreshed_ + 20000);   // let the writer finish; at most three times a minute
-            refresh_at_ = refresh_at_ ? std::min(refresh_at_, due) : due;
-        }
+    watch_folders();
+    if (folder_changed()) {
+        const auto now = GetTickCount64(), due = open_file_changed() ? now + 100 : std::max(now + 2000, refreshed_ + 20000);   // let the writer finish; at most three times a minute
+        refresh_at_ = refresh_at_ ? std::min(refresh_at_, due) : due;
+    }
     run_helpers();
+}
+
+void App::watch_folders() {
+    if (watched_ == library_) return;
+    watched_ = library_;
+    std::error_code none;
+    for (const auto& folder : folders_of(*library_))   // one that is not there yet is asked for again with the next list
+        if (!watches_.contains(folder) && std::filesystem::is_directory(root_ / wide(folder), none)) watches_.emplace(folder, std::make_unique<FolderWatch>(root_ / wide(folder)));
+}
+
+bool App::folder_changed() {
+    bool found = false;
+    for (auto& [folder, w] : watches_) if (WaitForSingleObject(w->handle(), 0) == WAIT_OBJECT_0) found |= w->changed();
+    return found;
 }
 
 // The model on the screen is a file that its maker writes in one step, and it is another one now: a high that is put together out of parts is seen moving, not three times a minute.
@@ -1226,7 +1241,6 @@ void App::draw_frame(gpu::View* target, int width, int height, float seconds) {
     else { io.DisplaySize = {static_cast<float>(width), static_cast<float>(height)}; io.DeltaTime = 1 / 60.f; }
     ImGui::NewFrame();
     ui();
-    if (fell_) fall_line();
     ImGui::Render();
     auto* context = renderer_.context();
     const float black[4] = {0, 0, 0, 1};
@@ -1456,6 +1470,8 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     if (!shell.window) throw std::runtime_error("the window could not be made");
     const BOOL dark = TRUE;
     DwmSetWindowAttribute(shell.window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
+    const COLORREF behind = kBehind & 0xffffff;   // the title is of one piece with what is behind the blocks; Windows 10 does not know it
+    DwmSetWindowAttribute(shell.window, DWMWA_CAPTION_COLOR, &behind, sizeof behind);
     shell.app = std::make_unique<App>(root, shell.window, GetDpiForWindow(shell.window) / 96.f);
 
     auto& app = *shell.app;

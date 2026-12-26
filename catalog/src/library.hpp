@@ -100,7 +100,9 @@ Library library_of(const std::string& list);
 std::vector<const Entry*> arrange(const Library& library, const std::string& filter, Order order, const std::string& area = "");
 // "<family>/<name>", "<id>" or "<id>/<piece>", with a variant's name in place of the piece too; empty: the newest creature. {nullptr, nullptr} when nothing matches.
 struct Found { const Entry* entry = nullptr; const Listed* model = nullptr; };
+// A live state that has no row of its own any more is the row it has gone into: "Mounts/Destrier/00-Body@live" finds "Mounts/Destrier/00-Body".
 Found find(const Library& library, const std::string& wanted);
+std::vector<std::string> folders_of(const Library& library);   // of the project, whose files the list is made of: the known ones, and that of every entry
 bool same_mesh(const std::string& piece, const std::string& other);   // a piece and its variants
 
 int current_step(const Listed& model);      // the first one that is not done, else the last; -1 without steps

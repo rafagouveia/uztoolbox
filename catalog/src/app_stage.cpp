@@ -3,6 +3,7 @@
 #include "app.hpp"
 #include "fall.hpp"
 #include "icons.hpp"
+#include "ui_parts.hpp"
 
 #include <imgui_internal.h>
 #include <nlohmann/json.hpp>
@@ -18,8 +19,6 @@ using ImGui::GetWindowDrawList;
 namespace catalog {
 namespace {
 
-constexpr ImU32 kLine = IM_COL32(0x43, 0x44, 0x48, 255), kAccent = IM_COL32(0xd6, 0xc9, 0xa6, 255), kDim = IM_COL32(0x99, 0x9a, 0x9d, 255),
-                kText = IM_COL32(0xe5, 0xe4, 0xe0, 255), kRaised = IM_COL32(0x36, 0x37, 0x3a, 255);
 Lens lens_of(const std::array<float, 10>& v) { return {{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, v[6], v[7], v[8], v[9]}; }
 std::array<float, 10> numbers(const Lens& l) { return {l.at.x, l.at.y, l.at.z, l.target.x, l.target.y, l.target.z, l.mm, l.stop, l.focus, l.light}; }
 
@@ -243,19 +242,12 @@ void App::screenshots_view(ImVec2 at, ImVec2 size) {
     draw->AddImage(reinterpret_cast<ImTextureID>(set_picture_), lo, {lo.x + w, lo.y + h});
     const char* const help = "drag: turn   \xc2\xb7   right button: move   \xc2\xb7   wheel: nearer, farther   \xc2\xb7   double click: focus";
     const char* const change = "click: choose   \xc2\xb7   drag what is chosen: move   \xc2\xb7   shift and wheel: turn it   \xc2\xb7   delete: take away   \xc2\xb7   drag anything else: the camera";
-    const std::string note = !status_.empty() ? status_ : stage_->set().name != wide(set_file_).stem().string() ? "the next set is being opened\xe2\x80\xa6" : editing_ && stage_->live() ? change : help;
-    draw->AddText({at.x + (size.x - ImGui::CalcTextSize(note.c_str()).x) / 2, at.y + size.y - foot + px(2)}, kDim, note.c_str());
+    say(stage_->set().name != wide(set_file_).stem().string() ? "the next set is being opened\xe2\x80\xa6" : editing_ && stage_->live() ? change : help, kDim);
 }
 
 void App::screenshots_column() {
     if (editing_ && in_set() && stage_->live()) return edit_column();
-    const auto title = [](const char* text) {
-        const auto& fonts = ImGui::GetIO().Fonts->Fonts;
-        ImGui::Dummy({1, ImGui::GetStyle().FramePadding.y});
-        ImGui::PushFont(fonts.Size > 1 ? fonts[1] : nullptr, 0);
-        ImGui::TextColored(ImColor(kAccent), "%s", text);
-        ImGui::PopFont();
-    };
+    const auto title = [](const char* text) { heading_bar(text); };
     title("Screenshots");
     auto [wanted, open] = strip({shown_.photographs.begin(), shown_.photographs.end()}, shot_);
     if (wanted >= 0 && shown_.photographs[wanted].set.empty()) open = std::exchange(wanted, -1);

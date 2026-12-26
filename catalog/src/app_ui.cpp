@@ -19,7 +19,6 @@ using ImGui::GetWindowDrawList;
 namespace catalog {
 namespace {
 
-constexpr float kGrip = 16;   // how wide the button of a column is, and what stays of a closed one
 constexpr const char* kDot = "  \xc2\xb7  ";
 
 ImU32 step_color(const Step& s) {
@@ -57,6 +56,8 @@ float round_now() {   // 0 to 1 again and again: how far a sign has come on its 
     return static_cast<float>(std::fmod(ImGui::GetTime(), kRound) / kRound);
 }
 
+}  // namespace
+
 // Something is being made: a ring with a light that goes round. What waits for its turn stands still, dim.
 void work_sign(ImDrawList* draw, ImVec2 middle, float radius, bool waiting) {
     const float thick = std::max(1.f, radius * .34f);
@@ -64,22 +65,16 @@ void work_sign(ImDrawList* draw, ImVec2 middle, float radius, bool waiting) {
     if (waiting) { draw->AddCircleFilled(middle, radius * .32f, kDim); return; }
     const float from = round_now() * 2 * IM_PI;
     draw->PathArcTo(middle, radius, from, from + IM_PI * .7f);
-    draw->PathStroke(kAccent, thick * 1.3f);
+    draw->PathStroke(kBlue, thick * 1.3f);
 }
 
-void share_bar(ImDrawList* draw, ImVec2 lo, float width, float height, float share) {   // of the usual time of a job; nothing where nobody knows it
+void share_bar(ImDrawList* draw, ImVec2 lo, float width, float height, float share) {
     if (share <= 0) return;
     draw->AddRectFilled(lo, {lo.x + width, lo.y + height}, kEmpty, height / 2);
-    draw->AddRectFilled(lo, {lo.x + width * share, lo.y + height}, kAccent, height / 2);
+    draw->AddRectFilled(lo, {lo.x + width * share, lo.y + height}, kBlue, height / 2);
 }
 
-std::string clock_of(double time) {
-    char text[16] = "";
-    const auto t = static_cast<std::time_t>(time);
-    std::tm local{};
-    if (!localtime_s(&local, &t)) std::strftime(text, sizeof text, "%H:%M", &local);
-    return text;
-}
+namespace {
 
 double seconds_now() { return static_cast<double>(std::time(nullptr)); }
 
@@ -110,7 +105,7 @@ float work_badge(ImDrawList* draw, float right, float top, float line, bool wait
     const float edge = std::round(text.y * .42f), sign = text.y * .34f, width = text.x + edge * 2.6f + sign * 2, y = std::round(top + (line - text.y) / 2);
     draw->AddRectFilled({right - width, y - 1}, {right, y + text.y + 1}, waiting ? kRaised : kSelected, text.y);
     work_sign(draw, {right - width + edge + sign, y + text.y / 2}, sign, waiting);
-    draw->AddText({right - text.x - edge, y}, waiting ? kDim : kAccent, said);
+    draw->AddText({right - text.x - edge, y}, waiting ? kDim : kBlue, said);
     ImGui::PopFont();
     return width;
 }
@@ -119,222 +114,6 @@ const char* const kKinds[] = {"colour", "normal", "rough/metal", "occlusion", "g
 constexpr unsigned kFlags[] = {MapColor, MapNormal, MapOrm, MapAo, MapGlow};
 
 }  // namespace
-
-void App::ui() {
-    if (stage_ && !(in_screenshots() && in_area())) leave_set();   // its memory is given back
-    if (keeping_ > 0 && --keeping_ == 0) keep_picture();
-    else if (keeping_) wake();
-    const bool render = in_render() && in_area() && !in_moves();
-    if (!render) {
-        full_ = comparing_ = false;
-        keeping_ = 0;
-        compared_ = {};
-        compared_file_.clear();
-    }
-    if (!window_open_ && source_.texture) {
-        source_ = {};
-        renderer_.context()->reset();
-        renderer_.context()->flush();
-    }
-    if (!(renderer_.model() && in_area() && !in_screenshots() && (!in_process() || on_model())) && renderer_.leave_day()) model_changed_ = true;   // so are the shadows of a model that is not looked at
-    const auto screen = ImGui::GetIO().DisplaySize;
-    side_keys();
-    tend_film();
-    const float left = std::round(px(list_ ? 300 : kGrip)), right = std::round(px(panel_ ? 340 : kGrip)), bar = std::round(ImGui::GetFrameHeight() + px(12));
-    const float width = std::max(px(120), screen.x - left - right), top = bar;
-    if (render && full_) {   // nothing but the picture, and the controls over it
-        if (panel_) {
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 205));
-            data_column({screen.x - right, 0}, {right, screen.y});
-            ImGui::PopStyleColor();
-        }
-        middle({0, 0}, screen);
-        if (window_open_) texture_window();
-        return;
-    }
-    tab_bar(screen.x, top);
-    if (list_) list_column({0, top}, {left, screen.y - top});
-    if (!window_open_) grip(true, left, top);
-    if (in_moves()) {
-        moves().middle({left, top}, {width, screen.y - top}, bar);
-        if (panel_) moves().data({screen.x - right, top}, {right, screen.y - top});
-        grip(false, screen.x - right, top);
-        return;
-    }
-    if (!in_area()) {
-        nothing_here({left, top}, {screen.x - left, screen.y - top});
-        return;
-    }
-    if (panel_) data_column({screen.x - right, top}, {right, screen.y - top});
-    if (!window_open_) grip(false, screen.x - right, top);
-    const bool model = renderer_.model() != nullptr && !in_process() && !in_screenshots(), clips = model && !renderer_.model()->clips.empty();
-    toolbar({left, top}, width, bar);
-    middle({left, top + bar}, {width, screen.y - top - bar * (clips || in_effect() ? 2 : 1)});
-    if (clips) clip_bar({left, screen.y - bar}, width, bar);
-    else if (in_effect()) effect_bar({left, screen.y - bar}, width, bar);
-    if (window_open_) texture_window();
-}
-
-void App::side_keys() {
-    const auto& io = ImGui::GetIO();
-    if (full_ || window_open_ || io.KeyCtrl || io.KeyAlt || io.KeyShift) return;
-    if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) show_sides(!list_, panel_);
-    if (ImGui::IsKeyPressed(ImGuiKey_F3, false)) show_sides(list_, !panel_);
-    if (ImGui::IsKeyPressed(ImGuiKey_F4, false)) show_sides(!(list_ || panel_), !(list_ || panel_));
-}
-
-// Open: a small button beside the inner edge, over the middle, at half height, where no control lies. Closed: a strip down the side, all of it the button.
-void App::grip(bool of_list, float edge, float top) {
-    const bool open = of_list ? list_ : panel_;
-    const auto screen = ImGui::GetIO().DisplaySize;
-    const float wide = std::round(px(kGrip)), high = open ? std::round(px(52)) : screen.y - top;
-    const ImVec2 lo{of_list == open ? edge : of_list ? 0 : open ? edge - wide : edge, open ? std::round(top + (screen.y - top - high) / 2) : top}, hi{lo.x + wide, lo.y + high};
-    ImGui::SetNextWindowPos(lo);
-    ImGui::SetNextWindowSize({wide, high});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, {1, 1});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
-    ImGui::Begin(of_list ? "grip of the list" : "grip of the data", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
-                                                                                  ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBackground);   // over the middle, which never comes to the front
-    ImGui::PopStyleVar(3);
-    const bool pressed = ImGui::InvisibleButton("grip", {wide, high}), over = ImGui::IsItemHovered();
-    ImGui::SetItemTooltip("%s the %s column: %s. Both columns: F4.", open ? "Closes" : "Opens", of_list ? "left" : "right", of_list ? "F2" : "F3");
-    auto* draw = GetWindowDrawList();
-    draw->AddRectFilled(lo, hi, over ? kSelected : kRaised, open ? px(5) : 0, of_list ? ImDrawFlags_RoundRight : ImDrawFlags_RoundLeft);
-    if (!open) draw->AddLine({of_list ? hi.x - 1 : lo.x, lo.y}, {of_list ? hi.x - 1 : lo.x, hi.y}, kLine);
-    const float half = ImGui::GetFontSize() * .8f / 2;
-    ImGui::RenderArrow(draw, {(lo.x + hi.x) / 2 - half, (lo.y + hi.y) / 2 - half}, over ? kAccent : kDim, of_list == open ? ImGuiDir_Left : ImGuiDir_Right, .8f);
-    ImGui::End();
-    if (pressed) show_sides(of_list ? !list_ : list_, of_list ? panel_ : !panel_);
-}
-
-// The last time it fell, until it was read: over the foot of the middle, where no control lies.
-void App::fall_line() {
-    const auto screen = ImGui::GetIO().DisplaySize;
-    const float high = std::round(ImGui::GetFrameHeight() + px(16));
-    const auto& style = ImGui::GetStyle();
-    const char* const buttons[] = {"open the log", "ok"};
-    float keep = style.WindowPadding.x * 2;
-    for (const char* b : buttons) keep += ImGui::CalcTextSize(b).x + style.FramePadding.x * 2 + px(8);
-    const auto said = clipped("The catalogue fell on " + fell_->when + ": " + fell_->what + (fell_->where.empty() ? "" : kDot + fell_->where), std::max(px(120), screen.x - px(700) - keep));
-    const float across = ImGui::CalcTextSize(said.c_str()).x + keep + px(8);
-    ImGui::SetNextWindowPos({std::round((screen.x - across) / 2), std::round(screen.y - high * 2 - px(24))});
-    ImGui::SetNextWindowSize({across, high});
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, kSelected);
-    ImGui::Begin("fell", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
-    ImGui::SetCursorPosY((high - ImGui::GetFrameHeight()) / 2);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(said.c_str());
-    ImGui::SameLine(0, px(16));
-    if (ImGui::Button(buttons[0])) ShellExecuteW(nullptr, L"open", fell_->log.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    ImGui::SameLine(0, px(8));
-    const bool read = ImGui::Button(buttons[1]);
-    ImGui::End();
-    ImGui::PopStyleColor();
-    if (!read) return;
-    fall::seen(fell_->log);
-    fell_.reset();
-    wake();
-}
-
-// ---- top
-
-// The areas of the catalogue; each number is what the list shows there, so a filter tells where its matches are.
-void App::tab_bar(float width, float height) {
-    column("tabs", {0, 0}, {width, height}, ImGuiWindowFlags_NoScrollWithMouse);
-    auto* draw = GetWindowDrawList();
-    draw->AddRectFilled({0, 0}, {width, height}, kBack);
-    draw->AddLine({0, height - 1}, {width, height - 1}, kLine);
-    const float little = ImGui::GetStyle().FontSizeBase * .82f, edge = px(16);
-    float x = px(8);
-    for (const char* area : kAreas) {
-        const auto count = std::to_string(arranged(area).size());
-        ImGui::PushFont(bold(), 0);
-        const auto name = ImGui::CalcTextSize(area);
-        ImGui::PopFont();
-        ImGui::PushFont(nullptr, little);
-        const auto tail = ImGui::CalcTextSize(count.c_str());
-        ImGui::PopFont();
-        const float across = std::round(edge * 2 + name.x + px(7) + tail.x), y = std::round((height - name.y) / 2);
-        ImGui::SetCursorScreenPos({x, 0});
-        if (ImGui::InvisibleButton(area, {across, height - 1})) show_area(area);
-        const bool on = area_ == area, over = ImGui::IsItemHovered();
-        if (on || over) draw->AddRectFilled({x, 0}, {x + across, height - 1}, on ? kSelected : kRaised);
-        if (on) draw->AddRectFilled({x, height - px(3)}, {x + across, height}, kAccent);
-        ImGui::PushFont(bold(), 0);
-        draw->AddText({x + edge, y}, on ? kAccent : over ? kText : kDim, area);
-        ImGui::PopFont();
-        ImGui::PushFont(nullptr, little);
-        draw->AddText({x + across - edge - tail.x, std::round(y + (name.y - tail.y) * .8f)}, kDim, count.c_str());
-        ImGui::PopFont();
-        x += across;
-    }
-    work_line(x + px(18), width, height);
-    ImGui::End();
-}
-
-// Everything at work now, over all creatures and maps, in the free part of the top; a click goes there. At its right end what was finished last.
-void App::work_line(float from, float width, float height) {
-    auto* draw = GetWindowDrawList();
-    const double now = seconds_now();
-    const float y = std::round((height - ImGui::GetTextLineHeight()) / 2), gap = px(18);
-    const auto name_of = [&](const std::string& item) {
-        const auto at = std::find_if(library_->entries.begin(), library_->entries.end(), [&](const Entry& e) { return e.id == item; });
-        return at != library_->entries.end() ? at->name : item.substr(item.find_last_of('/') + 1);
-    };
-    const auto told = [&](const Change& c) { return (c.piece.empty() ? name_of(c.item) : c.piece) + ": " + c.text + ", " + clock_of(c.time); };
-    float x = from, end = width - px(14);
-    if (!changes_.empty()) {
-        const auto last = told(changes_.front());
-        const float across = ImGui::CalcTextSize(last.c_str()).x;
-        if (end - across > from + px(460)) {
-            ImGui::SetCursorScreenPos({end - across, 0});
-            ImGui::InvisibleButton("changes", {across, height - 1});
-            draw->AddText({end - across, y}, now - changes_.front().time < 60 ? kDoneText : kDim, last.c_str());
-            if (ImGui::IsItemHovered()) {
-                std::string all;
-                for (const auto& c : changes_) all += (all.empty() ? "" : "\n") + name_of(c.item) + kDot + told(c);
-                ImGui::SetTooltip("%s", all.c_str());
-            }
-            end -= across + gap * 1.5f;
-        }
-    }
-    if (!jobs_.empty()) {
-        work_sign(draw, {x + px(7), height / 2}, px(6), !turning());
-        x += px(22);
-    }
-    const auto count = count_of(jobs_);
-    ImGui::PushFont(turning() ? bold() : nullptr, 0);
-    draw->AddText({x, y}, turning() ? kAccent : kDim, count.c_str());
-    x += ImGui::CalcTextSize(count.c_str()).x + gap;
-    ImGui::PopFont();
-    std::optional<Job> wanted;
-    std::size_t left = turning() ? std::count_if(jobs_.begin(), jobs_.end(), [](const Job& j) { return !j.waiting; }) : std::min<std::size_t>(1, jobs_.size());   // what waits is only counted, while something else is at work
-    for (std::size_t i = 0; left; ++i, --left) {
-        const auto& job = jobs_[i];
-        const auto name = name_of(job.item);
-        auto text = (name.empty() ? "" : name + ": ") + line_of(job, now);
-        const float room = end - x - (left > 1 ? px(34) : 0);
-        if (room < px(110)) break;
-        text = clipped(text, room);
-        const float across = ImGui::CalcTextSize(text.c_str()).x;
-        ImGui::SetCursorScreenPos({x, 0});
-        ImGui::PushID(static_cast<int>(i));
-        if (ImGui::InvisibleButton("job", {across, height - 1})) wanted = job;
-        ImGui::PopID();
-        const bool over = ImGui::IsItemHovered();
-        draw->AddText({x, y}, over ? kAccent : job.waiting ? kDim : kText, text.c_str());
-        share_bar(draw, {x, height - px(6)}, across, px(2), share_of(job, now));
-        if (over) {
-            std::string all = (name.empty() ? "another project" : name) + kDot + job.what;
-            if (!job.pieces.empty()) all += "\n" + (job.step.empty() ? "" : step_title(job.step) + ": ") + pieces_of(job);
-            ImGui::SetTooltip("%s\nsince %s", all.c_str(), clock_of(job.since).c_str());
-        }
-        x += across + gap;
-    }
-    if (left) draw->AddText({x, y}, kDim, ("+" + std::to_string(left)).c_str());
-    if (wanted) go_to_job(*wanted);
-}
 
 void App::nothing_here(ImVec2 at, ImVec2 size) {
     static const std::map<std::string, const char*> about{
@@ -439,7 +218,7 @@ bool App::row(const Entry& entry, const Listed& model, bool sub, bool selected) 
         const auto count = model.triangles ? shortened(model.triangles) : model.steps.empty() ? std::string() : model.steps[current_step(model)].name;
         float tail = ImGui::CalcTextSize(count.c_str()).x;
         for (const auto* j : jobs_of(entry))   // it is built again, or one of its pieces is being made
-            if (!j->waiting && (j->model == model.piece || std::any_of(model.scene.begin(), model.scene.end(), [&](const Counted& o) { return !o.state.empty() && makes(*j, o.name); }))) {
+            if (!j->waiting && (j->model == model.piece || makes(*j, model.piece) || std::any_of(model.scene.begin(), model.scene.end(), [&](const Counted& o) { return !o.state.empty() && makes(*j, o.name); }))) {
                 work_sign(draw, {end.x - pad - tail - px(12), lo.y + side / 2}, px(4.5f), false);
                 draw->AddText({x, lo.y + (side - line) / 2}, kText, clipped(model.name, room - tail - px(26)).c_str());
                 draw->AddText({end.x - pad - tail, lo.y + (side - line) / 2}, kDim, count.c_str());
@@ -511,7 +290,6 @@ bool App::row(const Entry& entry, const Listed& model, bool sub, bool selected) 
 
 void App::list_column(ImVec2 at, ImVec2 size) {
     column("list", at, size);
-    GetWindowDrawList()->AddLine({at.x + size.x - 1, at.y}, {at.x + size.x - 1, at.y + size.y}, kLine);
     if (area_ == kAreas[1]) {   // the players: what they are, and how they move
         static const char* const kinds[] = {"characters", "animations"};
         if (const int to = segments("kind", kinds, 2, moves_on_); to >= 0) show_moves(to == 1);
@@ -575,8 +353,7 @@ void App::toolbar(ImVec2 at, float width, float height) {
         ImGui::SameLine(0, px(18));
     }
     if (in_effect()) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("%s", effect_->loop() > 0 ? "goes round without an end" : "happens once, and comes again after a pause");
+        say(effect_->loop() > 0 ? "goes round without an end" : "happens once, and comes again after a pause", kDim);
         ImGui::End();
         return;
     }
@@ -602,22 +379,11 @@ void App::toolbar(ImVec2 at, float width, float height) {
         else if (const auto k = fresh("painted")) facts += kDot + std::to_string(k) + " new, not on the model yet";
         if (s.live && !s.pictures.empty() && !on_model()) facts += kDot + std::string("pictures of the work still going on");
         for (const auto& j : jobs_) if (j.item == entry_id_ && !j.waiting && step_of(shown_, j.step) == step_) facts += kDot + (j.what + ", " + elapsed(seconds_now() - j.since));
-        ImGui::AlignTextToFramePadding();
-        ImGui::PushFont(bold(), 0);
-        ImGui::TextColored(ImColor(kAccent), "%s", s.name.c_str());
-        ImGui::PopFont();
-        ImGui::SameLine(0, px(10));
-        const bool live = on_model() && live_work();
+        say(s.name + ": " + facts, kDim);
         const bool parts = on_model() && has_pieces();
-        const float room = ImGui::GetContentRegionAvail().x, wide = (live ? px(44) : 0) + (parts ? px(44) : 0);
-        const float left = ImGui::GetCursorPosX();
-        ImGui::TextDisabled("%s", clipped(facts, room - wide).c_str());
-        if (parts) {
-            ImGui::SameLine(left + room - wide + px(8));
-            pieces_switch();
-        }
-        if (live) {
-            ImGui::SameLine(left + room - px(36));
+        if (parts) pieces_switch();
+        if (on_model() && live_work()) {
+            if (parts) ImGui::SameLine(0, px(4));
             work_switch();
         }
         ImGui::End();
@@ -801,15 +567,18 @@ void App::middle(ImVec2 at, ImVec2 size) {
         if (in_scene()) object_names(at, size);
         counts(at, size.x);
         work_caption(at, size);
-        film_line(at, size);
     } else if (whole_.picture) {
         const float edge = px(14);
         pan_picture("whole", {at.x + edge, at.y + edge}, {size.x - edge * 2, size.y - edge * 2}, whole_, whole_pan_, {1, 1, 1, 1});
     }
-    std::string note = keeping_ ? "the picture is being made in 4K\xe2\x80\xa6" : status_;
-    if (note.empty() && builder_.running() && building_key_ == shown_.key && !shown_.key.empty()) note = "a new version is being prepared\xe2\x80\xa6";
-    if (!note.empty()) GetWindowDrawList()->AddText({at.x + px(12), at.y + px(in_scene() && !in_render() ? 42.f : 8.f)}, kAccent, note.c_str());
-    piece_list({at.x, at.y + (note.empty() ? 0 : px(24))}, size);
+    if (const auto told = full_ ? messages() : std::vector<Cell>{}; !told.empty()) {   // there is no line at the foot then: over the picture, at its foot
+        const auto text = clipped(told[0].text, size.x - px(40));
+        const auto wide = ImGui::CalcTextSize(text.c_str());
+        const ImVec2 lo{at.x + px(10), at.y + size.y - px(18) - wide.y};
+        GetWindowDrawList()->AddRectFilled(lo, {lo.x + wide.x + px(16), lo.y + wide.y + px(8)}, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 190), px(4));
+        GetWindowDrawList()->AddText({lo.x + px(8), lo.y + px(4)}, told[0].ink, text.c_str());
+    }
+    piece_list(at, size);
     ImGui::End();
 }
 
@@ -908,19 +677,11 @@ void App::object_names(ImVec2 at, ImVec2 size) {
         ImGui::PushFont(bold(), 0);
         ImGui::TextUnformatted(object_name(alone_).c_str());
         ImGui::PopFont();
-        if (!bringing()) return;
-        ImGui::SameLine(0, px(12));
-        const auto lo = ImGui::GetCursorScreenPos();
-        const float line = ImGui::GetFrameHeight();
         const auto* wanted = look();
-        work_sign(draw, {lo.x + line * .4f, lo.y + line / 2}, line * .22f, false);
-        draw->AddText({lo.x + line, lo.y + ImGui::GetStyle().FramePadding.y}, kAccent, wanted && making_ == wanted->key() && maker_.running() ? "its file is being made\xe2\x80\xa6" : "it is coming\xe2\x80\xa6");
+        if (bringing()) say(object_name(alone_) + (wanted && making_ == wanted->key() && maker_.running() ? ": its file is being made\xe2\x80\xa6" : ": it is coming\xe2\x80\xa6"), kText);
         return;
     }
-    const auto told = coming_.empty() ? std::to_string(model.objects.size()) + " " + shown_.unit + kDot + "click one to see it alone" : "the other " + shown_.unit + " are coming\xe2\x80\xa6";
-    const auto told_size = ImGui::CalcTextSize(told.c_str());
-    draw->AddRectFilled({at.x + px(10), at.y + px(10)}, {at.x + px(26) + told_size.x, at.y + px(18) + told_size.y}, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 190), px(4));
-    draw->AddText({at.x + px(18), at.y + px(14)}, kDim, told.c_str());
+    say(coming_.empty() ? std::to_string(model.objects.size()) + " " + shown_.unit + kDot + "click one to see it alone" : "the other " + shown_.unit + " are coming\xe2\x80\xa6", kDim);
     const float aspect = size.x / size.y;
     const auto place = [&](float x, float y, float z) { const auto p = c.place({x, y, z}, aspect); return ImVec2{at.x + p.x * size.x, at.y + p.y * size.y}; };
     const float toward_x = std::sin(c.yaw), toward_z = std::cos(c.yaw);
@@ -975,10 +736,9 @@ void App::work_switch() {
 }
 
 void App::work_caption(ImVec2 at, ImVec2 size) {   // to be read from another screen
-    const bool shown = aimed_ && !aiming_ && !aimed_->words.empty();   // by a session, else the part that is being adjusted
-    if (view_.mode == Mode::Uv || (!shown && (!work_.on || !live_work() || work_.at.empty()))) return;
-    const std::string &title = shown ? aimed_->words : work_.at, &said = shown ? aimed_->note : work_.note;
-    const int of = shown ? 0 : work_.of;
+    if (view_.mode == Mode::Uv || !work_.on || !live_work() || work_.at.empty()) return;   // the part that is being adjusted; what a session shows is said at the foot
+    const std::string &title = work_.at, &said = work_.note;
+    const int of = work_.of;
     const float edge = px(10), pad = px(10), most = size.x - edge * 2 - pad * 2;
     if (most < px(60)) return;
     const auto line = [&](ImFont* font, float height, const std::string& text, float room) {   // cut to the room, and its size
@@ -1029,16 +789,7 @@ void App::counts(ImVec2 at, float width) {
         lines.back() += kDot + std::string(text);
     }
     if (drawing && upscaled()) lines.back() = "FSR" + (kDot + lines.back());
-    auto* draw = GetWindowDrawList();
-    const float edge = px(10), row = ImGui::GetTextLineHeight() + px(2);
-    float widest = 0;
-    for (const auto& l : lines) widest = std::max(widest, ImGui::CalcTextSize(l.c_str()).x);
-    const ImVec2 hi{at.x + width - edge, at.y + edge + row * lines.size() + px(8)}, lo{hi.x - widest - px(16), at.y + edge};
-    draw->AddRectFilled(lo, hi, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 190), px(4));
-    for (std::size_t i = 0; i < lines.size(); ++i)
-        draw->AddText({hi.x - px(8) - ImGui::CalcTextSize(lines[i].c_str()).x, lo.y + px(4) + row * i}, i < 2 ? kText : kDim, lines[i].c_str());
-    if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemActive() && ImGui::IsMouseHoveringRect(lo, hi))
-        ImGui::SetTooltip("fps: pictures a second, never more than %d, to keep the PC light.\nms: what the video card needs for one picture. This is the number to compare levels by.\nFSR: it moves, so it is drawn smaller and brought to full size.", kFps);
+    counted_ = std::move(lines);   // written at the foot of the window
     if (shown_.lods.empty()) return;
     std::vector<std::string> names;
     std::vector<const char*> labels;
@@ -1048,7 +799,9 @@ void App::counts(ImVec2 at, float width) {
         labels.push_back(n.c_str());
         across += ImGui::CalcTextSize(n.c_str()).x + ImGui::GetStyle().FramePadding.x * 2;
     }
-    ImGui::SetCursorScreenPos({hi.x - across, hi.y + px(6)});
+    const ImVec2 lods{at.x + width - px(10) - across, at.y + px(10)};
+    GetWindowDrawList()->AddRectFilled({lods.x - px(2), lods.y - px(2)}, {lods.x + across + px(2), lods.y + ImGui::GetFrameHeight() + px(2)}, kPanel, px(6));   // over the model
+    ImGui::SetCursorScreenPos(lods);
     if (const int l = segments("lod", labels.data(), static_cast<int>(labels.size()), level_); l >= 0) show_level(l);
 }
 
@@ -1150,7 +903,8 @@ void App::clip_bar(ImVec2 at, float width, float height) {
     const auto& clips = renderer_.model()->clips;
     const auto start = [&](int i) { view_.clip = i; view_.time = 0; playing = true; };
     const float length = clips[std::max(0, view_.clip)].duration;
-    ImGui::SetNextItemWidth(px(210));
+    const bool tight = width < px(620);   // the time comes first: the speed, and how loud it is, wait for more room
+    ImGui::SetNextItemWidth(tight ? std::clamp(width * .34f, px(90), px(210)) : px(210));
     if (ImGui::BeginCombo("##clip", view_.clip >= 0 ? clips[view_.clip].name.c_str() : "", ImGuiComboFlags_HeightLarge)) {
         for (int i = 0; i < static_cast<int>(clips.size()); ++i) {
             if (ImGui::Selectable(clips[i].name.c_str(), i == view_.clip)) start(i);
@@ -1161,24 +915,28 @@ void App::clip_bar(ImVec2 at, float width, float height) {
     ImGui::SameLine();
     if (icon_button(playing ? Choice{Icon::Pause, "pause"} : Choice{Icon::Play, "play"})) playing = !playing;
     ImGui::SameLine(0, px(12));
-    icon_mark({Icon::Speed, "speed of the clip"});
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(px(84));
-    ImGui::SliderFloat("##speed", &speed, .05f, 2, "", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
-    ImGui::SameLine();
-    const float after = ImGui::GetCursorPosX() + ImGui::CalcTextSize("0.00x").x + px(12);   // the number beside the handle, never under it
-    ImGui::Text("%.2fx", speed);
-    ImGui::SameLine(after);
+    if (!tight) {
+        icon_mark({Icon::Speed, "speed of the clip"});
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(px(84));
+        ImGui::SliderFloat("##speed", &speed, .05f, 2, "", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+        ImGui::SameLine();
+        const float after = ImGui::GetCursorPosX() + ImGui::CalcTextSize("0.00x").x + px(12);   // the number beside the handle, never under it
+        ImGui::Text("%.2fx", speed);
+        ImGui::SameLine(after);
+    }
     const std::string open = view_.clip >= 0 ? clips[view_.clip].name : "";
     if (!sounds_.empty()) {
         const bool on = sounds_.volume() > 0;
         const char* problem = sounds_.problem().empty() ? nullptr : sounds_.problem().c_str();
         if (icon_button(on ? Choice{Icon::Sound, "sound", problem} : Choice{Icon::Muted, "muted", problem})) { set_volume(on ? 0 : louder_); keep(); }
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(px(70));
-        float volume = sounds_.volume();
-        if (ImGui::SliderFloat("##volume", &volume, 0, 1, "", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) set_volume(volume);
-        if (ImGui::IsItemDeactivatedAfterEdit()) keep();
+        if (!tight) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(px(70));
+            float volume = sounds_.volume();
+            if (ImGui::SliderFloat("##volume", &volume, 0, 1, "", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) set_volume(volume);
+            if (ImGui::IsItemDeactivatedAfterEdit()) keep();
+        }
         ImGui::SameLine(0, px(12));
     }
     char clock[48];
@@ -1196,7 +954,6 @@ void App::clip_bar(ImVec2 at, float width, float height) {
     ImGui::SameLine();
     ImGui::SetCursorPosX(width - px(8) - ImGui::CalcTextSize(clock).x);
     ImGui::TextDisabled("%s", clock);
-    GetWindowDrawList()->AddLine(at, {at.x + width, at.y}, kLine);
     ImGui::End();
 }
 
@@ -1207,14 +964,7 @@ void App::data_column(ImVec2 at, ImVec2 size) {
     ImGui::SetNextWindowSize(size);
     ImGui::Begin("data", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
                                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
-    GetWindowDrawList()->AddLine(at, {at.x, at.y + size.y}, kLine);
     if (shown_name_.empty()) { ImGui::End(); return; }
-    const auto title = [&](const char* text) {
-        ImGui::Dummy({1, px(4)});
-        ImGui::PushFont(bold(), 0);
-        ImGui::TextColored(ImColor(kAccent), "%s", text);
-        ImGui::PopFont();
-    };
     ImGui::PushFont(bold(), ImGui::GetStyle().FontSizeBase * 1.25f);
     const auto name_at = ImGui::GetCursorScreenPos();
     const float name_line = ImGui::GetTextLineHeight(), name_room = ImGui::GetContentRegionAvail().x;
@@ -1234,8 +984,7 @@ void App::data_column(ImVec2 at, ImVec2 size) {
         const bool scene = in_scene(), alone = view_.only >= 0, own = alone && on_own_file();
         const auto of = alone ? object_counts(view_.only) : Counted{"", shown_.triangles, shown_.vertices, {}};
         const std::size_t here = alone ? model->objects[view_.only].triangles : model->triangles();
-        title(alone ? of.name.c_str() : scene ? "Scene" : "Model");
-        if (ImGui::BeginTable("numbers", 2, ImGuiTableFlags_BordersInnerH)) {
+        if (section("model", alone ? of.name : scene ? "Scene" : "Model") && ImGui::BeginTable("numbers", 2, ImGuiTableFlags_BordersInnerH)) {
             const auto line = [&](const char* name, const std::string& value) {
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
@@ -1259,12 +1008,10 @@ void App::data_column(ImVec2 at, ImVec2 size) {
             if (shown_.reduced && !level_ && !own && static_cast<std::int64_t>(here) < of.triangles) line("on screen", "reduced to " + shortened(static_cast<std::int64_t>(here)));
             ImGui::EndTable();
         }
-        if (!alone && !shown_.photo.path.empty()) {   // the one of a single object is below its name in the list
-            title(model->photo ? "Photograph" : "In the game");
-            photo(shown_.photo);
-        }
-        title(scene ? "Maps" : "Textures");
-        if (own && !renderer_.maps()) ImGui::TextDisabled("This look has none.");
+        if (!alone && !shown_.photo.path.empty() && section("photo", model->photo ? "Photograph" : "In the game")) photo(shown_.photo);   // the one of a single object is below its name in the list
+        const bool textures = section("textures", scene ? "Maps" : "Textures");
+        if (!textures) {}
+        else if (own && !renderer_.maps()) ImGui::TextDisabled("This look has none.");
         else if (shown_.textures.empty() && !scene) ImGui::TextDisabled("Not painted yet.");
         else {
             float x = 0;
@@ -1280,8 +1027,8 @@ void App::data_column(ImVec2 at, ImVec2 size) {
         }
         const float gap = px(6), side = std::floor((ImGui::GetContentRegionAvail().x - gap * 2) / 3);
         for (const auto& set : shown_.textures) {
+            if (!textures || (shown_.textures.size() > 1 && !section("textures/" + set.name, set.name))) continue;
             ImGui::PushID(set.name.c_str());
-            if (shown_.textures.size() > 1) ImGui::TextDisabled("%s", set.name.c_str());
             int column = 0;
             for (const auto& map : set.maps) {
                 if (column++ % 3) ImGui::SameLine(0, gap);
@@ -1301,12 +1048,8 @@ void App::data_column(ImVec2 at, ImVec2 size) {
             }
             ImGui::PopID();
         }
-        if (scene) {
-            title((static_cast<char>(std::toupper(static_cast<unsigned char>(shown_.unit[0]))) + shown_.unit.substr(1)).c_str());
-            object_list();
-        }
-        if (!model->clips.empty()) {
-            title("Animations");
+        if (scene && section("objects", static_cast<char>(std::toupper(static_cast<unsigned char>(shown_.unit[0]))) + shown_.unit.substr(1))) object_list();
+        if (!model->clips.empty() && section("animations", "Animations")) {
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, 0});
             ImGuiListClipper rows;
             const float height = ImGui::GetTextLineHeight() + px(7);
@@ -1441,15 +1184,7 @@ void App::object_list() {
 }
 
 void App::process_column() {
-    const auto title = [&](const std::string& text, const std::string& tail) {
-        ImGui::Dummy({1, px(4)});
-        ImGui::PushFont(bold(), 0);
-        ImGui::TextColored(ImColor(kAccent), "%s", text.c_str());
-        ImGui::PopFont();
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(tail.c_str()).x));
-        ImGui::TextDisabled("%s", tail.c_str());
-    };
+    const auto title = [](const std::string& text, const std::string& tail) { heading_bar(text, tail); };
     const int count = static_cast<int>(shown_.steps.size());
     const auto done = std::count_if(shown_.steps.begin(), shown_.steps.end(), [](const Step& s) { return s.done(); });
     title("Steps", std::to_string(done) + " of " + std::to_string(count) + " done");

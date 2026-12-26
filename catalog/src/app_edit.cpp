@@ -1,6 +1,7 @@
 // Changing the set of a photograph in the tab of the screenshots: pieces, creatures and lamps, live. What was changed goes into
 // Screenshots/scene.json by Pipeline/screenshots/compose.py, which then lays the set out again.
 #include "app.hpp"
+#include "ui_parts.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +13,6 @@ using nlohmann::json;
 namespace catalog {
 namespace {
 
-constexpr ImU32 kAccent = IM_COL32(0xd6, 0xc9, 0xa6, 255), kDim = IM_COL32(0x99, 0x9a, 0x9d, 255);
 constexpr float kFrames = 30;   // a second, as the clips are made
 
 json list(const XMFLOAT3& v) { return {v.x, v.y, v.z}; }
@@ -274,13 +274,7 @@ bool App::edit_mouse(ImVec2 lo, int w, int h) {   // true: the mouse holds what 
 void App::edit_column() {
     auto& l = *stage_->live();
     const auto& style = ImGui::GetStyle();
-    const auto title = [&](const char* text) {
-        const auto& fonts = ImGui::GetIO().Fonts->Fonts;
-        ImGui::Dummy({1, style.FramePadding.y});
-        ImGui::PushFont(fonts.Size > 1 ? fonts[1] : nullptr, 0);
-        ImGui::TextColored(ImColor(kAccent), "%s", text);
-        ImGui::PopFont();
-    };
+    const auto title = [](const char* text) { heading_bar(text); };
     const auto note = [](const char* text) {
         ImGui::PushTextWrapPos(0);
         ImGui::TextDisabled("%s", text);

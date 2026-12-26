@@ -1,5 +1,6 @@
 // The catalogue program: what is open, what is loading, and when a frame is worth drawing.
 #pragma once
+#include "app_frame.hpp"
 #include "background.hpp"
 #include "fall.hpp"
 #include "library.hpp"
@@ -115,9 +116,16 @@ public:
     void keep_picture();                         // of what is seen, in 4K, beside the photographs
     void full_screen(bool on);
     bool in_full() const { return full_; }
-    bool panel() const { return panel_; }        // the right column, in every tab; in the full screen the controls over the picture
-    bool list_open() const { return list_; }     // the left one
-    void show_sides(bool list, bool panel);      // a closed column is a strip with its button; kept with the closed groups
+    bool panel() const { return sides_.panel; }        // the right column, in every tab; in the full screen the controls over the picture
+    bool list_open() const { return sides_.list; }   // the side bar
+    bool below_open() const { return sides_.below; }
+    const Sides& sides() const { return sides_; }
+    void set_blocks(const Sides& sides, bool work) { sides_ = sides; work_side_ = work; wake(); }   // for a picture: nothing is kept
+    void show_sides(bool list, bool panel);      // kept with the closed groups
+    void show_below(bool below);                 // the clips and their time
+    void show_work(bool on);                     // in the side bar: everything that is being made now, in place of a list
+    const std::vector<Cell>& foot() const { return foot_; }
+    bool work_shown() const { return work_side_ && sides_.list; }
 
     void take_photograph();                    // from where the camera is: at once as it is seen, then the final one by the path tracer
     bool in_process() const { return !in_screenshots() && !shown_.steps.empty() && (tab_ == Tab::Process || (shown_.glb.empty() && !effect_)); }   // no 3D model yet: only the steps
@@ -187,6 +195,9 @@ public:
     void poll();                                 // finished loads, helper programs, changed files
     DWORD next_deadline() const;                 // milliseconds until poll() has something to do
     void start_helpers() { helpers_ = true; refresh_at_ = 1; }
+    void watch_folders();                        // every folder that holds an entry of the list, whatever its tab
+    bool watches(const std::string& folder) const { return watches_.contains(folder); }
+    bool folder_changed();                       // since it was asked last, in a file the list is made of
     Tempo& tempo() { return tempo_; }            // of the drawing thread
     void take_pointed(std::optional<Pointed> pointed);   // opens what a session shows, then its camera goes there; asked once a second
     bool pointed_at() const { return aimed_ && !aiming_; }
@@ -230,16 +241,26 @@ private:
     std::vector<const Job*> jobs_of(const Entry& entry) const;
     const Job* job_on(const std::string& piece) const;   // of the open creature or map; null: nobody works on it
     const Change* fresh_change(const std::string& piece) const;   // it passed a step some seconds ago
-    void work_line(float from, float width, float height);
     std::filesystem::path tile_file(const Listed& model) const;
     std::filesystem::path glb_file(const Listed& model) const { return root_ / wide(model.glb); }
 
     void ui();
-    void fall_line();
     void say_what_is_open();
     void side_keys();
-    void grip(bool of_list, float edge, float top);   // the button that closes and opens a column; edge: where the middle begins or ends
-    void tab_bar(float width, float height);
+    void activity_bar(ImVec2 at, ImVec2 size);   // app_activity.cpp
+    void side_bar(ImVec2 at, ImVec2 size, float bar);
+    void work_column(ImVec2 at, ImVec2 size);
+    void status_bar(ImVec2 at, ImVec2 size);     // app_frame.cpp
+    std::vector<Cell> messages();                // what is to be said now, the most urgent first
+    void say(const std::string& what, ImU32 ink) { if (!what.empty()) said_.emplace_back(what, ink); }
+    void block_frames(const Frame& f);
+    void layout_buttons(const Pane& model, float bar);
+    float layout_buttons_wide() const;
+    void bar_ends(const char* name, const Pane& bar);   // a row that has more than fits is moved by the arrows at its ends, or the wheel
+    void pull_edge(bool of_list, const Frame& f);
+    void pull_below(const Frame& f, float bar);
+    void clip_names(ImVec2 at, ImVec2 size);
+    bool section(const std::string& key, const std::string& text);   // of the details
     void nothing_here(ImVec2 at, ImVec2 size);
     void list_column(ImVec2 at, ImVec2 size);
     void data_column(ImVec2 at, ImVec2 size);
@@ -298,7 +319,6 @@ private:
     ImVec2 film_size(ImVec2 size) const;         // of the picture that is drawn
     void film_picture();
     void film_switch();
-    void film_line(ImVec2 at, ImVec2 size);
     const PieceChoice& piece_choice() const;
     void list_pieces();                          // of what is on the card now, and what of it is left out
     void choose_pieces(PieceChoice choice);
@@ -428,7 +448,12 @@ private:
     Weather weather_ = Weather::Sun;
     Tab scene_tab_ = Tab::Render;                // the next scene like this one opens on it
     ImVec2 focus_mark_{-1, -1};
-    bool list_ = true, panel_ = true;            // the columns that are open
+    Sides sides_;                                // the blocks that are open
+    bool work_side_ = false;                     // the side bar shows what is being made
+    bool has_below_ = false, has_panel_ = true;  // there is something to show in them now
+    std::vector<Cell> foot_;                     // as it was drawn last
+    std::vector<std::pair<std::string, ImU32>> said_;   // in this picture, by what is seen: the line at the foot shows it
+    std::vector<std::string> counted_;           // of the model that is seen: for the line at the foot
     bool full_ = false, covers_ = false, comparing_ = false;
     int keeping_ = 0;                            // pictures of the interface until one is kept: it is said before
     Texture compared_;
@@ -501,7 +526,8 @@ private:
     std::string making_, making_file_;           // the look maker_ works on
     std::string photographing_;                  // the file it is working on
     bool open_file_changed() const;
-    std::vector<std::unique_ptr<FolderWatch>> watches_;
+    std::map<std::string, std::unique_ptr<FolderWatch>> watches_;
+    std::shared_ptr<const Library> watched_;     // the list they were chosen by
     ULONGLONG refresh_at_ = 0, refreshed_ = 0, build_after_ = 0;
     bool listing_ = false;                       // lister_ is refreshing the index (else it draws a tile)
     bool pictures_due_ = true;                   // something has changed since look_for_pictures() found nothing

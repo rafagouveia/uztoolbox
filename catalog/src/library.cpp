@@ -165,7 +165,20 @@ Found find(const Library& library, const std::string& wanted) {
             for (const auto& m : e.models)
                 if (wanted == id + '/' + m.piece || (!m.variant.empty() && wanted == id + '/' + m.variant)) return {&e, &m};
         }
+    constexpr std::string_view live = "@live";
+    if (wanted.ends_with(live)) {
+        auto row = wanted.substr(0, wanted.size() - live.size());
+        if (row.ends_with('/')) row.pop_back();
+        if (!row.empty()) return find(library, row);
+    }
     return {};
+}
+
+std::vector<std::string> folders_of(const Library& library) {
+    std::vector<std::string> out{"Creatures", "Races", "Environments", "VFX"};
+    for (const auto& e : library.entries)
+        if (const auto top = e.id.substr(0, e.id.find('/')); !top.empty() && std::find(out.begin(), out.end(), top) == out.end()) out.push_back(top);
+    return out;
 }
 
 bool same_mesh(const std::string& piece, const std::string& other) {

@@ -4,6 +4,7 @@
 #include "fall.hpp"
 #include "follow.hpp"
 #include "icons.hpp"
+#include <imgui_internal.h>
 #include "ui_draw.hpp"
 
 #include <nlohmann/json.hpp>
@@ -573,6 +574,34 @@ void test_background(const fs::path& work) {
     };
     CHECK(told("preview.png") && told("biomes.json"));
     CHECK(!told("notes.txt"));
+    // every tab is kept up to date alike: whatever folder an entry of the list lies in is watched, those of the players as those of the creatures
+    CHECK(FolderWatch::matters(L"races.json") && FolderWatch::matters(L"Humans\\Male\\Docs\\model.json") && FolderWatch::matters(L"Humans\\Male\\Temp\\live\\next.glb") && FolderWatch::matters(L"Attacks\\Sparks\\sparks.uzvc"));
+    {
+        const auto root = work / "all-watched";
+        fs::remove_all(root);
+        const std::vector<std::string> ids{"Creatures/Demons/Beast", "Races/Humans", "Environments/Cave", "VFX/Attacks/Sparks", "Vehicles/Cart"};
+        std::vector<json> entries;
+        for (const auto& id : ids) {
+            fs::create_directories(root / id);
+            entries.push_back(entry(id, id.substr(id.rfind('/') + 1), 10, {listed("", "", 0, 0)}));
+        }
+        entries.push_back(entry("Gone/Nobody", "Nobody", 10, {listed("", "", 0, 0)}));   // a folder that is not there does no harm
+        write(root / "Pipeline/panel/cache/catalog.json", index_of(entries));
+        App app(root, nullptr, 1);
+        app.read_index();
+        app.watch_folders();
+        CHECK(!app.watches("Gone") && !app.folder_changed());
+        for (const auto& id : ids) {
+            CHECK(app.watches(id.substr(0, id.find('/'))));
+            write(root / id / "model.json", "{}");
+            bool found = false;
+            for (int i = 0; i < 100 && !found; ++i) { found = app.folder_changed(); if (!found) Sleep(10); }
+            if (!found) std::printf("a change in %s was not noticed\n", id.c_str());
+            CHECK(found);
+            Sleep(50);
+            app.folder_changed();
+        }
+    }
     Child child;
     CHECK(child.start(L"cmd /c echo said & exit 3", work, work / "child.log"));
     CHECK(!child.start(L"cmd /c exit 0", work, work / "child.log"));   // one at a time
@@ -640,18 +669,24 @@ void test_pace() {   // near 60 on every screen, and never more
 
 // ---- the program, with a hand on a mouse that does not exist
 
-constexpr int kTabs = 37;   // how high the tabs are: every place below is counted from their lower edge
+constexpr int kRow = 37;   // how high a row of controls is, and the name over the side bar
 
+// Every place below is counted as if the side bar (300 wide), the middle and the details (340) lay side by side without a gap, the name over the side bar left out:
+// with the blocks at their usual width that is where they are. raw_...: in the window as it is.
 struct Hand {
     App& app;
-    int width, height;   // of what is below the tabs
+    int width, height;
     gpu::Ref<gpu::Texture> screen;
     gpu::Ref<gpu::View> target;
     explicit Hand(App& a, int w = 1616, int h = 869) : app(a), width(w), height(h) {
-        screen = app.renderer().device()->texture({.width = static_cast<std::uint32_t>(width), .height = static_cast<std::uint32_t>(height + kTabs), .usage = gpu::Usage::RenderTarget});
+        screen = app.renderer().device()->texture({.width = static_cast<std::uint32_t>(width + 66), .height = static_cast<std::uint32_t>(height + 31), .usage = gpu::Usage::RenderTarget});
         target = app.renderer().device()->view(screen, gpu::Usage::RenderTarget);
     }
-    void frame(float seconds = 0) { app.draw_frame(target, width, height + kTabs, seconds); }
+    ImVec2 place(float x, float y) const {
+        if (x < 300) return {x + 51, y + kRow};
+        return x < width - 340 ? ImVec2{x + 56, y >= height - kRow ? y + 5 : y} : ImVec2{x + 61, y};
+    }
+    void frame(float seconds = 0) { app.draw_frame(target, width + 66, height + 31, seconds); }
     void settle() {
         for (int calm = 0, i = 0; calm < 3 && i < 50; ++i) {   // a helper may bring a picture of the list just now
             for (int wait = 0; !app.settled() && wait < 10000; ++wait) { Sleep(1); app.poll(); }
@@ -661,14 +696,26 @@ struct Hand {
         }
         CHECK(app.settled());
     }
-    void move(float x, float y) { ImGui::GetIO().AddMousePosEvent(x, y + kTabs); frame(); frame(); }
+    void raw_move(float x, float y) { ImGui::GetIO().AddMousePosEvent(x, y); frame(); frame(); }
+    void move(float x, float y) { const auto p = place(x, y); raw_move(p.x, p.y); }
     Picture read() {
-        auto all = app.renderer().read_back(screen);
-        all.rgba.erase(all.rgba.begin(), all.rgba.begin() + std::size_t{4} * all.width * kTabs);
-        all.height -= kTabs;
-        return all;
+        const auto all = raw_read();
+        Picture out;
+        out.width = width;
+        out.height = height;
+        out.rgba.resize(std::size_t{4} * width * height);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x) {
+                const auto p = place(static_cast<float>(x), static_cast<float>(y));
+                const int from = std::min(static_cast<int>(p.y), all.height - 1);
+                std::memcpy(&out.rgba[(std::size_t(y) * width + x) * 4], &all.rgba[(std::size_t(from) * all.width + static_cast<int>(p.x)) * 4], 4);
+            }
+        return out;
     }
-    std::string tab(float x) { click(x, -kTabs / 2.f); settle(); return app.area(); }
+    Picture raw_read() { return app.renderer().read_back(screen); }
+    void raw_click(float x, float y) { raw_move(x, y); button(0, true); button(0, false); frame(); }
+    void activity(int which) { raw_click(28, which < 4 ? 23.f + 40 * which : 197.f); settle(); }   // 4: what is being made
+    std::string tab(int which) { activity(which); return app.area(); }
     void button(int which, bool down) { ImGui::GetIO().AddMouseButtonEvent(which, down); frame(); }
     void click(float x, float y) { move(x, y); button(0, true); button(0, false); frame(); }
     void drag(int which, float x, float y, float to_x, float to_y) { move(x, y); button(which, true); move(to_x, to_y); button(which, false); }
@@ -809,24 +856,24 @@ void test_program(const fs::path& work) {
     hand.click(150, 195);
     hand.settle();
     CHECK(app.open_id() == "Creatures/Demons/Third/00-Body" && !app.renderer().model() && !app.status().empty());
-    CHECK(hand.tab(250) == "Maps" && app.open_id() == "Environments/Cave" && !app.renderer().model() && app.status().empty());
+    CHECK(hand.tab(2) == "Maps" && app.open_id() == "Environments/Cave" && !app.renderer().model() && app.status().empty());
     CHECK(apart(seen(788, 434), {200, 200, 200}) < 6);
 
     // the tabs: each goes back to what was open in it; an empty one shows nothing, and nothing plays behind it
-    CHECK(hand.tab(60) == "Creatures" && app.open_id() == "Creatures/Demons/Third/00-Body");
+    CHECK(hand.tab(0) == "Creatures" && app.open_id() == "Creatures/Demons/Third/00-Body");
     app.open("Demons/First");
     hand.settle();
     app.playing = true;
     CHECK(app.animating());
-    CHECK(hand.tab(150) == "Players" && !app.in_area() && !app.animating() && apart(seen(788, 300), kBack) == 0 && apart(seen(1450, 300), kBack) == 0);
+    CHECK(hand.tab(1) == "Players" && !app.in_area() && !app.animating() && apart(seen(788, 300), kBack) == 0 && apart(seen(1450, 300), kBack) == 0);
     app.read_index();   // a new list does not take the owner out of the tab
     hand.settle();
     CHECK(app.area() == "Players" && app.open_id() == "Creatures/Demons/First/00-Body");
-    CHECK(hand.tab(60) == "Creatures" && app.in_area() && app.renderer().model() && app.animating());
+    CHECK(hand.tab(0) == "Creatures" && app.in_area() && app.renderer().model() && app.animating());
     app.playing = false;
     app.open("Environments/Cave");   // what is asked for brings its tab
     hand.settle();
-    CHECK(app.area() == "Maps" && hand.tab(60) == "Creatures" && app.open_id() == "Creatures/Demons/First/00-Body");
+    CHECK(app.area() == "Maps" && hand.tab(0) == "Creatures" && app.open_id() == "Creatures/Demons/First/00-Body");
     hand.click(80, 21);
     ImGui::GetIO().AddInputCharactersUTF8("sec");
     hand.frame();
@@ -931,7 +978,7 @@ void test_pieces(const fs::path& work) {   // each piece of a model is hidden an
         for (int i = 0; i < p.width * p.height; ++i) { const auto* c = &p.rgba[std::size_t(i) * 4]; n += c[channel] > 60 && c[channel] > 2 * c[(channel + 1) % 3] && c[channel] > 2 * c[(channel + 2) % 3]; }
         return n;
     };
-    const auto press = [&](int row, int times = 1) { const auto at = app.piece_at(row); hand.move(at.x, at.y - kTabs); for (int i = 0; i < times; ++i) { hand.button(0, true); hand.button(0, false); } for (int i = 0; i < 30; ++i) hand.frame(); };   // half a second later the next click is a new one
+    const auto press = [&](int row, int times = 1) { const auto at = app.piece_at(row); hand.raw_move(at.x, at.y); for (int i = 0; i < times; ++i) { hand.button(0, true); hand.button(0, false); } for (int i = 0; i < 30; ++i) hand.frame(); };   // half a second later the next click is a new one
 
     app.playing = false;
     app.view().clip = -1;
@@ -1280,7 +1327,7 @@ void test_process(const fs::path& work) {
     CHECK(app.in_process() && app.shown().steps[app.step()].id == "source" && app.status().empty());   // opened on the step it is in
     CHECK(apart(seen(788, 434), {250, 250, 0}) < 6);
     const auto bar = [&](int piece) { return seen(74.f + 212 * (piece + .5f) / 3, 101); };
-    CHECK(apart(bar(0), {0xd6, 0xc9, 0xa6}) < 12 && apart(bar(1), {0xe5, 0xe4, 0xe0}) < 12 && apart(bar(2), {0x54, 0x55, 0x5a}) < 12);
+    CHECK(apart(bar(0), {238, 238, 238}) < 12 && apart(bar(1), {229, 229, 229}) < 12 && apart(bar(2), {74, 74, 74}) < 12);
 
     // another step: both pictures in view; a click opens one at its full size, Escape goes back
     hand.click(1450, 105);
@@ -1404,7 +1451,7 @@ void test_process(const fs::path& work) {
     hand.frame();
     app.show_tab(Tab::Model);
     hand.settle();
-    hand.click(1190, 130);
+    hand.click(1190, 60);
     hand.settle();
     CHECK(app.level() == 1 && app.renderer().model()->triangles() == 8 && app.status().empty());
     CHECK(app.view().camera == camera && app.renderer().model()->clips.size() == 2);   // the button took the click, not the model behind it
@@ -1825,7 +1872,7 @@ void test_scene(const fs::path& work) {
     CHECK(!app.in_scene());
     app.show_object(0);
     CHECK(app.object() == -1);   // a creature has no objects to choose
-    hand.tab(250);
+    hand.tab(2);
     CHECK(app.open_id() == "Environments/Cave/Props" && app.in_scene() && app.object() == -1 && app.view().mode == Mode::Textured && app.status().empty());
     CHECK(app.find_object("Bell") == 1 && app.find_object("Nothing") == -1);
     const auto whole = app.view().camera;
@@ -1837,7 +1884,7 @@ void test_scene(const fs::path& work) {
     const auto signs = [&] {   // pixels of the accent colour in the picture: the name and the frame of what is pointed at
         const auto screen = hand.read();
         int found = 0;
-        for (int y = 100; y < hand.height; ++y) for (int x = 304; x < 1272; ++x) found += apart(at(screen, x, y), {0xd6, 0xc9, 0xa6}) < 6;
+        for (int y = 100; y < hand.height; ++y) for (int x = 304; x < 1272; ++x) found += apart(at(screen, x, y), {238, 238, 238}) < 6;
         return found;
     };
     hand.move(320, 840);
@@ -1858,15 +1905,15 @@ void test_scene(const fs::path& work) {
     CHECK(app.object() == 1);
     hand.key(ImGuiKey_Escape);
     CHECK(app.object() == -1 && app.view().camera == whole);
-    float row = 0;   // the list on the right: its rows are below the last title, by name
-    for (float y = 120; y < 420 && !row; y += 6) {
+    float row = 0;   // the list on the right, by name, from below: its title would close it
+    for (float y = 420; y > 120 && !row; y -= 6) {
         hand.click(1450, y);
-        if (app.object() == 0) row = y;
+        if (app.object() == 1) row = y;
         else CHECK(app.object() == -1);
     }
     CHECK(row > 0);
-    for (float y = row; y < row + 60 && app.object() == 0; y += 6) hand.click(1450, y);
-    CHECK(app.object() == 1);
+    for (float y = row; y > row - 60 && app.object() == 1; y -= 6) hand.click(1450, y);
+    CHECK(app.object() == 0);
     app.show_object(-1);
 
     // a new version of the scene keeps the object that is looked at
@@ -2129,7 +2176,7 @@ void test_map(const fs::path& work) {
     app.show_tab(Tab::Model);
     const auto bar = [&](float piece) { return at(hand.read(), static_cast<int>(74 + 212 * piece / 3), 101); };
     hand.settle();
-    CHECK(apart(bar(.5f), {0xd6, 0xc9, 0xa6}) < 12 && apart(bar(1.25f), {0xd6, 0xc9, 0xa6}) < 12 && apart(bar(1.75f), {0x54, 0x55, 0x5a}) < 12 && apart(bar(2.5f), {0x54, 0x55, 0x5a}) < 12);   // half of the second
+    CHECK(apart(bar(.5f), {238, 238, 238}) < 12 && apart(bar(1.25f), {238, 238, 238}) < 12 && apart(bar(1.75f), {74, 74, 74}) < 12 && apart(bar(2.5f), {74, 74, 74}) < 12);   // half of the second
 
     CHECK(count(look, 1280, 1600) == 0);
     app.show_object(app.find_object("Altar"));
@@ -2366,7 +2413,7 @@ void test_groups(const fs::path& work) {
         CHECK(at_row(100) == "Creatures/Demons/First/00-Body" && !app.folded("Creatures/Abyss"));   // found by the filter in a closed group, which opens
         app.list_as("", Order::Newest);
         hand.click(150, 60);
-        CHECK(app.folded("Creatures/Abyss") && hand.tab(250) == "Maps" && app.open_id() == "Environments/Cave" && !app.folded("Maps/Abyss"));   // each tab closes its own
+        CHECK(app.folded("Creatures/Abyss") && hand.tab(2) == "Maps" && app.open_id() == "Environments/Cave" && !app.folded("Maps/Abyss"));   // each tab closes its own
         app.set_upscale(3);
     }
     App again(root, nullptr, 1);
@@ -2398,6 +2445,7 @@ void test_sides(const fs::path& work) {
     list(50);
     for (const auto& [width, height] : {std::pair{1616, 869}, {944, 484}}) {   // the second: the inside of the smallest window
         fs::remove(cache / "view.json");
+        float wide = 0;
         {
             App app(root, nullptr, 1);
             app.remember(cache / "view.json");
@@ -2405,24 +2453,45 @@ void test_sides(const fs::path& work) {
             app.open("");
             Hand hand(app, width, height);
             hand.settle();
-            const float middle = height / 2.f;
-            const auto background = [&](float x) { hand.move(width / 2.f, 3); hand.settle(); return apart(at(hand.read(), static_cast<int>(x), height - 60), {0x25, 0x26, 0x28}) < 14; };   // of the middle, which has another colour than a column
+            const float w = width + 66.f, middle = height / 2.f;
+            const auto open = [&](const char* name) { const auto* b = ImGui::FindWindowByName(name); return b && b->Active; };
+            const auto chord = [&](ImGuiKey k, bool alt = false) {
+                auto& io = ImGui::GetIO();
+                io.AddKeyEvent(ImGuiMod_Ctrl, true);
+                if (alt) io.AddKeyEvent(ImGuiMod_Alt, true);
+                hand.key(k);
+                io.AddKeyEvent(ImGuiMod_Ctrl, false);
+                io.AddKeyEvent(ImGuiMod_Alt, false);
+                hand.frame();
+            };
             const auto camera = [&] { const auto& c = app.view().camera; return std::array{c.yaw, c.pitch, c.zoom, c.target.x, c.target.y, c.target.z}; };
-            CHECK(app.list_open() && app.panel());
-            hand.drag(0, width / 2.f - 60, middle - 80, width / 2.f - 20, middle - 60);
+            CHECK(app.list_open() && app.panel() && open("list") && open("data"));
+            hand.raw_move(w / 2, middle);
+            hand.button(0, true);
+            hand.raw_move(w / 2 + 40, middle + 20);
+            hand.button(0, false);
             const auto stood = camera();
-            hand.click(307, middle);
-            CHECK(!app.list_open() && app.panel() && background(24));
-            hand.click(8, middle - 90);   // the whole strip opens it
-            CHECK(app.list_open() && app.panel() && !background(24));
-            hand.click(width - 347.f, middle);
-            CHECK(app.list_open() && !app.panel() && background(width - 24.f));
-            hand.click(width - 8.f, 60);
-            CHECK(app.panel() && !background(width - 24.f));
+            hand.activity(0);   // pressed again: it closes
+            CHECK(!app.list_open() && app.panel() && !open("list"));
+            hand.activity(4);
+            CHECK(app.work_shown() && open("work") && !open("list") && app.area() == "Creatures");
+            hand.activity(0);
+            CHECK(app.list_open() && !app.work_shown() && open("list"));
+            chord(ImGuiKey_B);
+            CHECK(!app.list_open() && app.panel());
+            chord(ImGuiKey_B);
+            chord(ImGuiKey_B, true);
+            CHECK(app.list_open() && !app.panel() && !open("data"));
+            chord(ImGuiKey_B, true);
+            CHECK(app.panel() && open("data") && app.below_open());
+            chord(ImGuiKey_J);
+            CHECK(!app.below_open());
+            chord(ImGuiKey_J);
+            CHECK(app.below_open());
             hand.key(ImGuiKey_F2);
             CHECK(!app.list_open() && app.panel());
             hand.key(ImGuiKey_F4);   // one is open: both close
-            CHECK(!app.list_open() && !app.panel() && background(24) && background(width - 24.f));
+            CHECK(!app.list_open() && !app.panel() && !open("list") && !open("data"));
             CHECK(camera() == stood);
             hand.key(ImGuiKey_F4);
             CHECK(app.list_open() && app.panel());
@@ -2446,11 +2515,36 @@ void test_sides(const fs::path& work) {
             app.show_moves(false);
             app.show_area("Creatures");
             hand.settle();
+            const Sides all;   // an edge is pulled: the block follows the mouse, and stays so wide
+            const auto f = frame_of({w, height + 31.f}, 1, all, kRow, true, true);
+            app.show_sides(true, true);
+            hand.settle();
+            hand.raw_move(f.list.end().x + 2, middle);
+            hand.button(0, true);
+            hand.raw_move(f.list.end().x + 42, middle);
+            hand.button(0, false);
+            wide = app.sides().list_wide;
+            const auto pulled = frame_of({w, height + 31.f}, 1, app.sides(), kRow, true, true);   // also where the window is too narrow for both sides
+            CHECK(std::abs(pulled.list.size.x - f.list.size.x - 40) < 3 && app.sides().panel_wide == kPanelWide);
+            app.show_sides(false, false);
         }
         App again(root, nullptr, 1);
         again.remember(cache / "view.json");
-        CHECK(!again.list_open() && !again.panel());
+        CHECK(!again.list_open() && !again.panel() && std::abs(again.sides().list_wide - wide) < 1 && wide > 338);
     }
+    for (const float scale : {1.f, 1.25f, 1.5f, 2.f})   // the blocks lie side by side, with the gap of the engine between them, in whole pixels
+        for (const ImVec2 size : {ImVec2{960, 540}, {1920, 1040}, {2560, 1400}, {3840, 2080}})
+            for (int which = 0; which < 8; ++which) {
+                const Sides sides{(which & 1) != 0, (which & 2) != 0, (which & 4) != 0};
+                const float gap = std::round(kGap * scale);
+                const auto f = frame_of(size, scale, sides, std::round(kRow * scale), true, true);
+                CHECK(f.list.there() == sides.list && f.below.there() == sides.below && f.panel.there() == sides.panel && f.model.size.x >= 120 * scale && f.model.size.y > 200);
+                CHECK(f.model.at.x == (sides.list ? f.list.end().x : f.activity.end().x) + gap && (!sides.list || f.list.at.x == f.activity.end().x));
+                CHECK(!sides.panel || f.model.size.x == 120 * scale || (f.panel.at.x == f.model.end().x + gap && f.panel.end().x == size.x - gap));
+                CHECK(!sides.below || (f.below.at.y == f.model.end().y + gap && f.below.end().y == f.status.at.y && f.below.size.x == f.model.size.x));
+                CHECK(f.status.end().y == size.y);
+                for (const auto* b : {&f.activity, &f.list, &f.model, &f.below, &f.panel, &f.status}) CHECK(b->at.x == std::floor(b->at.x) && b->size.y == std::floor(b->size.y));
+            }
 
     App app(root, nullptr, 1);
     app.read_index();
@@ -2474,6 +2568,103 @@ void test_sides(const fs::path& work) {
 }
 
 // What is being made now: the notes of now.py that count, how they are said, and where their signs are and lead to.
+void test_one_row(const fs::path& work) {   // what was open as a live state of its own stays open when that has gone into the row of its model: the selection, the camera and the area
+    const auto root = work / "one-row";
+    const auto cache = root / "Pipeline/panel/cache";
+    fs::create_directories(cache / "glb");
+    for (const char* name : {"red", "blue"}) fs::copy_file(work / (std::string(name) + ".glb"), cache / "glb" / (std::string(name) + ".glb"), fs::copy_options::overwrite_existing);
+    auto live = listed("Male@live", glb_of("blue"), 12, 0);
+    live["variant"] = "live";
+    const auto list = [&](const std::vector<json>& models) {
+        auto human = entry("Races/Humans", "Human", 10, models);
+        human["area"] = "Players";
+        write(cache / "catalog.json", index_of({entry("Creatures/Demons/First", "First", 20, {listed("00-Body", glb_of("red"), 12, 0)}), human}));
+    };
+    list({listed("Female", glb_of("red"), 12, 0), listed("Male", glb_of("red"), 12, 0), live});
+    App app(root, nullptr, 1);
+    app.read_index();
+    app.open("Races/Humans/Male@live");
+    Hand hand(app);
+    hand.settle();
+    CHECK(app.open_id() == "Races/Humans/Male@live" && app.renderer().model());
+    app.view().camera.yaw = .7f;
+    list({listed("Female", glb_of("red"), 12, 0), listed("Male", glb_of("blue"), 12, 0)});
+    app.read_index();
+    hand.settle();
+    CHECK(app.open_id() == "Races/Humans/Male" && app.area() == "Players" && app.renderer().model() && about(app.view().camera.yaw, .7f));
+    CHECK(find(app.library(), "Races/Humans/Male@live").model->piece == "Male" && !find(app.library(), "Races/Nobody/@live").model && find(app.library(), "Demons/First/@live").model->piece == "00-Body");
+}
+
+void test_foot(const fs::path& work) {   // every message of the window is in the line at its foot; nothing lies on anything else, however narrow the window is
+    for (int room = 0; room < 1400; room += 7) {
+        std::vector<Cell> cells;
+        for (const auto& [rank, whole, least] : {std::tuple{0, 90.f, 0.f}, {2, 700.f, 180.f}, {4, 300.f, 110.f}, {3, 80.f, 0.f}, {8, 200.f, 110.f}, {12, 120.f, 0.f}}) {
+            cells.push_back({.rank = rank, .least = least});
+            cells.back().whole = whole;
+        }
+        share_foot(cells, static_cast<float>(room), 20);
+        float used = 0;
+        for (const auto& c : cells) {
+            CHECK(c.wide == 0 || (c.wide >= (c.least > 0 ? c.least : c.whole) && c.wide <= c.whole));
+            if (c.wide > 0) used += c.wide + (used > 0 ? 20 : 0);
+        }
+        CHECK(used <= static_cast<float>(room) && (room < 90 || cells[0].wide == 90) && (room < 290 || cells[1].wide >= 180));
+    }
+    const auto root = work / "foot";
+    const auto cache = root / "Pipeline/panel/cache";
+    fs::create_directories(cache / "glb");
+    fs::copy_file(work / "red.glb", cache / "glb/red.glb", fs::copy_options::overwrite_existing);
+    auto human = entry("Races/Humans", "Human", 8, {listed("Male", glb_of("red"), 12, 0)});
+    human["area"] = "Players";
+    write(cache / "catalog.json", index_of({entry("Creatures/Demons/First", "First", 9, {listed("00-Body", glb_of("red"), 12, 0)}), human}));
+    const auto clock = static_cast<double>(std::time(nullptr));
+    const std::string words = "The right hand was made again and now holds the whip", note = "new: the hand, the grip and the belt; still old: the legs, the feet and the bust, which are being made again now";
+    for (const int width : {1000, 1920}) {
+        App app(root, nullptr, 1);
+        app.read_index();
+        app.open("Demons/First");
+        Hand hand(app, width - 66, 640);
+        hand.settle();
+        app.playing = false;
+        const auto cell = [&](const std::string& name) { for (const auto& c : app.foot()) if (c.name == name && c.wide > 0) return c; return Cell{}; };
+        const auto apart_ = [&] {   // from the left to the right, none on another one, none outside
+            std::vector<Cell> seen;
+            for (const auto& c : app.foot()) if (c.wide > 0) seen.push_back(c);
+            std::sort(seen.begin(), seen.end(), [](const Cell& a, const Cell& b) { return a.at.x < b.at.x; });
+            bool good = !seen.empty() && seen.front().at.x >= 0 && seen.back().at.x + seen.back().wide <= width;
+            for (std::size_t i = 1; i < seen.size(); ++i) good &= seen[i - 1].at.x + seen[i - 1].wide + 8 < seen[i].at.x;
+            return good;
+        };
+        hand.frame();
+        CHECK(cell("work").text == "nothing at work now" && cell("message").text.empty() && cell("job").text.empty() && apart_());
+        app.pretend({{"Races/Humans", "high", "his hands are being repaired", {}, 100, clock - 50, false, {}}, {"Creatures/Demons/First", "paint", "the paint is made", {}, 0, clock - 5, false, {}}});
+        for (int i = 0; i < 300 && app.jobs().size() < 2; ++i) { Sleep(5); app.poll(); }
+        hand.settle();
+        CHECK(cell("work").text == "2 at work" && cell("job").text.starts_with("Human: his hands are being repaired") && cell("job").share > .4f && apart_());
+        Pointed shown{7, app.open_id(), "textured", "", words, note};
+        shown.time = -1;
+        app.take_pointed(shown);
+        hand.settle();
+        app.take_pointed(shown);
+        hand.frame();
+        const auto told = cell("message");
+        CHECK(told.text.starts_with(words) && told.text.ends_with(note) && apart_());
+        CHECK(width > 1500 ? told.wide > 600 : told.drawn.ends_with("\xe2\x80\xa6") && told.drawn.size() < told.text.size());   // cut, the whole of it is in its tip
+        const auto before = hand.raw_read();
+        hand.raw_move(told.at.x + 40, before.height - 10.f);
+        for (int i = 0; i < 40; ++i) hand.frame(.05f);
+        const auto after = hand.raw_read();
+        int changed = 0;   // over the line: the tip
+        for (int y = before.height - 160; y < before.height - 30; ++y) for (int x = 60; x < std::min(width, 700); ++x) changed += apart(at(before, x, y), at(after, x, y)) > 60;
+        CHECK(width > 1500 || changed > 200);   // what is there whole needs none
+        const auto job = cell("job");
+        CHECK(job.wide > 0);
+        hand.raw_click(job.at.x + 10, before.height - 10.f);   // it goes there
+        hand.settle();
+        CHECK(app.open_id() == "Races/Humans/Male" && app.area() == "Players");
+    }
+}
+
 void test_now(const fs::path& work) {
     const auto root = work / "now";
     const auto cache = root / "Pipeline/panel/cache";
@@ -2529,10 +2720,12 @@ void test_now(const fs::path& work) {
     app.playing = false;
     for (int i = 0; i < 3; ++i) hand.frame();
     CHECK(!app.wants_frame() && !app.animating() && app.signs());   // only the signs ask for the next picture
-    const auto top = [&] {   // the sign in the line at the top, as it is now
+    const auto cell = [&](const std::string& name) { for (const auto& c : app.foot()) if (c.name == name && c.wide > 0) return c; return Cell{}; };
+    CHECK(cell("work").text == count_of(app.jobs()) && cell("work").sign == 1 && !cell("job").text.empty() && cell("job").share >= 0 && cell("version").text.starts_with("UzCatalog "));
+    const auto top = [&] {   // the sign in the line at the foot, as it is now
         const auto all = app.renderer().read_back(hand.screen);
         std::vector<std::uint8_t> out;
-        for (int y = 6; y < 31; ++y) for (int x = 320; x < 480; ++x) out.push_back(all.rgba[(std::size_t(y) * all.width + x) * 4]);
+        for (int y = all.height - 26; y < all.height; ++y) for (int x = 8; x < 30; ++x) out.push_back(all.rgba[(std::size_t(y) * all.width + x) * 4]);
         return out;
     };
     std::set<std::vector<std::uint8_t>> stages;
@@ -2544,12 +2737,12 @@ void test_now(const fs::path& work) {
     hand.settle();
     hand.key(ImGuiKey_Escape);
     CHECK(app.signs());
-    const auto line = [&](float x) { hand.click(x, -kTabs / 2.f); hand.settle(); return app.open_id(); };
+    const auto first_card = [&] { hand.activity(4); hand.click(150, 50); hand.settle(); return app.open_id(); };
     fs::remove(cache / "now/other.json");   // it would come first and leads nowhere
     Sleep(1100);
     app.poll();
     hand.settle();
-    CHECK(app.jobs().size() == 4 && line(600) == cave + "/Props" && app.area() == "Maps" && !app.in_process());   // to the scene that has the piece
+    CHECK(app.jobs().size() == 4 && first_card() == cave + "/Props" && app.area() == "Maps" && !app.in_process());   // to the scene that has the piece
 
     pieces["scene"][0].update({{"state", "High"}, {"share", .3}});
     level["process"][1]["state"] = "done";
@@ -2564,7 +2757,7 @@ void test_now(const fs::path& work) {
         hand.settle();
         const auto screen = hand.read();
         int found = 0;
-        for (int y = 40; y < hand.height; ++y) for (int x = 300; x < 1276; ++x) found += apart(at(screen, x, y), {0xa6, 0xd8, 0xa0}) < 6;
+        for (int y = 40; y < hand.height; ++y) for (int x = 300; x < 1276; ++x) found += apart(at(screen, x, y), {134, 200, 142}) < 6;
         return found;
     };
     CHECK(label() > 300);
@@ -2572,10 +2765,11 @@ void test_now(const fs::path& work) {
         hand.settle();
         const auto screen = hand.read();
         int found = 0;
-        for (int y = 46; y < 74; ++y) for (int x = 200; x < 290; ++x) found += apart(at(screen, x, y), {0xd6, 0xc9, 0xa6}) < 30;
+        for (int y = 46; y < 74; ++y) for (int x = 200; x < 290; ++x) found += apart(at(screen, x, y), {137, 185, 239}) < 30;
         return found;
     };
-    CHECK(sign() == 0);
+    hand.activity(2);
+    CHECK(!app.work_shown() && sign() == 0);
     hand.click(150, 60);
     CHECK(app.folded("Maps/Abyss") && sign() > 5);   // seen on the closed group too
 
@@ -3786,22 +3980,16 @@ void test_fall(const fs::path& work) {
     app.open("Demons/Red");
     Hand hand(app);
     hand.settle();
-    const auto sign = [&] {   // the line at the foot of the middle: from where to where it goes
-        const auto p = hand.read();
-        std::array<int, 4> box{p.width, p.height, 0, 0};
-        for (int y = p.height - 120; y < p.height; ++y)
-            for (int x = 310; x < p.width - 350; ++x)
-                if (apart(at(p, x, y), {0x4a, 0x44, 0x34}) == 0) box = {std::min(box[0], x), std::min(box[1], y), std::max(box[2], x), std::max(box[3], y)};
-        return box;
-    };
-    CHECK(sign()[2] == 0);
+    const auto told = [&] { for (const auto& c : app.foot()) if (c.name == "message" && c.wide > 0) return c; return Cell{}; };   // at the foot of the window
+    CHECK(!told().text.starts_with("The catalogue fell"));
     app.tell_fall(last);
     hand.settle();
-    const auto box = sign();
-    CHECK(box[2] - box[0] > 300 && box[3] - box[1] > 20 && box[3] - box[1] < 60);
+    const auto line = told();
+    CHECK(line.text.starts_with("The catalogue fell on " + last->when) && line.buttons.size() == 2 && line.buttons[1].first == "ok");
     write_png(work / "fell.png", app.renderer().read_back(hand.screen));
-    hand.click(box[2] - 20.f, (box[1] + box[3]) / 2.f);
-    CHECK(sign()[2] == 0 && !fall::untold(crash));
+    hand.raw_click(line.at.x + line.wide - 10, hand.height + 31 - kStatusHigh / 2);
+    hand.frame();
+    CHECK(!told().text.starts_with("The catalogue fell") && !fall::untold(crash));
 
     // ended by Windows, without a word of its own: what it did last is in window.run, the rest in the dump of Windows
     Child child;
@@ -3883,6 +4071,7 @@ int main(int count, char** list) {
     const auto work = fs::absolute(list[1]);
     fs::remove_all(work);
     fs::create_directories(work);
+    if (std::getenv("CATALOG_TESTS_FALL")) fall::watch(work, "tests", false);   // where a test falls: the log is in Pipeline/panel/cache/crash of the folder of the tests
     write_glb(work / "red.glb", {200, 20, 20});
     write_glb(work / "blue.glb", {20, 20, 200});
     write_glb(work / "level.glb", {9, 9, 9}, false, Made::Level);
@@ -3890,7 +4079,7 @@ int main(int count, char** list) {
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
     const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
-                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
+                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;
         const int before = failures;

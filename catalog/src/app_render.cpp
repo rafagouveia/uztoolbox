@@ -231,7 +231,7 @@ void App::fit_screen() {
 void App::render_keys() {
     const auto& io = ImGui::GetIO();
     if (io.WantTextInput || window_open_ || io.KeyCtrl || io.KeyAlt) return;
-    if (ImGui::IsKeyPressed(ImGuiKey_H, false)) show_sides(list_, !panel_);
+    if (ImGui::IsKeyPressed(ImGuiKey_H, false)) show_sides(sides_.list, !sides_.panel);
     if (ImGui::IsKeyPressed(ImGuiKey_F, false) || ImGui::IsKeyPressed(ImGuiKey_F11, false)) full_screen(!full_);
     if (full_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) full_screen(false);
     const auto held = [](ImGuiKey key) { return ImGui::IsKeyDown(key) ? 1.f : 0.f; };
@@ -297,7 +297,7 @@ void App::render_view(ImVec2 at, ImVec2 size) {
 void App::render_bar() {
     if (icon_button({Icon::Return, "back to the view"}) && seen_ >= 0) look_from(seen_);
     ImGui::SameLine(0, px(12));
-    if (icon_switch({Icon::Controls, "controls", "The key H, or F3 as in every tab."}, panel_)) show_sides(list_, !panel_);
+    if (icon_switch({Icon::Controls, "controls", "The key H, or F3 as in every tab."}, sides_.panel)) show_sides(sides_.list, !sides_.panel);
     ImGui::SameLine(0, px(3));
     if (icon_button({Icon::FullScreen, "full screen", "The key F; escape leads back."})) full_screen(true);
     ImGui::SameLine(0, px(12));
@@ -319,12 +319,7 @@ Shot App::shot_of(int view) const {   // its photograph, or the small picture th
 }
 
 void App::render_column() {
-    const auto title = [](const char* text) {
-        ImGui::Dummy({1, ImGui::GetStyle().FramePadding.y});
-        ImGui::PushFont(bold(), 0);
-        ImGui::TextColored(ImColor(kAccent), "%s", text);
-        ImGui::PopFont();
-    };
+    const auto title = [](const char* text) { heading_bar(text); };
     const auto slider = [&](const char* name, float* value, float lo, float hi, const char* format, const char* tip, bool even = true) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(ImColor(kDim), "%s", name);

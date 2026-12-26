@@ -264,6 +264,38 @@ void paint(const Pen& p, Icon icon) {
         p.draw->AddRectFilled(p.at(6.2f, 6.2f), p.at(12.8f, 12.8f), p.ink, p.scale);
         break;
     case Icon::Folder: p.lines({{2, 16}, {2, 3.5f}, {7.4f, 3.5f}, {9.4f, 6}, {17, 6}, {17, 16}}, true); break;
+    case Icon::Creatures:   // a head with horns
+        p.lines({{5.4f, 8.2f}, {2.8f, 6.8f}, {2.3f, 2.5f}, {4.8f, 4.6f}, {7.4f, 5.2f}, {11.6f, 5.2f}, {14.2f, 4.6f}, {16.7f, 2.5f}, {16.2f, 6.8f}, {13.6f, 8.2f}}, false);
+        p.lines({{5.4f, 8.2f}, {5.8f, 12.6f}, {9.5f, 17.6f}, {13.2f, 12.6f}, {13.6f, 8.2f}}, false);
+        p.lines({{7.4f, 9.8f}, {8.6f, 10.8f}}, false);
+        p.lines({{11.6f, 9.8f}, {10.4f, 10.8f}}, false);
+        break;
+    case Icon::Players:
+        p.ring(9.5f, 5.6f, 3.4f);
+        p.draw->PathLineTo(p.at(2.8f, 17));
+        p.draw->PathBezierCubicCurveTo(p.at(2.8f, 9.8f), p.at(16.2f, 9.8f), p.at(16.2f, 17));
+        p.draw->PathStroke(p.ink, p.wide());
+        break;
+    case Icon::Maps:   // folded in three
+        p.lines({{1.6f, 4.8f}, {6.8f, 2.6f}, {12.2f, 4.8f}, {17.4f, 2.6f}, {17.4f, 14.2f}, {12.2f, 16.4f}, {6.8f, 14.2f}, {1.6f, 16.4f}}, true);
+        p.lines({{6.8f, 2.6f}, {6.8f, 14.2f}}, false, 1.3f);
+        p.lines({{12.2f, 4.8f}, {12.2f, 16.4f}}, false, 1.3f);
+        break;
+    case Icon::Effects:   // sparks
+        p.lines({{8, 4.2f}, {9.6f, 8.4f}, {14, 10}, {9.6f, 11.6f}, {8, 15.8f}, {6.4f, 11.6f}, {2.8f, 10}, {6.4f, 8.4f}}, true);
+        p.lines({{15.4f, 1.6f}, {15.4f, 6}}, false, 1.3f);
+        p.lines({{13.2f, 3.8f}, {17.6f, 3.8f}}, false, 1.3f);
+        p.dot(15.6f, 15.6f, 1.2f);
+        break;
+    case Icon::Work:   // the beat of what is alive, as in every activity monitor
+        p.lines({{1, 10}, {4.8f, 10}, {7.4f, 2.8f}, {11.6f, 16.6f}, {14.2f, 10}, {18, 10}}, false);
+        break;
+    case Icon::SideBar: case Icon::Below: case Icon::Details:
+        p.box(2, 3, 17, 16);
+        if (icon == Icon::SideBar) p.draw->AddRectFilled(p.sharp(2, 3), p.sharp(7, 16), p.ink);
+        else if (icon == Icon::Below) p.draw->AddRectFilled(p.sharp(2, 11), p.sharp(17, 16), p.ink);
+        else p.draw->AddRectFilled(p.sharp(12, 3), p.sharp(17, 16), p.ink);
+        break;
     case Icon::Count: break;
     }
 }
@@ -300,7 +332,8 @@ bool pressed(const Choice& what, ImU32 ground, ImU32 ink, bool filled) {
 const char* name_of(Icon icon) {
     static const char* const names[] = {"textured", "clay", "wire", "UV", "render", "cinematic", "front", "three quarters", "side", "back", "above", "sun", "evening", "overcast",
                                         "skeleton", "grid", "cloth", "follow", "feet", "way", "play", "pause", "speed", "sound", "muted",
-                                        "back to the view", "controls", "full screen", "take a picture", "change the scene", "done", "pieces", "shown", "hidden", "record", "stop", "open the folder"};
+                                        "back to the view", "controls", "full screen", "take a picture", "change the scene", "done", "pieces", "shown", "hidden", "record", "stop", "open the folder",
+                                        "creatures", "players", "maps", "effects", "at work", "side bar", "below", "details"};
     static_assert(std::size(names) == static_cast<std::size_t>(Icon::Count));
     return names[static_cast<int>(icon)];
 }
@@ -314,7 +347,7 @@ int icon_segments(const char* id, const Choice* choices, int count, int chosen) 
     for (int i = 0; i < count; ++i) {
         if (i) ImGui::SameLine();
         const bool on = i == chosen;
-        if (pressed(choices[i], on ? kAccent : kRaised, on ? kInkOnAccent : kInk, on)) now = i;
+        if (pressed(choices[i], on ? kSelected : kPanel, on ? kAccent : kDim, false)) now = i;
     }
     ImGui::PopStyleVar();
     ImGui::PopID();
@@ -322,7 +355,7 @@ int icon_segments(const char* id, const Choice* choices, int count, int chosen) 
 }
 
 bool icon_switch(const Choice& what, bool on) {
-    const bool now = pressed(what, on ? kSelected : kRaised, on ? kAccent : kInk, false);
+    const bool now = pressed(what, on ? kSelected : kPanel, on ? kAccent : kDim, false);
     if (on) {   // as a lamp that is lit: the colour alone is not seen at a glance
         const auto lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
         const float s = scale_now(), side = std::round(5 * s);

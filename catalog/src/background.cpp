@@ -150,7 +150,7 @@ bool FolderWatch::matters(const std::wstring& file) {
     if (ends(L".png"))
         return name == L"preview.png" || ends(L"_basecolor.png") || ends(L"_normal.png") || ends(L"_orm.png") || ends(L"_ao.png") ||
                ends(L"_emissive.png") || ends(L"_opacity.png");
-    return name == L"production.json" || name == L"occurrences.jsonl" || name == L"final-manifest.json" || name == L"biomes.json" || name == L"catalog.json" || name == L"dungeon.json" || name == L"report.json" || name == L"bake-report.json" ||
+    return name == L"production.json" || name == L"occurrences.jsonl" || name == L"final-manifest.json" || name == L"biomes.json" || name == L"races.json" || name == L"states.json" || name == L"model.json" || ends(L".uzvc") || name == L"catalog.json" || name == L"dungeon.json" || name == L"report.json" || name == L"bake-report.json" ||
            name == L"high.npz" || name == L"packed.npz" || name == L"bake.json" || name == L"sketch.npz" ||   // what proves the steps of a piece of a map; the pre-high of a creature
            name == L"look-high.jpg" || (ends(L".jpg") && path.find(L"\\looks\\") != path.npos) ||                             // and what they look like
            (path.find(L"\\progress\\") != path.npos && (name == L"now.json" || name == L"progress.json"));   // a paint that goes on

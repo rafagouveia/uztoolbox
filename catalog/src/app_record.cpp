@@ -135,29 +135,4 @@ void App::film_switch() {
     if (icon_switch({filming() ? Icon::Halt : Icon::Record, filming() ? "stop (F9)" : "record (F9)", "A film in HD of what is seen here, a minute at most.\nIt is copied when it ends: paste it into a chat."}, filming())) film_now();
 }
 
-void App::film_line(ImVec2 at, ImVec2 size) {   // over the view, not in the film
-    const bool on = filming();
-    if (!on && !film_ && film_note_.empty()) return;
-    char time[16];
-    const int seconds = on ? static_cast<int>(film_->seconds()) : 0;
-    std::snprintf(time, sizeof time, "%d:%02d", seconds / 60, seconds % 60);
-    const std::string said = on ? time : film_ ? "\xe2\x80\xa6" : film_note_;
-    const float high = std::round(ImGui::GetFrameHeight()), pad = px(10), dot = px(5);
-    const bool folder = !on && !film_ && !film_kept_.empty();
-    const auto text = ImGui::CalcTextSize(said.c_str());
-    const float across = std::round(pad * 2 + text.x + (on ? dot * 2 + px(8) : 0) + (folder ? px(40) : 0)), top = at.y + px(8);
-    const ImVec2 lo{std::round(at.x + (size.x - across) / 2), std::round(top)}, hi{lo.x + across, lo.y + high + px(8)};
-    auto* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(lo, hi, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 215), px(4));
-    float x = lo.x + pad;
-    if (on) {
-        draw->AddCircleFilled({x + dot, (lo.y + hi.y) / 2}, dot, kRecording);
-        x += dot * 2 + px(8);
-    }
-    draw->AddText({x, std::round((lo.y + hi.y - text.y) / 2)}, on ? kText : film_kept_.empty() ? kWarn : kText, said.c_str());
-    if (!folder) return;
-    ImGui::SetCursorScreenPos({x + text.x + px(8), lo.y + px(4)});
-    if (icon_button({Icon::Folder, "open the folder"})) ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + film_kept_.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
-}
-
 }  // namespace catalog
