@@ -93,12 +93,13 @@ void read_moves(const std::filesystem::path& file, Moves& m) {
     m.head_.insert(m.head_.end(), heads.begin(), heads.end());
     m.turns_.insert(m.turns_.end(), turns.begin(), turns.end());
     m.frames += static_cast<int>(frames);
+    const auto words = [](const Json& at) { return at.is_string() ? std::vector<std::string>{at.get<std::string>()} : at.get<std::vector<std::string>>(); };
     const auto inside = [&](int first, int count) { if (first < before || count < 2 || first > m.frames - count) throw wrong("has a clip without its frames"); };
     try {
         const auto j = Json::parse(b.begin() + 16, b.begin() + 16 + text);
         for (const auto& c : j.at("clips")) {
             ClipInfo i;
-            i.id = c.at("id"); i.title = c.at("title"); i.take = c.at("take"); i.source = c.at("source"); i.path = c.at("path").get<std::vector<std::string>>();
+            i.id = c.at("id"); i.title = c.at("title"); i.take = c.at("take"); i.source = c.at("source"); i.path = words(c.at("path"));
             i.loop = c.at("loop"); i.first = before + c.at("first").get<int>(); i.frames = c.at("frames");
             i.speed = c.at("speed"); i.way = c.at("way"); i.turn = c.at("turn"); i.slip = c.at("slip_cm_s");
             inside(i.first, i.frames);
@@ -113,7 +114,8 @@ void read_moves(const std::filesystem::path& file, Moves& m) {
             m.spans.push_back({s.at("group"), s.at("take"), before + s.at("first").get<int>(), s.at("frames")});
             inside(m.spans.back().first, m.spans.back().frames);
         }
-        m.credit.merge(j.value("credit", std::map<std::string, std::string>{}));
+        if (const auto credit = j.find("credit"); credit != j.end() && credit->is_string()) { for (const auto& c : j.at("clips")) m.credit.emplace(c.at("source").get<std::string>(), credit->get<std::string>()); }
+        else m.credit.merge(j.value("credit", std::map<std::string, std::string>{}));
     } catch (const Json::exception& e) { throw wrong(std::string("cannot be read: ") + e.what()); }
 }
 
@@ -135,6 +137,13 @@ int Skeleton::bone(const std::string& name) const {
     throw std::runtime_error("no bone called " + name);
 }
 
+// Other data may lie beside the clips (the irons of the horse): only a file that says it is a set of animations is read as one.
+static bool holds_moves(const std::filesystem::path& file) {
+    char mark[4]{};
+    std::ifstream in(file, std::ios::binary);
+    return in.read(mark, 4) && !std::memcmp(mark, "UZMV", 4);
+}
+
 std::vector<std::filesystem::path> move_files(const std::filesystem::path& folder) {
     const auto main = folder / "Pack/moves.bin";
     std::vector<std::filesystem::path> out;
@@ -143,7 +152,7 @@ std::vector<std::filesystem::path> move_files(const std::filesystem::path& folde
         std::error_code inner;
         if (!it->is_directory(inner) || it->path().filename() == "Project" || it->path().filename() == "Temp" || it->path().filename() == "Sources") continue;
         for (std::filesystem::directory_iterator file(it->path(), inner), last; !inner && file != last; file.increment(inner))
-            if (file->path().extension() == ".bin" && file->path().filename() != "body.bin" && file->path() != main) out.push_back(file->path());
+            if (file->path().extension() == ".bin" && file->path().filename() != "body.bin" && file->path() != main && holds_moves(file->path())) out.push_back(file->path());
     }
     std::sort(out.begin(), out.end());
     out.insert(out.begin(), main);

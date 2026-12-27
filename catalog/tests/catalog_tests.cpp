@@ -2497,6 +2497,30 @@ void test_sides(const fs::path& work) {
             CHECK(app.list_open() && app.panel());
             hand.key(ImGuiKey_F3);
             CHECK(app.list_open() && !app.panel() && camera() == stood);
+            hand.key(ImGuiKey_F3);
+            hand.settle();
+            for (const bool of_list : {true, false}) {   // by its arrow: the small one closes it, and the whole strip opens it
+                const auto shown = [&] { return of_list ? app.list_open() : app.panel(); };
+                const auto press = [&](bool foot) {
+                    const auto f = frame_of({w, height + 31.f}, 1, app.sides(), kRow, 2, true);
+                    const auto& grip = of_list ? f.list_grip : f.panel_grip;
+                    hand.raw_move(grip.at.x + grip.size.x / 2, foot ? grip.end().y - 20 : grip.at.y + grip.size.y / 2);
+                    hand.button(0, true);
+                    hand.button(0, false);
+                    hand.raw_move(w / 2, middle);
+                    hand.settle();
+                };
+                press(false);
+                CHECK(!shown() && (of_list ? app.panel() : app.list_open()) && !open(of_list ? "list" : "data") && open(of_list ? "grip of the list" : "grip of the data") && camera() == stood);
+                press(true);
+                CHECK(shown() && open(of_list ? "list" : "data") && camera() == stood);
+                hand.key(of_list ? ImGuiKey_F2 : ImGuiKey_F3);   // the keys and the arrows are of one state
+                hand.settle();
+                press(true);
+                CHECK(app.list_open() && app.panel());
+            }
+            hand.key(ImGuiKey_F3);
+            hand.settle();
             for (const auto* area : {"Players", "Maps", "VFX", "Creatures"}) {   // also where there is nothing to open
                 app.show_area(area);
                 hand.key(ImGuiKey_F2);
@@ -2539,10 +2563,14 @@ void test_sides(const fs::path& work) {
                 const float gap = std::round(kGap * scale);
                 const auto f = frame_of(size, scale, sides, std::round(kRow * scale), true, true);
                 CHECK(f.list.there() == sides.list && f.below.there() == sides.below && f.panel.there() == sides.panel && f.model.size.x >= 120 * scale && f.model.size.y > 200);
-                CHECK(f.model.at.x == (sides.list ? f.list.end().x : f.activity.end().x) + gap && (!sides.list || f.list.at.x == f.activity.end().x));
+                CHECK(f.model.at.x == (sides.list ? f.list.end().x : f.list_grip.end().x) + gap && (sides.list || f.list_grip.at.x == f.activity.end().x) && (!sides.list || f.list.at.x == f.activity.end().x));
                 CHECK(!sides.panel || f.model.size.x == 120 * scale || (f.panel.at.x == f.model.end().x + gap && f.panel.end().x == size.x - gap));
                 CHECK(!sides.below || (f.below.at.y == f.model.end().y + gap && f.below.end().y == f.status.at.y && f.below.size.x == f.model.size.x));
                 CHECK(f.status.end().y == size.y);
+                for (const auto& [grip, open] : {std::pair{&f.list_grip, sides.list}, {&f.panel_grip, sides.panel}}) {   // the arrows of the sides
+                    CHECK(grip->size.x == std::round(kGrip * scale) && grip->size.y == (open ? std::round(kGripHigh * scale) : f.status.at.y));
+                    CHECK(!open || (grip->at.x >= f.model.at.x && grip->end().x <= f.model.end().x && grip->at.y > std::round(kRow * scale) && grip->end().y < f.model.end().y));
+                }
                 for (const auto* b : {&f.activity, &f.list, &f.model, &f.below, &f.panel, &f.status}) CHECK(b->at.x == std::floor(b->at.x) && b->size.y == std::floor(b->size.y));
             }
 
@@ -3462,9 +3490,9 @@ Moves small_moves(const Skeleton& s) {
 void write_pack(const fs::path& file, const std::vector<std::string>& ids, std::size_t cut = 0) {
     json clips = json::array();
     for (std::size_t i = 0; i < ids.size(); ++i)
-        clips.push_back({{"id", ids[i]}, {"title", ids[i]}, {"take", "t"}, {"source", "own"}, {"path", {"Riding"}}, {"loop", true}, {"first", i * 20}, {"frames", 20},
+        clips.push_back({{"id", ids[i]}, {"title", ids[i]}, {"take", "t"}, {"source", "own"}, {"path", ids.size() == 1 ? json("Riding") : json::array({"Riding"})}, {"loop", true}, {"first", i * 20}, {"frames", 20},
                          {"speed", 0}, {"way", 0}, {"turn", 0}, {"slip_cm_s", 0}, {"marks", {{"hit", .1}}}});
-    const auto text = json{{"clips", clips}}.dump();
+    const auto text = json{{"clips", clips}, {"credit", "ours"}}.dump();   // a category and a credit may be one word
     const auto frames = static_cast<std::uint32_t>(ids.size() * 20);
     const std::uint32_t head[3] = {2, static_cast<std::uint32_t>(text.size()), frames};
     std::string b = "UZMV" + std::string(reinterpret_cast<const char*>(head), 12) + text;
@@ -3679,6 +3707,7 @@ end)");
     write_pack(packs / "Riding/riding.bin", {"mount"});
     write_pack(packs / "Temp/half.bin", {"idle"});
     write(packs / "Pack/body.bin", "UZBD");
+    write(packs / "Riding/irons.bin", "floats of something else");   // other data beside the clips is no set of animations
     const auto files = move_files(packs);
     CHECK(files.size() == 2 && files[0].filename() == "moves.bin" && files[1].filename() == "riding.bin");
     Moves read;
