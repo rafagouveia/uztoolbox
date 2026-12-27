@@ -471,8 +471,7 @@ void Stage::look_round() {   // what the smooth surfaces mirror, seen from the m
         context_->targets(sides_[k], sides_depth_);
         context_->clear(sides_[k], empty);
         context_->clear_depth(sides_depth_);
-        context_->pixel_shader(ps_set_);
-        draw_pieces(f, false, 0);
+        draw_pieces(f, false, 0, ps_set_, ps_set_cut_);
     }
     std::vector<Shining> all;
     for (const auto& p : lamps_) {
@@ -558,8 +557,7 @@ int Stage::piece_at(const Lens& lens, float x, float y, int width, int height) {
     const float empty[4] = {-1, 0, 0, 0};
     context_->clear(one.rtv, empty);
     context_->clear_depth(dsv);
-    context_->pixel_shader(ps_pick_);
-    draw_pieces(f, true, 0);
+    draw_pieces(f, true, 0, ps_pick_, ps_pick_);
     context_->no_targets();
     int out = -1;
     std::memcpy(&out, context_->read(one.texture, 0, 0, 1, 1).data(), sizeof out);

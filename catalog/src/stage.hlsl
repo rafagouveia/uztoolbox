@@ -262,8 +262,7 @@ float4 folded(float3 c, float far) { return float4(c / (1 + max(c.r, max(c.g, c.
 
 void cut(float2 uv) { if (cutoff > 0) clip(map0.Sample(tiling, uv).a - cutoff); }
 
-float4 PSSet(Mid i, bool front : SV_IsFrontFace) : SV_Target {
-    cut(i.uv);
+float4 piece_of(Mid i) {
     const Part p = parts[i.part];
     Skin s = skin_of(i, p);
     const float3 way = eye - i.world, v = normalize(way);
@@ -298,6 +297,10 @@ float4 PSSet(Mid i, bool front : SV_IsFrontFace) : SV_Target {
     if (live && chosen && i.piece == (int)chosen - 1) s.glow += float3(.84, .79, .65) * (pow(1 - nv, 3) * .8 + .015);
     return folded(through_air(c + s.glow, far), i.pos.w);
 }
+
+// A shader that can drop a pixel keeps the card from leaving out what is hidden before it is computed, also where nothing is dropped: only what is cut goes through the second.
+float4 PSSet(Mid i) : SV_Target { return piece_of(i); }
+float4 PSSetCut(Mid i) : SV_Target { cut(i.uv); return piece_of(i); }
 
 // ---- the lens and the finish
 

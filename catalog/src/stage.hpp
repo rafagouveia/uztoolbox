@@ -78,7 +78,7 @@ private:
     void resize(int width, int height);
     void pass(gpu::Shader* shader, const Target& to, const Target& from, const Target* glow = nullptr);
     static DirectX::XMFLOAT4X4 seen_through(const Lens& lens, int width, int height);
-    void draw_pieces(const FrameData& frame, bool with_model, int chosen);
+    void draw_pieces(const FrameData& frame, bool with_model, int chosen, gpu::Shader* whole, gpu::Shader* cut);
     void open_measured();
 
     struct Shadow { gpu::Ref<gpu::View> dsv; gpu::Ref<gpu::View> srv; int side = 0; };   // stage_light.cpp
@@ -101,7 +101,7 @@ private:
     gpu::Device* device_;
     gpu::Context* context_;
     gpu::Ref<gpu::Shader> vs_set_, vs_whole_;
-    gpu::Ref<gpu::Shader> ps_set_, ps_lens_, ps_bright_, ps_halve_, ps_double_, ps_finish_;
+    gpu::Ref<gpu::Shader> ps_set_, ps_set_cut_, ps_lens_, ps_bright_, ps_halve_, ps_double_, ps_finish_;
     gpu::Ref<gpu::Layout> layout_;
     gpu::Ref<gpu::Buffer> frame_, draw_, vertices_, indices_, parts_;
     gpu::Ref<gpu::View> parts_view_, round_, cube_;
