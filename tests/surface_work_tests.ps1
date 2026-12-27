@@ -110,6 +110,14 @@ try {
         Check ((Lay $case[0] $net $floor $case[1]) -eq 0) "$($case[0]): $said"
         Check ((Heights $case[0]) -eq $case[2]) "$($case[0]): $(Heights $case[0])"
     }
+    # Over a roof of two slopes, 1 mm from its ridge: along the slope with flat, nearly straight up with smooth.
+    $roof = Sheet 'Roof' @(-1, -1, 0, 0, -1, 1, 0, 1, 1, -1, 1, 0, 1, -1, 0, 1, 1, 0) @(0, 1, 2, 3, 1, 4, 5, 2)
+    $over = Sheet 'Over' @(-0.001, -0.5, 1.2, -0.001, 0.5, 1.2, -0.0012, 0.5, 1.2, -0.0012, -0.5, 1.2) @(0, 1, 2, 3)
+    foreach ($case in @(@('flat', 0.0707107), @('smooth', 0.0001))) {
+        $null = Lay "roof-$($case[0])" $over $roof "{`"way`": `"axis`", `"axis`": [0, 0, -1], `"side`": `"above`", `"distance`": 0.1, `"normal`": `"$($case[0])`"}"
+        $x = [Math]::Abs(-0.001 - (Positions "roof-$($case[0])")[0])
+        Check ([Math]::Abs($x - $case[1]) -lt 0.0001) "over the ridge, $($case[0]): $x"
+    }
     $said = (Report 'reach').summary
     Check ($said.out_of_reach -eq 2 -and $said.moved -eq 2 -and $said.off -eq 0) "the limit holds two points: $($said | ConvertTo-Json)"
     # Between two walls 6 mm apart, facing each other, no point is 5 mm from both.
@@ -117,7 +125,7 @@ try {
     $between = Sheet 'Between' @(0.001, -0.1, 0, 0.001, 0.1, 0, 0.001, 0.1, 0.1, 0.001, -0.1, 0.1) @(0, 1, 2, 3)
     Check ((Lay 'narrow' $between $walls '{"side": "outside", "distance": 0.005}') -eq 2 -and (Report 'narrow').summary.off -eq 4) "no room is a defect: $said"
     Check ((Lay 'none' $net $floor '{"region": {"schema": "uzasset.region/1", "places": [{"box": [[5, 5, 5], [6, 6, 6]]}]}}') -eq 2) 'an empty region is a defect'
-    foreach ($bad in @(@('{"way": "axis"}', 'axis'), @('{"axis": [0, 0, 1]}', 'axis'), @('{"distance": -1}', 'distance'), @('{"smooth": 1.5}', 'smooth'), @('{"offset": 1}', 'offset'), @('{"target": "Hat"}', 'Hat'), @('{"way": "axis", "axis": [0, 0, 0]}', 'axis|direction'))) {
+    foreach ($bad in @(@('{"way": "axis"}', 'axis'), @('{"axis": [0, 0, 1]}', 'axis'), @('{"distance": -1}', 'distance'), @('{"smooth": 1.5}', 'smooth'), @('{"offset": 1}', 'offset'), @('{"normal": "flat"}', 'normal'), @('{"side": "above", "normal": "round"}', 'normal'), @('{"target": "Hat"}', 'Hat'), @('{"way": "axis", "axis": [0, 0, 0]}', 'axis|direction'))) {
         Check ((Lay 'refused' $net $floor $bad[0]) -eq 1 -and $said -match $bad[1]) "refused with a name ($($bad[1])): $said"
     }
     Check (-not (Test-Path -LiteralPath (Join-Path $work 'refused'))) 'a refused lay writes nothing'

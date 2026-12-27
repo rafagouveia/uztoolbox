@@ -287,6 +287,10 @@ Result run_lay_on(const Json& p, const std::map<std::string, fs::path>& sources,
     if (side == "outside") o.side = LayOptions::Side::outside;
     else if (side == "above") o.side = LayOptions::Side::above;
     else if (side != "on") r.refuse("side", "must be on, outside or above");
+    const std::string normal = r.text("normal", "smooth");
+    if (normal != "flat" && normal != "smooth") r.refuse("normal", "must be smooth or flat");
+    if (r.has("normal") && side != "above") r.refuse("normal", "belongs to the side above, and only to it");
+    o.flat = normal == "flat";
     if (r.has("axis") != (way == "axis")) r.refuse("axis", "belongs to the way axis, and only to it");
     if (way == "axis") o.axis = r.numbers<3>("axis");
     o.distance = metres("distance"), o.limit = metres("limit");

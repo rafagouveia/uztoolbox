@@ -12,8 +12,9 @@ namespace uzasset {
 struct LayOptions {
     enum class Way { nearest, normal, axis } way{Way::nearest};  // to the nearest place; along the point's own normal; along `axis`
     // on: at the distance, on the side where the point is. outside: only points nearer than the distance, or inside, go out to it.
-    // above: over the place of the target, along its smooth normal, by the distance.
+    // above: over the place of the target, along its normal, by the distance.
     enum class Side { on, outside, above } side{Side::on};
+    bool flat{};              // above: along the normal of the face of the target; default: the smooth normal, which shows no steps
     fbx::Double3 axis{};
     bool back{true};          // along a normal or an axis: also backwards, whichever is nearer
     double distance{};        // metres

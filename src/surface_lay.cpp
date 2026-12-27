@@ -33,9 +33,18 @@ constexpr double kExact = 0.00005;  // metres
 struct Target {
     IndexedMesh mesh;
     std::vector<D3> normals;  // smooth, per point
+    std::vector<D3> flat;     // per triangle, of the whole face it belongs to; empty when the smooth ones are asked for
 
-    explicit Target(const fbx::Mesh& source) : mesh(triangles_of(source)) {
+    Target(const fbx::Mesh& source, bool flat_faces) : mesh(triangles_of(source)) {
         if (mesh.triangles.empty()) throw std::invalid_argument("the target has no face");
+        for (std::size_t t = 0; flat_faces && t < mesh.triangles.size(); ++t) {
+            const std::uint32_t f = mesh.source_triangle[t], first = source.face_offsets[f], n = source.face_offsets[f + 1] - first;
+            const D3& from = source.positions[source.corners[first]];
+            D3 sum{};
+            for (std::uint32_t k = 1; k + 1 < n; ++k)
+                sum = add(sum, cross(sub(source.positions[source.corners[first + k]], from), sub(source.positions[source.corners[first + k + 1]], from)));
+            flat.push_back(unit(sum));
+        }
         const JoinedPlaces skin = join_places(source);
         const std::vector<D3> at_place = smooth_normals(source, skin);
         for (std::size_t v = 0; v < source.positions.size(); ++v) normals.push_back(at_place[skin.place[v]]);
@@ -50,6 +59,7 @@ struct Target {
         return at;
     }
     D3 normal(const SurfacePlace& p) const {
+        if (!flat.empty() && length(flat[p.triangle]) > .5) return flat[p.triangle];
         D3 n{};
         for (int k = 0; k < 3; ++k) n = add(n, mul(normals[mesh.triangles[p.triangle][k]], p.share[k]));
         if (length(n) < 1e-9) n = cross(sub(corner(p.triangle, 1), corner(p.triangle, 0)), sub(corner(p.triangle, 2), corner(p.triangle, 0)));
@@ -158,7 +168,7 @@ IndexedMesh triangles_of(const fbx::Mesh& mesh) {
 LayReport lay_on(fbx::Mesh& mesh, const JoinedPlaces& skin, const std::vector<double>& shares, const fbx::Mesh& target_mesh, const LayOptions& o) {
     if (shares.size() != mesh.positions.size()) throw std::invalid_argument("a share is needed for every vertex");
     if (o.way == LayOptions::Way::axis && length(o.axis) < 1e-9) throw std::invalid_argument("the axis has no direction");
-    const Target target(target_mesh);
+    const Target target(target_mesh, o.side == LayOptions::Side::above && o.flat);
     const fbx::Mesh before = mesh;
     LayReport report;
     std::vector<double> share(skin.size(), 1);

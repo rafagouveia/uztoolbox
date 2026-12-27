@@ -47,7 +47,8 @@ and `how` (JSON); result `laid.uzsource`, the same points and faces in new place
 | `mesh`, `target` | names, needed where a document has more than one mesh |
 | `way` | `nearest` place (default), along the point's own `normal`, or along `axis` |
 | `axis`, `back` | the direction; also backwards, whichever is nearer (true) |
-| `side`, `distance` | `on` (default): at the distance, on the side where the point is. `outside`: only what is nearer than the distance, or inside, goes out to it. `above`: over the place, along the smooth normal of the target |
+| `side`, `distance` | `on` (default): at the distance, on the side where the point is. `outside`: only what is nearer than the distance, or inside, goes out to it. `above`: over the place, along the normal of the target |
+| `normal` | for `above`: `smooth` (default), or `flat`, the normal of the whole face; then the steps of a coarse target show |
 | `limit` | a point with farther to go keeps its place; 0: none |
 | `region` | a `uzasset.region/1` as in `geometry.smooth`; a share between 0 and 1 goes that part of the way; share 0 stays bit for bit |
 | `smooth` | rounds in which the net is evened and laid again |
@@ -58,5 +59,6 @@ thighs), a face turned over, or the region is empty; the file is written all the
 cut through a finer target.
 
 Beside Blender (cloth of 11,112 points on a body of 214,048 faces): on the surface with a mask, outside at 6 mm and along an axis the same
-to 0.0005 mm for 99 % of the points; the few others lie midway between two places equally near. `above` differs (up to 0.7 mm at 7 mm):
-Blender took the normal of the flat face there, this one the smooth normal, so no steps show.
+to 0.0005 mm for 99 % of the points; the few others lie midway between two places equally near. `above` with `flat` is the
+result that Blender gave on a target shaded smooth (99 % of the points within 0.1 mm at 7 mm; most of the others lie on an edge between two
+faces); `smooth` is within 0.06 mm of what it gave on a target shaded flat.
