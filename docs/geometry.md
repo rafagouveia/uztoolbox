@@ -363,7 +363,8 @@ triangle at a seam cuts its neighbour. `Pipeline/rig/contacts.py` welds, writes 
 
 ### `geometry.crossings`
 
-For every pair and frame: the triangles that cut each other, the length of the cut, and how deep the points beside the cut lie in the other part.
+For every pair and frame: the triangles that cut each other, the size of the cut, and how deep the points beside the cut lie in the other part. The size
+is the diagonal of the box round the centres of the triangles of the second part that are cut: how far the cut reaches, not the length of its line.
 A crossing in `rest` is counted apart, as `at_rest`; it was built so and is not a clash.
 
 | Option | Default | Meaning |
@@ -375,7 +376,7 @@ A crossing in `rest` is counted apart, as `at_rest`; it was built so and is not 
 
 A clash gives exit code 2. The summary holds per clip and pair the frames, triangles, the longest cut and the greatest depth, each with its frame; the
 file `crossings.uzsource` (`uzasset.crossings/1`) holds the triangle pairs themselves. The side of a point whose nearest place is an edge or a corner is
-decided by all the triangles that meet there, not by one of them. Limits: two triangles that share a point never count; the depth is
+decided by all the triangles that meet there, not by one of them. Limits: a part that lies wholly inside another without cutting it is not seen; two triangles that share a point never count; the depth is
 measured at points, so a flat part with few points can go deeper between them; near the open end of a part "inside" has no sharp meaning.
 
 ### `geometry.visible`
