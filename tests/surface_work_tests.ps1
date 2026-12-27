@@ -160,6 +160,26 @@ try {
     Check ((Cut 'open' $floor '{"point": [0, 0, 0], "normal": [1, 0, 0]}') -eq 1 -and $said -match 'not closed') "an open mesh is refused: $said"
     Check ((Cut 'opentool' $box '{}' $floor) -eq 1 -and $said -match 'tool is not closed') "an open tool is refused: $said"
     Check ((Cut 'nonormal' $box '{"point": [0, 0, 0], "normal": [0, 0, 0]}') -eq 1 -and $said -match 'normal') "no normal is refused: $said"
+
+    # geometry.tangents: a sheet of two squares that share their middle edge, the right one with its UV mirrored.
+    function Sheet([string]$Name, [double[]]$Uv, [double[]]$Tangents) {
+        $mesh = @{ name = 'Sheet'; positions = (Block 'f64' @(0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 1, 0, 1, 1, 0, 2, 1, 0)); face_sizes = (Block 'u32' @(4, 4)); corners = (Block 'u32' @(0, 1, 4, 3, 1, 2, 5, 4))
+            materials = @(); colors = @(); uv = @(if ($Uv) { @{ name = 'UVMap'; values = (Block 'f64' $Uv) } }) }
+        if ($Tangents) { $mesh.corner_tangents = Block 'f64' $Tangents }
+        return Save-Document "$Name.uzsource" ([ordered]@{ schema = 'uzasset.source/2'; units = 'metres'; frame = 'z_up'; name = $Name; materials = @(); bones = @(); clips = @(); meshes = @($mesh) })
+    }
+    function Tangents([string]$Out, [string]$Sheet) { return Op @('geometry.tangents', '--source', "input=$Sheet", '--output-dir', (Join-Path $work $Out)) }
+    $uv = @(0, 0, 1, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 1, 1, 1)
+    $right = @(1, 0, 0, 1) * 4 + @(-1, 0, 0, -1) * 4
+    Check ((Tangents 'made' (Sheet 'Made' $uv)) -eq 0) "tangents made here, one half mirrored in the UV: $said"
+    Check ((Tangents 'own' (Sheet 'Own' $uv $right)) -eq 0 -and (Report 'own').summary.meshes[0].tangents -eq 'of the file') "tangents of the file: $said"
+    foreach ($case in @(@('zero', 4, 0, 'missing'), @('side', 7, 0, 'missing'), @('hand', 3, -1, 'mirrored'))) {
+        $wrong = @($right); $wrong[$case[1]] = $case[2]
+        Check ((Tangents $case[0] (Sheet "S-$($case[0])" $uv $wrong)) -eq 2) "planted $($case[0]) is a defect: $said"
+        $bad = @(Get-Content -LiteralPath (Join-Path $work "$($case[0])/bad.json") -Raw | ConvertFrom-Json)
+        Check ($bad.Count -eq 1 -and $bad[0].what -eq $case[3] -and $bad[0].face -eq 0 -and $bad[0].corner -eq [Math]::Floor($case[1] / 4)) "$($case[0]) is named: $($bad | ConvertTo-Json)"
+    }
+    Check ((Tangents 'nouv' (Sheet 'NoUv' $null)) -eq 1 -and $said -match 'no UV') "a mesh without a UV is refused: $said"
     "surface_work_tests: $count checks passed"
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

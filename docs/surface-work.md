@@ -73,3 +73,14 @@ closed with new faces. `mesh` names one of several meshes, `material` the slot t
 - Several bodies in one mesh, also through each other, are cut each for itself and keep their hollows. A mesh that goes through itself exactly where the cut goes is refused; one that does so elsewhere is not.
 - Refused (exit 1): an open mesh or tool, a tool turned inside out. Defect (exit 2): a half without faces, an open edge, halves whose volume is not that of the whole to 1e-6.
 - The volume of a polygon that is not flat depends on how it is split; the numbers here use the split of the cut itself.
+
+## `geometry.tangents` (`src/tangent_check.cpp`)
+
+Source `input`; no mesh is written. Looks at the tangents a document brings (`import.fbx` carries those of an FBX), or makes them with MikkTSpace from the first UV layer, with smooth normals where the mesh has none.
+
+- `missing`: shorter than 0.5, not a number, or a side that is not 1 or -1. UzPainter refuses a whole piece for one of them.
+- `mirrored`: the side is not the one of the UV: 1 where the face runs the same way round in the UV, -1 where it is mirrored there. When all faces of a file are mirrored, it was written for the other direction of V.
+- `normal`: a normal whose length is more than 0.01 off 1.
+
+A missing one mostly comes from a triangle that the normal of its corner sees edge-on. Cure: move that point 0.5 mm along the mean of the normals round it, in the low, before the bake.
+`bad.json` lists every bad corner with mesh, face, corner, vertex and place; any one is a defect (exit code 2).

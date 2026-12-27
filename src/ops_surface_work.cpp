@@ -8,7 +8,9 @@
 #include "uzasset/source_ops.hpp"
 #include "uzasset/surface_cut.hpp"
 #include "uzasset/surface_lay.hpp"
+#include "uzasset/tangent_check.hpp"
 
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <optional>
@@ -397,9 +399,46 @@ Result run_cut(const std::string& operation, const Json& p, const std::map<std::
     return {std::move(report), std::move(files), pass};
 }
 
+// Every bad corner goes to bad.json; the report names the first ones.
+Result run_tangents(const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+    require_new_folder("geometry.tangents", out);
+    Json source_files = Json::array();
+    const fbx::Scene scene = read_scene(sources.at("input"), "input", source_files);
+    Json meshes = Json::array(), all = Json::array();
+    std::size_t total = 0;
+    for (const fbx::Mesh& m : scene.meshes) {
+        const TangentCheck check = check_tangents(m);
+        std::array<std::size_t, 3> count{};
+        Json first = Json::array();
+        std::set<std::uint32_t> faces;
+        for (const BadTangent& b : check.bad) {
+            static constexpr const char* names[] = {"missing", "mirrored", "normal"};
+            const auto kind = static_cast<std::size_t>(b.kind);
+            ++count[kind];
+            faces.insert(b.face);
+            all.push_back({{"mesh", m.name}, {"face", b.face}, {"corner", b.corner}, {"vertex", b.vertex}, {"at", m.positions[b.vertex]}, {"what", names[kind]}});
+            if (first.size() < 8) first.push_back(all.back());
+        }
+        total += check.bad.size();
+        meshes.push_back({{"mesh", m.name}, {"faces", m.face_count()}, {"tangents", check.own ? "of the file" : "made here, MikkTSpace"}, {"normals", check.normals_made ? "made here, smooth" : "of the file"},
+                          {"bad_faces", faces.size()}, {"missing", count[0]}, {"mirrored", count[1]}, {"normals_off", count[2]}, {"faces_without_uv_area", check.flat_uv}, {"first", first}});
+    }
+    fs::create_directories(out);
+    const std::string text = all.dump(1);
+    write_file(out / "bad.json", text.data(), text.size());
+    Json report = header("geometry.tangents", std::move(source_files), p);
+    report["diagnostics_pass"] = total == 0;
+    report["summary"] = {{"bad_corners", total}, {"meshes", meshes}};
+    report["files"] = Json::array({"bad.json"});
+    report["limitations"] = {"The first UV layer. A tangent that points along another way of the UV, but has length and side, is not found.",
+                             "Without tangents and normals in the file both are made here; an engine that makes its own normals from other smoothing can still meet a bad corner."};
+    return {std::move(report), {out / "bad.json"}, total == 0};
+}
+
 Result run_surface_work(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
     if (operation == "geometry.lay_on") return run_lay_on(p, sources, out);
     if (operation.starts_with("geometry.cut")) return run_cut(operation, p, sources, out);
+    if (operation == "geometry.tangents") return run_tangents(p, sources, out);
     return run_picture(p, sources, out);
 }
 
@@ -431,7 +470,11 @@ Family surface_work_family() {
              {"geometry.cut_with", 1, {"input", "tool", "how"}, {}, notes, true,
               "Cuts a closed mesh by another closed mesh: front.uzsource is what lies outside the tool, behind.uzsource what lies in it, both closed. how: JSON {mesh, tool, material of the cap} (docs/surface-work.md). "
               "Refusals and defects as in geometry.cut",
-              {"uzsource", "uzsource", "json"}}},
+              {"uzsource", "uzsource", "json"}},
+             {"geometry.tangents", 1, {"input"}, {}, notes, true,
+              "Tangents checked corner by corner: those of the file, or those that MikkTSpace makes for a mesh without any. A missing one (no length, no number, no side), one of the wrong hand against the UV and a normal "
+              "that is not 1 long are defects (exit code 2), listed in bad.json. An FBX comes in through import.fbx, which carries its tangents",
+              {"uzsource"}}},
             &run_surface_work};
 }
 
