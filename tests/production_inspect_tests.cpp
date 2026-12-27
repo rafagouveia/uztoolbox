@@ -455,8 +455,14 @@ void test_histories(const fs::path& fixtures) {
 
 // Root containment follows the opened file, not its spelling: a junction leaving the root is refused.
 bool junction(const fs::path& link, const fs::path& target) {
+#ifdef _WIN32
     const std::string cmd = "mklink /J \"" + link.string() + "\" \"" + target.string() + "\" >NUL";
     return std::system(cmd.c_str()) == 0;
+#else
+    std::error_code ec;
+    fs::create_directory_symlink(target, link, ec);
+    return !ec;
+#endif
 }
 
 void test_links(const fs::path& fixtures) {

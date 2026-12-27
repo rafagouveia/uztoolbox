@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory = $true)][string]$Exe,           # geometry_bench.exe
+    [Parameter(Mandatory = $true)][string]$Exe,           # geometry_bench of the build
     [Parameter(Mandatory = $true)][string[]]$Asset,       # class=path to a GLB; read only, copied before any run
     [Parameter(Mandatory = $true)][string]$Work,          # temporary folder for the copies (created; must not exist)
     [Parameter(Mandatory = $true)][string]$Output,        # report JSON
@@ -70,7 +70,8 @@ foreach ($a in $assets) {
 }
 Remove-Item -LiteralPath $Work -Recurse -Force
 
-$cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
+$cpu = if ($IsWindows) { (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim() }
+    else { (Select-String -LiteralPath /proc/cpuinfo -Pattern '^model name\s*: (.+)$' | Select-Object -First 1).Matches[0].Groups[1].Value.Trim() }
 $report = [ordered]@{
     schema_version = 1
     benchmark = 'phase20 1.1 representative decimation'

@@ -225,7 +225,7 @@ try {
     Check $ctx ((Request $ctx POST '/v1/jobs' $zeroOption).Status -eq 422) 'unsigned zero dimension rejected'
     Check $ctx ((Request $ctx POST '/v1/jobs' '{malformed').Status -eq 400) 'malformed JSON rejected'
     $junction = Join-Path $ctx.Root 'escape'
-    New-Item -ItemType Junction -Path $junction -Target $outside | Out-Null
+    New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path $junction -Target $outside | Out-Null
     $escape = Request $ctx POST '/v1/jobs' (Body 'escape/outside.glb' $outsideHash 'junction-escape')
     Check $ctx ($escape.Status -ge 400 -and $escape.Status -lt 500) 'junction escape rejected'
 

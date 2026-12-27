@@ -1,8 +1,12 @@
 #include "uzasset/preview.hpp"
+#ifdef _WIN32
 #include <windows.h>
 #include <windowsx.h>
 #include <tlhelp32.h>
 #include <bcrypt.h>
+#else
+#include "uzasset/posix.hpp"
+#endif
 #include <nlohmann/json.hpp>
 #define SPNG_STATIC
 #include "spng/spng.h"
@@ -39,6 +43,7 @@ std::string utf8(const std::filesystem::path& p) { auto s=p.u8string(); return {
 [[noreturn]] void fail(const std::string& s) { throw std::runtime_error("Preview: "+s); }
 struct StagedFile {
     std::filesystem::path temporary,output;
+#ifdef _WIN32
     explicit StagedFile(const std::filesystem::path& destination,const void* bytes,std::size_t size):output(std::filesystem::absolute(destination)) {
         temporary=output.wstring()+L".uzasset-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L".tmp";
         HANDLE file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -59,7 +64,19 @@ struct StagedFile {
         if(!MoveFileExW(temporary.c_str(),output.c_str(),MOVEFILE_WRITE_THROUGH))fail("capture publication refused; destination may exist");
         temporary.clear();
     }
+#else
+    explicit StagedFile(const std::filesystem::path& destination,const void* bytes,std::size_t size)
+        : temporary(posix::staging_path(std::filesystem::absolute(destination))),output(std::filesystem::absolute(destination)) {
+        posix::write_new_file(temporary,bytes,size,"capture staging file");
+    }
+    ~StagedFile(){std::error_code ec;if(!temporary.empty())std::filesystem::remove(temporary,ec);}
+    void publish() {
+        if(!posix::move_no_replace(temporary,output))fail("capture publication refused; destination may exist");
+        temporary.clear();
+    }
+#endif
 };
+#ifdef _WIN32
 std::string hex(const unsigned char* bytes,std::size_t size) {
     std::string out; for(std::size_t i=0;i<size;++i){out+="0123456789abcdef"[bytes[i]>>4];out+="0123456789abcdef"[bytes[i]&15];} return out;
 }
@@ -78,7 +95,15 @@ struct Sha256 {
     }
     std::string finish(){unsigned char bytes[32]; if(BCryptFinishHash(hash,bytes,32,0)<0)fail("SHA256 finish failed"); return hex(bytes,32);}
 };
+#else
+struct Sha256 {
+    posix::Sha256 hash;
+    void update(const void* bytes,std::size_t size){hash.update(bytes,size);}
+    std::string finish(){return hash.hex();}
+};
+#endif
 std::string hash_bytes(const void* bytes,std::size_t size){Sha256 h;h.update(bytes,size);return h.finish();}
+#ifdef _WIN32
 std::string hash_file(const std::filesystem::path& p) {
     std::ifstream f(p,std::ios::binary); if(!f)fail("cannot hash "+utf8(p));
     Sha256 h; std::array<unsigned char,65536> block{};
@@ -86,6 +111,7 @@ std::string hash_file(const std::filesystem::path& p) {
     if(!f.eof())fail("hash read failed");
     return h.finish();
 }
+#endif
 std::vector<unsigned char> read_file(const std::filesystem::path& p,std::uintmax_t limit,const char* what) {
     std::error_code ec; const auto size=std::filesystem::file_size(p,ec);
     if(ec)fail(std::string("cannot read ")+what+": "+utf8(p));
@@ -152,6 +178,16 @@ ImageComparison compare_rgba(const Rgba8& a,const Rgba8& b,std::uint8_t toleranc
     out.mean_abs_difference=out.compared_pixels?double(total_abs)/(3.0*double(out.compared_pixels)):0.0;
     return out;
 }
+std::wstring path_key(const std::filesystem::path& p) {
+    std::error_code ec; auto canonical=std::filesystem::weakly_canonical(std::filesystem::absolute(p),ec);
+    if(ec)canonical=std::filesystem::absolute(p).lexically_normal();
+    std::wstring key=canonical.wstring();
+#ifdef _WIN32
+    for(auto& c:key)c=static_cast<wchar_t>(towlower(c));
+#endif
+    return key;
+}
+#ifdef _WIN32
 Json comparison_json(const ImageComparison& c,const std::filesystem::path& reference,const std::filesystem::path& difference,std::uint8_t tolerance) {
     return {{"method","per-pixel RGB difference of two 8-bit PNGs of equal size; alpha ignored; a pixel mismatches when any channel differs by more than the tolerance"},
             {"reference_path",utf8(std::filesystem::absolute(reference))},{"reference_sha256",c.second_sha256},{"tolerance",tolerance},
@@ -353,13 +389,6 @@ Json resources_json(const std::vector<Resource>& resources) {
 }
 // A comparison key for paths on this case-insensitive filesystem: the canonical form (existing prefix resolved, the
 // missing leaf kept) in lower case. Two destinations with equal keys are the same file.
-std::wstring path_key(const std::filesystem::path& p) {
-    std::error_code ec; auto canonical=std::filesystem::weakly_canonical(std::filesystem::absolute(p),ec);
-    if(ec)canonical=std::filesystem::absolute(p).lexically_normal();
-    std::wstring key=canonical.native();
-    for(auto& c:key)c=static_cast<wchar_t>(towlower(c));
-    return key;
-}
 // The cook manifest beside the scene, when there is one: every output it lists must hash to the file beside the
 // scene, the scene file itself must be one of them (by canonical path, not by name) and every resource the scene
 // references must be listed with the same hash. Only then is the manifest's provenance (source artifact hashes,
@@ -768,7 +797,9 @@ int execute(const std::filesystem::path& dll_input,const std::filesystem::path& 
     }
     return 0;
 }
+#endif // _WIN32: the runtime DLL and its window
 }
+#ifdef _WIN32
 int run_preview(const std::filesystem::path& dll,const std::filesystem::path& asset){return execute(dll,asset,{},{});}
 int run_embedded_preview(const std::filesystem::path& dll,const std::filesystem::path& asset,std::uintptr_t parent_window){
     if(!parent_window)fail("embedding parent is not a live window");
@@ -776,6 +807,7 @@ int run_embedded_preview(const std::filesystem::path& dll,const std::filesystem:
 }
 int capture_preview(const std::filesystem::path& dll,const std::filesystem::path& asset,const std::filesystem::path& output,unsigned frames){CaptureOptions o;o.frames=frames;return execute(dll,asset,output,o);}
 int capture_preview(const std::filesystem::path& dll,const std::filesystem::path& asset,const std::filesystem::path& output,const CaptureOptions& options){return execute(dll,asset,output,options);}
+#endif
 ImageComparison compare_png_files(const std::filesystem::path& first,const std::filesystem::path& second,const std::filesystem::path& difference,std::uint8_t tolerance) {
     if(!difference.empty()) {
         if(std::filesystem::exists(difference))fail("difference output already exists");

@@ -5,7 +5,7 @@
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)]()
 [![MSVC](https://img.shields.io/badge/MSVC-2022-purple.svg)]()
 [![CMake](https://img.shields.io/badge/CMake-3.24%2B-green.svg)]()
-[![Platform](https://img.shields.io/badge/Windows-x64-lightgrey.svg)]()
+[![Platform](https://img.shields.io/badge/Windows%20%7C%20Linux-x64-lightgrey.svg)]()
 
 Native tools for 3D game assets, built for AI agents and automated pipelines. **One executable that inspects, repairs, bakes, rigs and exports, and measures its own result.**
 
@@ -46,8 +46,9 @@ UzToolbox is at version **0.1.0**, in development — see [`CHANGELOG.md`](CHANG
 
 | Platform | Status |
 |----------|--------|
-| **Windows x64** | Only target. MSVC build |
-| **Linux / macOS** | Not supported; the build stops with an error |
+| **Windows x64** | Main target, the one that is qualified. MSVC build |
+| **Linux x64** | Every operation and command except `preview`, which answers that it runs on Windows only. GCC build |
+| **macOS** | Not supported; the build stops with an error |
 
 | Gate | State |
 |------|-------|
@@ -103,12 +104,13 @@ src/
 ├── hair*.cpp           Hair cards and strand atlas
 ├── delivery.cpp        Consolidated delivery
 ├── production_*.cpp    Assets3D production log
-└── workbench.cpp       Optional desktop window
+└── workbench*.cpp      Optional desktop window: workbench_model.cpp is all of it but the window, which is Win32 or, in
+                        workbench_linux.cpp, SDL 3 and Dear ImGui
 ```
 
 ## Getting Started
 
-Run these commands from the repository root in PowerShell.
+Run these commands from the repository root in PowerShell, or in a shell on Linux.
 
 ### Prerequisites
 
@@ -116,6 +118,11 @@ Run these commands from the repository root in PowerShell.
 - Visual Studio 2022 or its Build Tools, with the C++ workload and a Windows SDK
 - CMake 3.24 or newer
 - PowerShell 7 (`pwsh`), used by the integration tests
+
+On Linux: x64, GCC with C++20 (built and tested with GCC 13 and 15) and CMake 3.24 or newer. The window of `workbench` also
+needs SDL 3.2 or newer and Fontconfig (`libsdl3-dev` and `libfontconfig-dev` on Debian and Ubuntu); without them everything
+else is built. The integration tests need [PowerShell 7](https://github.com/PowerShell/PowerShell/releases) there too;
+without it only the C++ tests are run.
 
 These are build requirements. The built executable needs none of them.
 
@@ -129,7 +136,15 @@ cmake --build out --config Release --parallel
 .\out\Release\UzAsset3D.exe --version
 ```
 
-To write the package (the executable, its SBOM and the SHA-256 manifest):
+On Linux the executable is `out/UzAsset3D`, and the window is a program beside it, `out/UzAsset3DWorkbench`:
+
+```bash
+cmake -S . -B out
+cmake --build out --parallel
+ctest --test-dir out --output-on-failure --parallel 4
+```
+
+To write the package (the executable, its SBOM and the SHA-256 manifest; on Linux also the window and its licence):
 
 ```powershell
 cmake --install out --config Release --prefix out/package
@@ -210,7 +225,7 @@ See [jobs and MCP](docs/jobs-and-mcp.md).
 
 ## UzCatalog
 
-UzCatalog is a native viewer (Direct3D 11 and 12) for the models of an Assets3D checkout, finished or being made: a model list, the
+UzCatalog is a native viewer (Direct3D 11 and 12, and Vulkan 1.3 on Linux) for the models of an Assets3D checkout, finished or being made: a model list, the
 steps of a production with their pictures, studio light, levels of detail and
 animation playback. It reads the index written by `Pipeline/panel/portal.py` of that repository, so it is of no use alone.
 
@@ -219,6 +234,21 @@ cmake -S catalog -B out/catalog -G "Visual Studio 17 2022" -A x64
 cmake --build out/catalog --config Release --parallel
 ctest --test-dir out/catalog -C Release --output-on-failure
 ```
+
+On Linux it needs SDL 3.2 or newer, Fontconfig (`libsdl3-dev` and `libfontconfig-dev` on Debian and Ubuntu) and the
+[DirectX shader compiler](https://github.com/microsoft/DirectXShaderCompiler/releases), which is only used to build:
+
+```bash
+cmake -S catalog -B out/catalog -DCMAKE_BUILD_TYPE=Release -DDXC_ROOT=/path/to/dxc
+cmake --build out/catalog --parallel
+ctest --test-dir out/catalog --output-on-failure
+```
+
+The backend of Linux is `catalog/src/rhi/vulkan`, beside those of Direct3D. It draws on the card, or on the processor (Mesa's lavapipe) where
+there is none or with `UZCATALOG_SOFTWARE=1`. A GLB can also be dropped on the window, and `UzCatalog --model FILE.glb` opens it in the window
+that is already there. Films are made by `ffmpeg`, and the log of a fall gets its names from `addr2line` (binutils), where they are installed. The
+tests need both, and the validation layer of Khronos (`vulkan-validationlayers`). Effects of UzVFX are not played there: their library is made for
+Direct3D only.
 
 ## Architecture
 
@@ -250,25 +280,25 @@ UzPainter, Blender and the UzEngine preview runtime are optional external progra
 
 | Tool | Use |
 |------|-----|
-| **Compiler** | MSVC, `/W4 /permissive-`; third-party sources are built apart |
+| **Compiler** | MSVC, `/W4 /permissive-`, or GCC, `-Wall -Wextra`; third-party sources are built apart |
 | **Tests** | CTest: C++ unit tests and PowerShell integration suites |
-| **Release qualification** | Package contents, DLL imports, pinned hashes, notices, malformed files, job service under load |
+| **Release qualification** | Package contents, imported DLLs or needed libraries, pinned hashes, notices, malformed files, job service under load |
 | **CI** | Build, tests, release qualification, spelling ([CI](#ci)) |
 
 ### CI
 
 | Workflow | Runner | Runs |
 |----------|--------|------|
-| `build.yml` | Windows Server 2022 | Builds UzAsset3D, runs its tests and the release qualification, uploads the package; builds and tests UzCatalog |
+| `build.yml` | Windows Server 2022, Ubuntu 24.04 | On each: builds UzAsset3D, runs its tests and the release qualification, uploads the package; builds and tests UzCatalog |
 | `codespell.yml` | Ubuntu | Spelling of the tree |
-| `release.yml` | Windows Server 2022 | On a `v*` tag: the same checks, then a **draft** release with the zipped package and its SHA-256 |
+| `release.yml` | Windows Server 2022, Ubuntu 24.04 | On a `v*` tag: the same checks of UzAsset3D, then a **draft** release with the package of each system and its SHA-256 |
 
 Hosted runners have no GPU, UzPainter, Blender or Assets3D checkout; checks that need them run only on a local machine.
 
 ## Third-party Dependencies
 
 All sources are vendored: cgltf, nlohmann/json, cpp-httplib, meshoptimizer, MikkTSpace, spng, miniz and xatlas under
-[`third_party/`](third_party/README.md), and Dear ImGui for UzCatalog under
+[`third_party/`](third_party/README.md), and Dear ImGui, for UzCatalog and the workbench on Linux, under
 [`catalog/third_party/`](catalog/third_party/README.md). `UzAsset3D.exe --licenses` prints the notices of the
 executable; [`NOTICE`](NOTICE) lists them all.
 

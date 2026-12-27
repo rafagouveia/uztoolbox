@@ -73,7 +73,7 @@ void test_stretched_triangle() {
     // Same triangle tilted in 3D and translated: the Jacobian is frame independent.
     const Vec3 p0{1, 2, 3};
     const Mesh tilted{{tri(p0, {p0.x, p0.y + 2 * 0.6, p0.z + 2 * 0.8}, {p0.x + 1, p0.y, p0.z}, {0, 0}, {1, 0}, {0, 1})}};
-    const auto& t = analyze_uv_islands(weld(tilted)).triangles[0];
+    const auto t = analyze_uv_islands(weld(tilted)).triangles[0];
     check(near(*t.sigma_max_px_m, 4096.0) && near(*t.sigma_min_px_m, 2048.0) && near(*t.anisotropy, 2.0),
           "tilted 3D frame gives the same singular values");
     check(!t.flipped, "UV orientation is judged in UV space, not by the 3D frame");

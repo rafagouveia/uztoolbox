@@ -1,7 +1,11 @@
 #include "uzasset/cook_preview.hpp"
 #include "uzasset/gltf_import.hpp"
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include "uzasset/posix.hpp"
+#endif
 #define SPNG_STATIC
 #include "spng/spng.h"
 #include <algorithm>
@@ -43,6 +47,7 @@ std::string utf8(const fs::path& p) {
 }
 
 std::string sha256(const std::vector<unsigned char>& bytes) {
+#ifdef _WIN32
     BCRYPT_ALG_HANDLE alg{}; BCRYPT_HASH_HANDLE hash{};
     if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) fail("BCrypt SHA256 unavailable");
     struct Cleanup { BCRYPT_ALG_HANDLE a; BCRYPT_HASH_HANDLE& h; ~Cleanup() { if (h) BCryptDestroyHash(h); BCryptCloseAlgorithmProvider(a, 0); } } cleanup{alg, hash};
@@ -57,17 +62,27 @@ std::string sha256(const std::vector<unsigned char>& bytes) {
     std::string out; const char* hex = "0123456789abcdef";
     for (auto b : value) { out += hex[b >> 4]; out += hex[b & 15]; }
     return out;
+#else
+    posix::Sha256 hash;
+    hash.update(bytes.data(), bytes.size());
+    return hash.hex();
+#endif
 }
 
 std::wstring random_hex() {
     unsigned char bytes[8];
+#ifdef _WIN32
     if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) fail("Random staging name unavailable");
+#else
+    posix::random_bytes(bytes, sizeof(bytes));
+#endif
     std::wstring out; const wchar_t* hex = L"0123456789abcdef";
     for (auto b : bytes) { out += hex[b >> 4]; out += hex[b & 15]; }
     return out;
 }
 
 void write_new(const fs::path& path, const std::vector<unsigned char>& bytes) {
+#ifdef _WIN32
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) fail("Cannot create output file: " + utf8(path));
     struct Close { HANDLE h; ~Close() { CloseHandle(h); } } close{file};
@@ -78,6 +93,9 @@ void write_new(const fs::path& path, const std::vector<unsigned char>& bytes) {
         done += written;
     }
     if (!FlushFileBuffers(file)) fail("Output flush failed: " + utf8(path));
+#else
+    posix::write_new_file(path, bytes.data(), bytes.size(), "output file: " + utf8(path));
+#endif
 }
 
 // Rereads a source that must still have exactly `expected` bytes; never reads more.
@@ -942,7 +960,12 @@ Json cook_preview(const fs::path& input, const fs::path& output_directory, const
     const double selection_offset_m = std::max(view_radius * 0.002, 5e-4);
 
     const auto staging = parent / (L"." + name.wstring() + L".cook-" + random_hex() + L".staging");
-    if (!CreateDirectoryW(staging.c_str(), nullptr)) fail("Cannot create staging directory: " + utf8(staging));
+#ifdef _WIN32
+    const bool created = CreateDirectoryW(staging.c_str(), nullptr) != 0;
+#else
+    const bool created = fs::create_directory(staging, ec);
+#endif
+    if (!created) fail("Cannot create staging directory: " + utf8(staging));
     try {
         Json meshes = Json::array(), outputs = Json::array(), entities = Json::array(), material_records = Json::array();
         std::map<std::string, std::vector<unsigned char>> texture_files;
@@ -1138,7 +1161,12 @@ Json cook_preview(const fs::path& input, const fs::path& output_directory, const
             const auto bytes = read_exact(fs::path(std::u8string(s.path.begin(), s.path.end())), s.bytes);
             if (sha256(bytes) != s.sha256) fail("Source changed during the cook: " + s.path);
         }
-        if (!MoveFileExW(staging.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH))
+#ifdef _WIN32
+        const bool published = MoveFileExW(staging.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
+#else
+        const bool published = posix::move_no_replace(staging, target);
+#endif
+        if (!published)
             fail("Cannot publish output directory (it may have been created meanwhile): " + utf8(target));
         return manifest;
     } catch (...) {

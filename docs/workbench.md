@@ -122,6 +122,27 @@ CMake. The suite creates its own test windows and uses no global mouse/keyboard
 input. It has a 180-second CTest limit; the independent UV view test is always
 registered and uses a hidden window.
 
+### On Linux
+
+`UzAsset3D workbench` starts `UzAsset3DWorkbench`, the program beside it, so that `UzAsset3D` itself needs no window
+system. It has the same lists, UV view, job store, job service, submission form, repair and comparison of captures. What
+is different:
+
+- The card draws the window, or the processor with `SDL_RENDER_DRIVER=software`. The UV view is painted in memory by the
+  processor in both cases, with the colours and line rules of the Windows one.
+- The list of findings is complete and the UV view draws up to 4,000,000 faces and overlap pairs.
+- There is no 3D pane, since the renderer is a Windows DLL. The 3D button (Ctrl+P) opens the loaded file in
+  [UzCatalog](../catalog/), when that is beside the program, in `catalog/Release` under it or in `PATH`.
+- A GLB or glTF dropped on the window is opened, and so is the folder of a job store.
+- The last result is remembered in `$XDG_STATE_HOME/UzAsset3D/workbench-settings.json`, by default under
+  `~/.local/state`.
+- A background import that does not finish within three seconds of closing ends the program with exit code 124.
+- Of the test switches it knows `UZASSET_TEST_HIDDEN`, `UZASSET_TEST_OPEN_STORE`, `UZASSET_TEST_SERVICE_ROOT`,
+  `UZASSET_TEST_SERVICE_STORE` and the ones of the verification.
+
+`workbench_model_tests` and `uv_canvas_tests` test what both systems share, without a window. `workbench_window` opens
+the Linux window on a screen that does not exist.
+
 ## Diagnostic Preview Cooking
 
 ```powershell

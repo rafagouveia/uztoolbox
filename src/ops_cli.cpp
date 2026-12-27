@@ -2,19 +2,27 @@
 
 #include "uzasset/cli_support.hpp"
 #include "uzasset/operations.hpp"
+#include "uzasset/posix.hpp"
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <csignal>
+#include <system_error>
+#include <unistd.h>
+#endif
 
 namespace uzasset::cli {
 namespace {
@@ -219,7 +227,48 @@ int run_operation_spec(int argc, wchar_t** argv) {
     return result.diagnostics_pass ? 0 : 2;
 }
 
+#ifndef _WIN32
+// The job service gives this process a memory limit. Where the job object of Windows reports a refused allocation to the
+// service, here the exit code does, however the operation then ends: by an exception, an abort or a null it did not expect.
+std::atomic<bool> memory_refused{false};
+
+void* granted(void* memory, std::size_t size) {
+    if (!memory && size != 0) memory_refused = true;
+    return memory;
+}
+
+int run_worker(int argc, wchar_t** argv) {
+    const auto ended = [](int signal) {
+        if (memory_refused) ::_exit(posix::kMemoryLimitExit);
+        ::signal(signal, SIG_DFL);
+        ::raise(signal);
+    };
+    for (const int signal : {SIGABRT, SIGBUS, SIGSEGV}) ::signal(signal, ended);
+    try {
+        return run_operation_spec(argc, argv);
+    } catch (const std::exception& e) {
+        const auto* system = dynamic_cast<const std::system_error*>(&e); // a thread whose stack was refused
+        if (memory_refused || (system && system->code() == std::errc::resource_unavailable_try_again)) return posix::kMemoryLimitExit;
+        throw;
+    }
+}
+#endif
+
 } // namespace
+
+#ifndef _WIN32
+// The linker sends every allocation of the program through these (--wrap in CMakeLists.txt), those of the C libraries too.
+extern "C" {
+void* __real_malloc(std::size_t size);
+void* __real_calloc(std::size_t count, std::size_t size);
+void* __real_realloc(void* memory, std::size_t size);
+void* __real_aligned_alloc(std::size_t alignment, std::size_t size);
+void* __wrap_malloc(std::size_t size) { return granted(__real_malloc(size), size); }
+void* __wrap_calloc(std::size_t count, std::size_t size) { return granted(__real_calloc(count, size), count * size); }
+void* __wrap_realloc(void* memory, std::size_t size) { return granted(__real_realloc(memory, size), size); }
+void* __wrap_aligned_alloc(std::size_t alignment, std::size_t size) { return granted(__real_aligned_alloc(alignment, size), size); }
+}
+#endif
 
 const char* operation_usage() {
     return "  UzAsset3D uv-islands <source.glb|gltf> [--width N] [--height N] [--density-floor PX_CM] [--padding PX]\n"
@@ -242,7 +291,11 @@ std::optional<int> run_operation_command(int argc, wchar_t** argv) {
     if (command == "validate") return single_source_command("validate", "geometry.validate", argc, argv);
     if (command == "lod") return single_source_command("lod", "geometry.lod", argc, argv);
     if (command == "bake") return bake_command(argc, argv);
+#ifdef _WIN32
     if (command == "run-operation") return run_operation_spec(argc, argv);
+#else
+    if (command == "run-operation") return run_worker(argc, argv);
+#endif
     if (command == "op") return generic_operation_command(argc, argv);
     if (command == "operations" && argc == 2) {
         std::cout << ops::registry_json().dump(2, ' ', true) << '\n';

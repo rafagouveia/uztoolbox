@@ -1,6 +1,7 @@
 #include "uzasset/geometry.hpp"
 
 #include "uzasset/inspection.hpp"
+#include "uzasset/parallel.hpp"
 #include "uzasset/uv_islands.hpp"
 
 #include "meshoptimizer.h"
@@ -16,6 +17,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -33,6 +35,90 @@ Vec3 cross(const Vec3& a, const Vec3& b) { return {a.y * b.z - a.z * b.y, a.z * 
 double length(const Vec3& a) { return std::sqrt(dot(a, a)); }
 
 double triangle_area(const Vec3& a, const Vec3& b, const Vec3& c) { return 0.5 * length(cross(sub(b, a), sub(c, a))); }
+
+// Runs fn(i) for i in [0, count) on `threads` workers; every i writes its own slot, so the result is deterministic.
+void parallel_for(std::size_t count, unsigned threads, const std::function<void(std::size_t)>& fn) {
+    std::atomic<std::size_t> next{0};
+    std::atomic<bool> failed{false};
+    std::exception_ptr error;
+    auto worker = [&] {
+        try {
+            for (std::size_t i = next++; i < count; i = next++) fn(i);
+        } catch (...) {
+            if (!failed.exchange(true)) error = std::current_exception();
+            next = count;
+        }
+    };
+    const unsigned n = std::max(1u, static_cast<unsigned>(std::min<std::size_t>(threads, std::max<std::size_t>(count, 1))));
+    std::vector<std::thread> pool;
+    try {
+        for (unsigned k = 1; k < n; ++k) pool.emplace_back(worker);
+    } catch (const std::system_error&) { // no more threads to be had: the ones that started do the work
+    }
+    worker();
+    for (auto& t : pool) t.join();
+    if (error) std::rethrow_exception(error);
+}
+
+// Map for the per-edge and per-vertex counts of meshes with millions of triangles: open addressing over entries kept
+// contiguous in the order they came in, where std::unordered_map allocates and chases one node per entry.
+template <class Key, class Value, class Hash = std::hash<Key>>
+class FlatMap {
+public:
+    using Entry = std::pair<Key, Value>;
+
+    void reserve(std::size_t n) {
+        entries_.reserve(n);
+        std::size_t slots = 16;
+        while (slots < n * 2) slots *= 2;
+        if (slots > slots_.size()) rehash(slots);
+    }
+    std::pair<Entry*, bool> try_emplace(const Key& key, const Value& value) {
+        if ((entries_.size() + 1) * 2 > slots_.size()) rehash(slots_.empty() ? 16 : slots_.size() * 2);
+        const std::uint64_t h = mixed(key);
+        Slot& slot = slots_[find(key, h)];
+        if (slot.entry != 0) return {&entries_[slot.entry - 1], false};
+        if (entries_.size() >= 0xfffffffeu) throw std::length_error("FlatMap is full");
+        entries_.emplace_back(key, value);
+        slot = {static_cast<std::uint32_t>(entries_.size()), static_cast<std::uint32_t>(h)};
+        return {&entries_.back(), true};
+    }
+    Value& operator[](const Key& key) { return try_emplace(key, Value{}).first->second; }
+    void insert(const Key& key) { try_emplace(key, Value{}); }
+    std::size_t count(const Key& key) const { return !slots_.empty() && slots_[find(key, mixed(key))].entry != 0; }
+    std::size_t size() const { return entries_.size(); }
+    auto begin() const { return entries_.begin(); }
+    auto end() const { return entries_.end(); }
+
+private:
+    struct Slot {
+        std::uint32_t entry{}; // index + 1; 0 is empty
+        std::uint32_t tag{};
+    };
+    static std::uint64_t mixed(const Key& key) {
+        std::uint64_t h = static_cast<std::uint64_t>(Hash{}(key));
+        h = (h ^ (h >> 32)) * 0x9E3779B97F4A7C15ull;
+        return h ^ (h >> 29);
+    }
+    std::size_t find(const Key& key, std::uint64_t h) const {
+        const std::size_t mask = slots_.size() - 1;
+        for (std::size_t s = static_cast<std::size_t>(h >> 20) & mask;; s = (s + 1) & mask) {
+            const Slot& slot = slots_[s];
+            if (slot.entry == 0 || (slot.tag == static_cast<std::uint32_t>(h) && entries_[slot.entry - 1].first == key)) return s;
+        }
+    }
+    void rehash(std::size_t slots) {
+        slots_.assign(slots, Slot{});
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+            const std::uint64_t h = mixed(entries_[i].first);
+            std::size_t s = static_cast<std::size_t>(h >> 20) & (slots - 1);
+            while (slots_[s].entry != 0) s = (s + 1) & (slots - 1);
+            slots_[s] = {static_cast<std::uint32_t>(i + 1), static_cast<std::uint32_t>(h)};
+        }
+    }
+    std::vector<Entry> entries_;
+    std::vector<Slot> slots_;
+};
 
 // The uv.islands local density (uv_islands.cpp `jacobian`, the same operations in the same corner order, so the guard
 // and the final uv.islands check agree to the bit): the minimum singular value of the affine map from the triangle's
@@ -343,14 +429,16 @@ double nearest_rank(std::vector<double> values, double fraction) {
     return values[rank];
 }
 
-std::vector<double> directed(const IndexedMesh& from, const IndexedMesh& to, std::size_t samples, std::uint64_t seed, DistanceStats& stats) {
+std::vector<double> directed(const IndexedMesh& from, const IndexedMesh& to, std::size_t samples, std::uint64_t seed, std::uint32_t threads,
+                             DistanceStats& stats) {
     const auto target = area_triangles(to, nullptr);
     const Bvh bvh(to.positions, to.triangles, target);
     const auto points = sample_surface(from, samples, seed);
     std::vector<double> d(points.size());
     double sum = 0.0;
+    parallel_for(points.size(), threads ? threads : std::max(1u, std::thread::hardware_concurrency()),
+                 [&](std::size_t i) { d[i] = nearest_distance(bvh, to, points[i]); });
     for (std::size_t i = 0; i < points.size(); ++i) {
-        d[i] = nearest_distance(bvh, to, points[i]);
         sum += d[i];
         stats.max_m = std::max(stats.max_m, d[i]);
     }
@@ -467,7 +555,7 @@ ValidationReport validate(const IndexedMesh& mesh, const ValidationOptions& opti
         std::uint32_t count{};
         std::uint32_t forward{}; // uses traversing low -> high index
     };
-    std::unordered_map<std::uint64_t, EdgeUse> edges;
+    FlatMap<std::uint64_t, EdgeUse> edges;
     edges.reserve(mesh.triangles.size() * 2);
     for (const auto& tri : mesh.triangles)
         for (int k = 0; k < 3; ++k) {
@@ -555,7 +643,7 @@ struct TripleKeyHash {
 // simplifier created was such a fin). A back-to-back pair encloses nothing, so it is removed unless both triangles
 // exist with that winding in the source (a source fin is kept). Compacts `out` and returns its new index count.
 std::size_t drop_created_fins(std::vector<unsigned int>& out, std::size_t count, const std::vector<std::uint32_t>& rv_position,
-                              const std::unordered_set<std::array<std::uint32_t, 3>, TripleKeyHash>& source_oriented, std::size_t& pairs) {
+                              const FlatMap<std::array<std::uint32_t, 3>, char, TripleKeyHash>& source_oriented, std::size_t& pairs) {
     // Per position set and winding: created triangles first, then those present in the source.
     struct Sides {
         std::array<std::vector<std::size_t>, 2> created, kept;
@@ -642,7 +730,29 @@ SimplifyResult simplify(const IndexedMesh& mesh, const SimplifyOptions& options)
         std::memcpy(&b, &d, sizeof b);
         return b;
     };
-    std::unordered_map<Key, std::uint32_t, KeyHash> lookup;
+    // Three facts of the source that do not depend on each other or on the welding below, each on its own thread.
+    std::uint32_t component_count = 0;
+    auto components = beside(options.threads, [&] { return position_components(mesh, &component_count); });
+    auto non_manifold = beside(options.threads, [&] {
+        std::unordered_set<std::uint64_t> found;
+        std::vector<std::uint64_t> uses; // sorted, not counted in a map: it shares the memory with the others
+        uses.reserve(source * 3);
+        for (const auto& t : mesh.triangles)
+            for (int k = 0; k < 3; ++k)
+                if (t[k] != t[(k + 1) % 3]) uses.push_back(edge_key(t[k], t[(k + 1) % 3]));
+        std::sort(uses.begin(), uses.end());
+        for (std::size_t i = 2; i < uses.size(); ++i)
+            if (uses[i] == uses[i - 2]) found.insert(uses[i]);
+        return found;
+    });
+    auto oriented_triples = beside(options.threads, [&] {
+        FlatMap<std::array<std::uint32_t, 3>, char, TripleKeyHash> found;
+        found.reserve(source);
+        for (const auto& t : mesh.triangles) found.insert(oriented(t[0], t[1], t[2]));
+        return found;
+    });
+    FlatMap<Key, std::uint32_t, KeyHash> lookup;
+    lookup.reserve(mesh.positions.size());
     std::vector<std::uint32_t> rv_position, rv_material;
     std::vector<Vec2> rv_uv;
     std::vector<unsigned int> indices(source * 3);
@@ -676,28 +786,15 @@ SimplifyResult simplify(const IndexedMesh& mesh, const SimplifyOptions& options)
     std::vector<std::uint32_t> wedges(mesh.positions.size(), 0);
     for (std::uint32_t p : rv_position) ++wedges[p];
 
-    std::uint32_t component_count = 0;
-    const auto pc = position_components(mesh, &component_count);
+    const auto pc = components.get();
     std::vector<double> component_area(component_count, 0.0);
     for (const auto& tri : mesh.triangles)
         component_area[pc[tri[0]]] += triangle_area(mesh.positions[tri[0]], mesh.positions[tri[1]], mesh.positions[tri[2]]);
     std::vector<char> locked_component(component_count, 0);
     std::vector<char> locked_position(mesh.positions.size(), 0);
     // Edges used by more than two triangles in the source are not the simplifier's doing.
-    std::unordered_set<std::uint64_t> source_non_manifold;
-    {
-        std::unordered_map<std::uint64_t, std::uint32_t> uses;
-        uses.reserve(source * 2);
-        for (const auto& t : mesh.triangles)
-            for (int k = 0; k < 3; ++k)
-                if (t[k] != t[(k + 1) % 3]) ++uses[edge_key(t[k], t[(k + 1) % 3])];
-        for (const auto& [key, n] : uses)
-            if (n > 2) source_non_manifold.insert(key);
-    }
-
-    std::unordered_set<std::array<std::uint32_t, 3>, TripleKeyHash> source_oriented;
-    source_oriented.reserve(source);
-    for (const auto& t : mesh.triangles) source_oriented.insert(oriented(t[0], t[1], t[2]));
+    const std::unordered_set<std::uint64_t> source_non_manifold = non_manifold.get();
+    const auto source_oriented = oriented_triples.get();
 
     // UV legality guard: the source render-vertex triangles (an unchanged one keeps the source's UV), the source chart
     // orientation of each render vertex and the source 1-ring of every position (the neighbours whose collapses could
@@ -967,15 +1064,16 @@ SimplifyResult simplify(const IndexedMesh& mesh, const SimplifyOptions& options)
     return result;
 }
 
-SurfaceDistance surface_distance(const IndexedMesh& a, const IndexedMesh& b, std::size_t samples_per_side, std::uint64_t seed) {
+SurfaceDistance surface_distance(const IndexedMesh& a, const IndexedMesh& b, std::size_t samples_per_side, std::uint64_t seed,
+                                 std::uint32_t threads) {
     if (samples_per_side == 0) throw std::invalid_argument("samples_per_side must be positive");
     check_mesh(a);
     check_mesh(b);
     if (area_triangles(a, nullptr).empty() || area_triangles(b, nullptr).empty())
         throw std::invalid_argument("surface distance needs a positive-area triangle on both meshes");
     SurfaceDistance r;
-    auto da = directed(a, b, samples_per_side, seed, r.a_to_b);
-    auto db = directed(b, a, samples_per_side, seed ^ 0xa5a5a5a5a5a5a5a5ull, r.b_to_a);
+    auto da = directed(a, b, samples_per_side, seed, threads, r.a_to_b);
+    auto db = directed(b, a, samples_per_side, seed ^ 0xa5a5a5a5a5a5a5a5ull, threads, r.b_to_a);
     r.samples = da.size() + db.size();
     r.max_m = std::max(r.a_to_b.max_m, r.b_to_a.max_m);
     da.insert(da.end(), db.begin(), db.end());
@@ -1077,27 +1175,6 @@ LodChain build_lod_chain(const IndexedMesh& mesh, const LodOptions& options) {
 namespace {
 
 double coord(const Vec3& v, int k) { return k == 0 ? v.x : (k == 1 ? v.y : v.z); }
-
-// Runs fn(i) for i in [0, count) on `threads` workers; every i writes its own slot, so the result is deterministic.
-void parallel_for(std::size_t count, unsigned threads, const std::function<void(std::size_t)>& fn) {
-    std::atomic<std::size_t> next{0};
-    std::atomic<bool> failed{false};
-    std::exception_ptr error;
-    auto worker = [&] {
-        try {
-            for (std::size_t i = next++; i < count; i = next++) fn(i);
-        } catch (...) {
-            if (!failed.exchange(true)) error = std::current_exception();
-            next = count;
-        }
-    };
-    const unsigned n = std::max(1u, static_cast<unsigned>(std::min<std::size_t>(threads, std::max<std::size_t>(count, 1))));
-    std::vector<std::thread> pool;
-    for (unsigned k = 1; k < n; ++k) pool.emplace_back(worker);
-    worker();
-    for (auto& t : pool) t.join();
-    if (error) std::rethrow_exception(error);
-}
 
 struct VoxelGrid {
     Vec3 origin{};
@@ -1883,6 +1960,7 @@ VoxelRemeshResult voxel_remesh(const IndexedMesh& mesh, const VoxelRemeshOptions
     IndexedMesh final_mesh;
     if (options.target_triangles > 0 && options.target_triangles < ext.triangles.size()) {
         SimplifyOptions o;
+        o.threads = options.threads;
         o.target_triangles = options.target_triangles;
         o.lock_borders = false;
         SimplifyResult s = simplify(ext, o);

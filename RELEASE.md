@@ -37,6 +37,10 @@ ChibiKnight's scoped cooker and LOD pins are unchanged by this internal package 
 | `UzAsset3D.sbom.json` | CycloneDX 1.5 SBOM generated at configure time from [third_party/README.md](third_party/README.md). |
 | `UzAsset3D.sha256` | SHA-256 of the two files above, `sha256sum` format, LF line endings. |
 
+On Linux, `cmake --install out --prefix <folder>` installs `UzAsset3D` with the same two files. Where SDL 3 and Fontconfig
+were found it also installs the window of the workbench, `UzAsset3DWorkbench`, and the licence of Dear ImGui, which is in
+it (`UzAsset3DWorkbench.imgui-license.txt`); the manifest then names all four files.
+
 Third-party notices: `UzAsset3D.exe --licenses`. No Python, Node, VC++ redistributable, test executable or
 renderer DLL is packaged. The optional UzEngine preview renderer is an external DLL passed by absolute path.
 Native production reference-panel and JPEG/proxy transport paths require a separately supplied Python 3.11+
@@ -103,7 +107,10 @@ projection tests passed on the development machine. This is not the clean-Window
 
 ## Limitations
 
-- Windows x64 only; MSVC build; no code signing and no update channel yet.
+- Windows x64 and Linux x64; no code signing and no update channel yet. The candidate, the measurements and the checklist
+  of this file are of the MSVC build. The Linux package goes through the same scripts, with its needed libraries and run
+  paths in place of the DLL imports, and has no recorded candidate yet. The packages of CI, made on Ubuntu 24.04, need
+  glibc 2.38 or newer: the one of the same steps in a container ran on Ubuntu 24.04 and 26.04, Debian 13 and Fedora 45.
 - Operation reports are diagnostics, never production approval. The separate `production` CLI can write
   explicitly migrated ledgers; current ChibiKnight remains on the Python runner.
 - The jobs API binds `127.0.0.1` only and requires a 32..512 character token from the environment. Its store is
@@ -142,7 +149,8 @@ hash) and a Release link without `/DEBUG` (no PDB path or debug directory). Befo
 identical sources gave different executables (2026-10-20 increment in the task file). The checksum manifest is
 written with `NEWLINE_STYLE UNIX`: a first run with `file(WRITE)` produced CRLF in one build. The proof covers the
 same source path, toolchain and machine; a different MSVC version or source path is not covered. CTest runs it
-only when configured with `-DUZASSET_REPRODUCIBILITY_TEST=ON` (label `release-slow`, about 6 minutes).
+only when configured with `-DUZASSET_REPRODUCIBILITY_TEST=ON` (label `release-slow`, about 6 minutes). On Linux the script
+builds every target but the tests, because the package also has the window.
 
 ## Security corpus
 

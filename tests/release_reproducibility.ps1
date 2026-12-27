@@ -1,6 +1,6 @@
 param(
     [string]$CMake = 'cmake',
-    [string]$Generator = 'Visual Studio 17 2022',
+    [string]$Generator = ($IsWindows ? 'Visual Studio 17 2022' : 'Unix Makefiles'),
     [string]$Config = 'Release',
     [string]$Report = '',
     [ValidateRange(1, 64)][int]$Jobs = 2,
@@ -18,7 +18,7 @@ $startedUtc = [DateTime]::UtcNow
 $scratchRoot = if ($WorkRoot) { [IO.Path]::GetFullPath($WorkRoot) } else { Join-Path $toolbox 'out/test-work' }
 $work = [IO.Path]::GetFullPath((Join-Path $scratchRoot ('repro-' + [Guid]::NewGuid().ToString('N'))))
 $result = [ordered]@{ schema = 'uzasset.release_reproducibility/1'; started_utc = $startedUtc.ToString('o'); config = $Config
-    generator = $Generator; machine = $env:COMPUTERNAME; builds = [Collections.Generic.List[object]]::new() }
+    generator = $Generator; machine = [Environment]::MachineName; builds = [Collections.Generic.List[object]]::new() }
 
 function Hash([string]$Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
@@ -54,15 +54,18 @@ function Compare-Bytes([string]$A, [string]$B) {
     return [ordered]@{ size_a = $x.Length; size_b = $y.Length; ranges = @($ranges) }
 }
 
+# On Linux the package also holds the workbench window where SDL 3 and Fontconfig are, so everything is built.
+$setup = @($IsWindows ? @('-A', 'x64') : "-DCMAKE_BUILD_TYPE=$Config")
+$target = $IsWindows ? 'UzAsset3D' : 'all'
 $failures = 0
 try {
     foreach ($name in @('a', 'b')) {
         $build = Join-Path $work "build-$name"
         $prefix = Join-Path $work "package-$name"
         $timer = [Diagnostics.Stopwatch]::StartNew()
-        $log = & $CMake -S $toolbox -B $build -G $Generator -A x64 -DBUILD_TESTING=OFF 2>&1
+        $log = & $CMake -S $toolbox -B $build -G $Generator @setup -DBUILD_TESTING=OFF 2>&1
         if ($LASTEXITCODE -ne 0) { throw "configure $name failed:`n$($log -join "`n")" }
-        $log = & $CMake --build $build --config $Config --target UzAsset3D --parallel $Jobs 2>&1
+        $log = & $CMake --build $build --config $Config --target $target --parallel $Jobs 2>&1
         if ($LASTEXITCODE -ne 0) { throw "build $name failed:`n$(@($log)[-40..-1] -join "`n")" }
         $log = & $CMake --install $build --config $Config --prefix $prefix 2>&1
         if ($LASTEXITCODE -ne 0) { throw "install $name failed:`n$($log -join "`n")" }

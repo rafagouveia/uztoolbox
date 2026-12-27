@@ -7,7 +7,7 @@ Library client of UzPainter's public MCP surface. UzPainter is an optional exter
 `include/uzasset/uzpainter_client.hpp` (in `uzasset_core`; tests `uzpainter_client_tests` against
 `uzpainter_mock_server`). It talks only to UzPainter's public MCP surface, never the private uzp-ipc pipe.
 - **Transports:** an owned stdio child (`UzPainter.exe --mcp` in a kill-on-close Job Object, assigned before resume,
-  inheriting only its pipes) or loopback Streamable HTTP `/mcp` with `Mcp-Session-Id`. Frames, queues and HTTP bodies
+  inheriting only its pipes; on Linux `UzPainter --mcp` in a process group of its own that dies with its owner) or loopback Streamable HTTP `/mcp` with `Mcp-Session-Id`. Frames, queues and HTTP bodies
   are bounded, and connect, write, read and close have deadlines.
 - **Handshake:** the protocol version is negotiated from the supported list, never assumed. A tool without capability
   metadata is unavailable. Every reply is checked: JSON-RPC 2.0, a matching id, exactly one of result or error.

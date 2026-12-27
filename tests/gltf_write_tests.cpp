@@ -7,7 +7,7 @@
 #include <cgltf.h>
 #include <spng/spng.h>
 
-#include <windows.h>
+#include <random>
 
 #include <algorithm>
 #include <cmath>
@@ -1277,7 +1277,7 @@ void test_json_depth_bound() {
 
 int main() {
     g_dir = std::filesystem::temp_directory_path() /
-            ("uzasset-gltf-write-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
+            ("uzasset-gltf-write-" + std::to_string(std::random_device{}()) + "-" + std::to_string(std::random_device{}()));
     std::filesystem::create_directories(g_dir);
     try {
         test_two_material_quad_with_seam();

@@ -283,7 +283,7 @@ try {
     Copy-Item -LiteralPath $anyImage -Destination (Join-Path $outsideDir 'outside.png')
     Copy-Item -LiteralPath $anyImage -Destination (Join-Path $work 'outside.png')
     Edit-Package 'Escape' { param($d) $d.anatomy['back'] = 'Concept/../../outside.png' }
-    $null = New-Item -ItemType Junction -Path (Join-Path $root 'Junction/Concept/linked') -Target $outsideDir
+    $null = New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $root 'Junction/Concept/linked') -Target $outsideDir
     Edit-Package 'Junction' { param($d) $d.equipped['linked'] = 'Concept/linked/outside.png' }
     New-Sized (Join-Path $root 'Big/Concept/big.png') (65MB)
     Edit-Package 'Big' { param($d) $d.equipped['big'] = 'Concept/big.png' }
@@ -293,7 +293,7 @@ try {
     Copy-Item -LiteralPath $set -Destination (Join-Path $root 'altered') -Recurse
     Copy-Item -LiteralPath (Join-Path $root 'altered/staff.glb') -Destination (Join-Path $root 'altered/hand.glb') -Force
     Copy-Item -LiteralPath (Join-Path $fixtureDir 'outside.glb') -Destination (Join-Path $outsideDir 'outside.glb')
-    $null = New-Item -ItemType Junction -Path (Join-Path $root 'set/linked') -Target $outsideDir
+    $null = New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $root 'set/linked') -Target $outsideDir
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start(); $ctx.Port = $listener.LocalEndpoint.Port; $listener.Stop()
     $server = Start-Owned $Exe @('serve', '--root', $root, '--store', (Join-Path $work 'store'), '--port', "$($ctx.Port)") @{ UZASSET_TOKEN = $ctx.Token }

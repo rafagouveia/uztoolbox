@@ -11,6 +11,7 @@ struct WorkbenchOptions {
 // Native Win32 workbench (window class UzAsset3DWorkbench). Runs its own message loop on the
 // calling thread and returns the process exit code. The 3D preview runs in a separate process
 // of this executable (`preview <scene> --renderer <dll>`); the DLL is never loaded here.
+// On Linux the window is a program of its own, src/workbench_linux.cpp.
 int run_workbench(const WorkbenchOptions& options);
 
 } // namespace uzasset

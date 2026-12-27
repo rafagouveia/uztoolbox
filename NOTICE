@@ -39,3 +39,21 @@ Dear ImGui 1.93.1      MIT. Copyright (c) 2014-2026 Omar Cornut.
 UzEngine               Apache-2.0. Copyright UzmiGames. src/rhi/ derives from the
                        names and the shape of its render hardware interface.
 Lua 5.4.9              MIT. Copyright (C) 1994-2026 Lua.org, PUC-Rio.
+
+------------------------------------------------------------------------------
+On Linux (catalog/third_party/)
+------------------------------------------------------------------------------
+
+UzAsset3DWorkbench has the components of UzAsset3D.exe, Dear ImGui and, in the
+packages that CI makes:
+
+SDL 3.4.22             zlib. Copyright (C) 1997-2026 Sam Lantinga.
+
+UzCatalog also has spng and miniz, as above, and:
+
+volk 1.4.304.1         MIT. Copyright (c) 2018-2024 Arseny Kapoulkine.
+Vulkan Memory          MIT. Copyright (c) 2017-2025 Advanced Micro Devices,
+Allocator 3.2.1        Inc.
+Vulkan-Headers 1.4.342 Apache-2.0 OR MIT. The Khronos Group Inc.
+DirectXMath apr2025    MIT. Copyright (c) Microsoft Corporation.
+Wuffs 0.4              Apache-2.0 OR MIT. Copyright 2017 The Wuffs Authors.

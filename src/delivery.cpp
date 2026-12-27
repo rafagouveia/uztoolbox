@@ -11,7 +11,13 @@
 
 #include <spng.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "uzasset/posix.hpp"
+
+#include <cstdlib>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -1048,6 +1054,7 @@ std::string join_glb(const GlbParts& parts) {
 }
 
 std::string read_file(const std::filesystem::path& path) {
+#ifdef _WIN32
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                               nullptr);
     if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot read " + path.string());
@@ -1067,9 +1074,19 @@ std::string read_file(const std::filesystem::path& path) {
     CloseHandle(file);
     if (!ok) throw std::runtime_error("cannot read " + path.string());
     return bytes;
+#else
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto size = file ? static_cast<long long>(file.tellg()) : -1;
+    if (size < 0 || size >= (1ll << 31)) throw std::runtime_error("cannot read " + path.string());
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    file.seekg(0);
+    if (size > 0 && !file.read(bytes.data(), size)) throw std::runtime_error("cannot read " + path.string());
+    return bytes;
+#endif
 }
 
 void write_new_file(const std::filesystem::path& path, const std::string& bytes) {
+#ifdef _WIN32
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot create staging file " + path.string());
     std::size_t offset = 0;
@@ -1083,6 +1100,9 @@ void write_new_file(const std::filesystem::path& path, const std::string& bytes)
     ok = ok && FlushFileBuffers(file) != 0;
     CloseHandle(file);
     if (!ok) throw std::runtime_error("cannot write staging file " + path.string());
+#else
+    posix::write_new_file(path, bytes.data(), bytes.size(), "staging file " + path.string());
+#endif
 }
 
 [[noreturn]] void mismatch(const std::string& what, const std::vector<std::string>& mismatches) {
@@ -1163,10 +1183,14 @@ DeliveryWriteResult write_skinned_delivery(const IndexedMesh& mesh, const rig::S
 
     const auto absolute = std::filesystem::absolute(output);
     if (std::filesystem::exists(absolute)) throw std::runtime_error("Output already exists; existing files are never overwritten");
+#ifdef _WIN32
     static std::atomic<std::uint64_t> sequence{0};
     const std::filesystem::path staging = absolute.wstring() + L".delivery-" + std::to_wstring(GetCurrentProcessId()) +
                                           L"-" + std::to_wstring(GetTickCount64()) + L"-" +
                                           std::to_wstring(sequence++) + L".tmp";
+#else
+    const std::filesystem::path staging = posix::staging_path(absolute);
+#endif
     write_new_file(staging, bytes);
     try {
         const auto file = options.reload_skinned(staging);
@@ -1209,10 +1233,20 @@ DeliveryWriteResult write_skinned_delivery(const IndexedMesh& mesh, const rig::S
             result.sockets.push_back({socket.name, socket.bone, static_cast<std::uint32_t>(*node_index), error});
         }
         if (!socket_errors.empty()) mismatch("Delivery socket mismatch:", socket_errors);
-        if (!MoveFileExW(staging.c_str(), absolute.c_str(), MOVEFILE_WRITE_THROUGH))
+#ifdef _WIN32
+        const bool published = MoveFileExW(staging.c_str(), absolute.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
+#else
+        const bool published = posix::move_no_replace(staging, absolute);
+#endif
+        if (!published)
             throw std::runtime_error("Cannot publish the delivery GLB; output may already exist");
     } catch (...) {
+#ifdef _WIN32
         DeleteFileW(staging.c_str());
+#else
+        std::error_code ec;
+        std::filesystem::remove(staging, ec);
+#endif
         throw;
     }
     result.output = absolute;
@@ -1412,6 +1446,7 @@ struct ChildRun {
     std::string out, err;
     double seconds{};
 };
+#ifdef _WIN32
 std::wstring quote_arg(const std::wstring& argument) {
     if (!argument.empty() && argument.find_first_of(L" \t\"") == std::wstring::npos) return argument;
     std::wstring out = L"\"";
@@ -1495,6 +1530,18 @@ ChildRun run_hidden_child(const std::filesystem::path& exe, const std::vector<st
     run.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     return run;
 }
+#else
+ChildRun run_hidden_child(const std::filesystem::path& exe, const std::vector<std::wstring>& arguments, std::chrono::milliseconds timeout) {
+    posix::Command command;
+    command.argv.push_back(std::filesystem::absolute(exe).string());
+    for (const auto& a : arguments) command.argv.push_back(std::filesystem::path(a).string());
+    command.input = "";
+    command.split_stderr = true;
+    command.timeout = timeout;
+    posix::Outcome run = posix::run(command);
+    return {run.exit_code, run.timed_out, std::move(run.out), std::move(run.err), run.seconds};
+}
+#endif
 
 bool plain_relative_file(const std::string& path) {
     return !path.empty() && path.find("..") == std::string::npos && path.find(':') == std::string::npos && path.front() != '/' &&
@@ -2031,8 +2078,13 @@ CookResult cook_uzengine_textures(const std::filesystem::path& uzpainter_exe, co
         arguments.push_back(std::filesystem::absolute(textures.emissive).wstring());
     }
     (void)set_w;
+#ifdef _WIN32
     SetEnvironmentVariableW(L"UZP_HEADLESS", L"1");
     SetEnvironmentVariableW(L"UZP_NO_CACHE", L"1");
+#else
+    ::setenv("UZP_HEADLESS", "1", 1);
+    ::setenv("UZP_NO_CACHE", "1", 1);
+#endif
     const ChildRun run = run_hidden_child(uzpainter_exe, arguments, timeout);
     result.exit_code = run.exit_code;
     result.timed_out = run.timed_out;

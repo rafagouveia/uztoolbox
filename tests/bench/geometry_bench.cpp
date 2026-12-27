@@ -19,8 +19,12 @@
 #include <meshoptimizer.h>
 #include <nlohmann/json.hpp>
 
+#ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
+#else
+#include <fstream>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -46,9 +50,16 @@ const auto kProcessStart = std::chrono::steady_clock::now();
 void trace(const char* phase) { std::cerr << phase << ' ' << seconds_since(kProcessStart) << " s" << std::endl; }
 
 std::uint64_t peak_working_set() {
+#ifdef _WIN32
     PROCESS_MEMORY_COUNTERS c{};
     c.cb = sizeof c;
     return GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof c) ? static_cast<std::uint64_t>(c.PeakWorkingSetSize) : 0;
+#else // not getrusage, whose peak also counts the process that started this one
+    std::ifstream status("/proc/self/status");
+    for (std::string line; std::getline(status, line);)
+        if (line.starts_with("VmHWM:")) return std::stoull(line.substr(6)) * 1024;
+    return 0;
+#endif
 }
 
 Json validation_json(const ValidationReport& r) {
@@ -105,15 +116,18 @@ Json non_manifold_json(const IndexedMesh& m) {
 
 } // namespace
 
+#ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
+#else
+int main(int argc, char** argv) {
+#endif
     if (argc < 4) {
         std::cerr << "usage: geometry_bench <input.glb> <simplify|simplify_lock|sloppy> <ratio> [samples] [silhouette_resolution]\n";
         return 2;
     }
     try {
         const std::filesystem::path input = argv[1];
-        std::string candidate;
-        for (const wchar_t* c = argv[2]; *c; ++c) candidate.push_back(*c < 128 ? static_cast<char>(*c) : '?');
+        const std::string candidate = std::filesystem::path(argv[2]).string();
         const double ratio = std::stod(argv[3]);
         const std::size_t samples = argc > 4 ? std::stoull(argv[4]) : 20000;
         const std::uint32_t resolution = argc > 5 ? static_cast<std::uint32_t>(std::stoul(argv[5])) : 256;

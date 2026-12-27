@@ -1,18 +1,29 @@
 #include "uzasset/inspection.hpp"
 #include "uzasset/notices.hpp"
+#include "uzasset/cook_preview.hpp"
 #include "uzasset/jobs.hpp"
 #include "uzasset/mcp.hpp"
 #include "uzasset/server.hpp"
 #include "uzasset/preview.hpp"
-#include "uzasset/cook_preview.hpp"
+#ifdef _WIN32
 #include "uzasset/workbench.hpp"
+#endif
 #include "uzasset/cli_support.hpp"
 #include "uzasset/ops_cli.hpp"
 #include "uzasset/operations.hpp"
 #include "uzasset/production_writer.hpp"
 
 #include <nlohmann/json.hpp>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -32,8 +43,10 @@ namespace {
 using Json = nlohmann::json;
 using uzasset::cli::utf8;
 using uzasset::cli::publish_report;
+
 std::atomic_bool service_stop{false};
 
+#ifdef _WIN32
 BOOL WINAPI console_control(DWORD event) {
     if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT && event != CTRL_CLOSE_EVENT &&
         event != CTRL_SHUTDOWN_EVENT) return FALSE;
@@ -57,6 +70,28 @@ std::filesystem::path executable_path() {
     path.resize(length);
     return path;
 }
+#else
+void stop_requested(int) { service_stop.store(true); }
+
+struct ConsoleHandler {
+    ConsoleHandler() {
+        service_stop.store(false);
+        struct sigaction action {};
+        action.sa_handler = stop_requested;
+        for (std::size_t i = 0; i < signals.size(); ++i)
+            if (::sigaction(signals[i], nullptr, &before[i]) != 0 ||
+                (before[i].sa_handler != SIG_IGN && ::sigaction(signals[i], &action, nullptr) != 0)) // nohup ignores SIGHUP for us
+                throw std::runtime_error("Cannot register service shutdown handler");
+    }
+    ~ConsoleHandler() {
+        for (std::size_t i = 0; i < signals.size(); ++i) ::sigaction(signals[i], &before[i], nullptr);
+    }
+    static constexpr std::array<int, 3> signals{SIGINT, SIGTERM, SIGHUP};
+    std::array<struct sigaction, 3> before{};
+};
+
+std::filesystem::path executable_path() { return std::filesystem::read_symlink("/proc/self/exe"); }
+#endif
 
 std::uint64_t unsigned_number(const std::string& text, std::uint64_t maximum) {
     std::uint64_t value{};
@@ -78,6 +113,7 @@ double positive_number(const std::string& text, bool allow_zero = false) {
 
 } // namespace
 
+#ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
     // DLL search-order hardening (phase28 1.3): a LoadLibrary without explicit flags searches System32 only, never
     // the current or application directory. The optional renderer is loaded by absolute path with its own flags.
@@ -85,6 +121,9 @@ int wmain(int argc, wchar_t** argv) {
         std::cerr << "Cannot restrict the DLL search path\n";
         return 1;
     }
+#else
+static int run(int argc, wchar_t** argv) {
+#endif
     try {
         if (argc == 1) { // Headless by default: the native workbench opens only with the explicit workbench command.
             std::cout << "UzAsset3D Toolbox 0.1.0 - headless native asset tools\n"
@@ -128,13 +167,20 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         if (argc == 2 && utf8(argv[1]) == "--version") {
-            std::cout << "UzAsset3D Toolbox 0.1.0 (asset.inspect@1; Windows x64; C++20)\n";
+            std::cout << "UzAsset3D Toolbox 0.1.0 (asset.inspect@1; "
+#ifdef _WIN32
+                         "Windows"
+#else
+                         "Linux"
+#endif
+                         " x64; C++20)\n";
             return 0;
         }
         if (argc == 2 && utf8(argv[1]) == "--licenses") {
             std::cout << uzasset::third_party_notices << '\n';
             return 0;
         }
+#ifdef _WIN32
         if (utf8(argv[1]) == "workbench") {
             uzasset::WorkbenchOptions options;
             bool renderer_seen{};
@@ -158,6 +204,7 @@ int wmain(int argc, wchar_t** argv) {
             FreeConsole();
             return uzasset::run_workbench(options);
         }
+#endif
         if (argc >= 2 && (utf8(argv[1]) == "serve" || utf8(argv[1]) == "mcp")) {
             const bool mcp = utf8(argv[1]) == "mcp";
             uzasset::JobConfig config;
@@ -183,6 +230,7 @@ int wmain(int argc, wchar_t** argv) {
                 uzasset::run_mcp_stdio(service);
                 return 0;
             }
+#ifdef _WIN32
             const DWORD length = GetEnvironmentVariableW(L"UZASSET_TOKEN", nullptr, 0);
             if (length < 33 || length > 513)
                 throw std::invalid_argument("UZASSET_TOKEN must contain 32..512 printable non-space ASCII characters");
@@ -191,6 +239,12 @@ int wmain(int argc, wchar_t** argv) {
             if (!copied || copied >= length) throw std::runtime_error("Cannot read UZASSET_TOKEN");
             wide_token.resize(copied);
             const auto token = utf8(wide_token);
+#else
+            const char* environment = std::getenv("UZASSET_TOKEN");
+            const std::string token = environment ? environment : "";
+            if (token.size() < 32 || token.size() > 512)
+                throw std::invalid_argument("UZASSET_TOKEN must contain 32..512 printable non-space ASCII characters");
+#endif
             if (!std::all_of(token.begin(), token.end(), [](unsigned char c) { return c >= 33 && c <= 126; }))
                 throw std::invalid_argument("UZASSET_TOKEN must contain printable non-space ASCII characters");
             ConsoleHandler handler;
@@ -257,6 +311,7 @@ int wmain(int argc, wchar_t** argv) {
             if (!std::cout) throw std::runtime_error("Cannot write standard output");
             return 0;
         }
+#ifdef _WIN32
         if (argc >= 3 && utf8(argv[1]) == "preview") {
             std::filesystem::path renderer, capture;
             uzasset::CaptureOptions options;
@@ -295,6 +350,20 @@ int wmain(int argc, wchar_t** argv) {
             if (!capture.empty()) return uzasset::capture_preview(renderer, argv[2], capture, options);
             return uzasset::run_preview(renderer, argv[2]);
         }
+#else
+        if (utf8(argv[1]) == "workbench") { // Its window is a program of its own, which takes our place.
+            const auto window = std::filesystem::read_symlink("/proc/self/exe").replace_filename("UzAsset3DWorkbench");
+            std::vector<std::string> text{window.string()};
+            for (int i = 2; i < argc; ++i) text.push_back(std::filesystem::path(argv[i]).string());
+            std::vector<char*> arguments;
+            for (auto& t : text) arguments.push_back(t.data());
+            arguments.push_back(nullptr);
+            ::execv(window.c_str(), arguments.data());
+            throw std::runtime_error("Cannot start " + window.string() + ": " + std::strerror(errno) +
+                                     " (the build makes it where SDL 3 and Fontconfig are installed)");
+        }
+        if (utf8(argv[1]) == "preview") throw std::invalid_argument("preview runs on Windows only");
+#endif
         if (argc >= 4 && utf8(argv[1]) == "compare-captures") {
             // CPU comparison of two capture PNGs (no renderer): a JSON summary on stdout; exit 0 when they match
             // within the tolerance, 2 when they differ, 1 on an invalid input.
@@ -371,3 +440,22 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
 }
+
+#ifndef _WIN32
+int main(int argc, char** argv) {
+    int fd; // a standard stream we were started without would be the next file that is opened
+    while ((fd = ::open("/dev/null", O_RDWR)) >= 0 && fd <= STDERR_FILENO) {}
+    if (fd >= 0) ::close(fd);
+    std::vector<std::wstring> text;
+    std::vector<wchar_t*> pointers;
+    try {
+        for (int i = 0; i < argc; ++i) text.push_back(std::filesystem::path(argv[i]).wstring());
+    } catch (const std::exception&) {
+        std::cerr << "Invalid UTF-8 argument\n";
+        return 1;
+    }
+    for (auto& t : text) pointers.push_back(t.data());
+    pointers.push_back(nullptr);
+    return run(argc, pointers.data());
+}
+#endif

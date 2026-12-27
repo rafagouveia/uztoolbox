@@ -1,6 +1,10 @@
 #include "uzasset/cli_support.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "uzasset/posix.hpp"
+#endif
 
 #include <algorithm>
 #include <stdexcept>
@@ -9,6 +13,7 @@ namespace uzasset::cli {
 
 std::string utf8(std::wstring_view text) {
     if (text.empty()) return {};
+#ifdef _WIN32
     const auto length = static_cast<int>(text.size());
     const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length,
                                         nullptr, 0, nullptr, nullptr);
@@ -18,12 +23,17 @@ std::string utf8(std::wstring_view text) {
                             out.data(), size, nullptr, nullptr))
         throw std::runtime_error("Cannot encode argument as UTF-8");
     return out;
+#else
+    const auto out = std::filesystem::path(text).u8string(); // throws on a character that is not Unicode
+    return {reinterpret_cast<const char*>(out.data()), out.size()};
+#endif
 }
 
 void publish_report(const std::filesystem::path& output, const std::string& bytes) {
     const auto absolute = std::filesystem::absolute(output);
     if (std::filesystem::exists(absolute))
         throw std::runtime_error("Output already exists; existing files are never overwritten");
+#ifdef _WIN32
     const auto temporary = absolute.wstring() + L".uzasset-" +
         std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
     HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
@@ -49,6 +59,14 @@ void publish_report(const std::filesystem::path& output, const std::string& byte
         DeleteFileW(temporary.c_str());
         throw;
     }
+#else
+    const auto temporary = posix::staging_path(absolute);
+    posix::write_new_file(temporary, bytes.data(), bytes.size(), "report staging file");
+    if (!posix::move_no_replace(temporary, absolute)) {
+        std::filesystem::remove(temporary);
+        throw std::runtime_error("Cannot publish report; output may already exist");
+    }
+#endif
 }
 
 

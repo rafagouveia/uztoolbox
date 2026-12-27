@@ -5,7 +5,23 @@
 #include "uzasset/assembly.hpp" // sha256_file
 
 #include <httplib.h>
+#ifdef _WIN32
 #include <windows.h>
+
+unsigned long own_pid() { return GetCurrentProcessId(); }
+#else
+#include "uzasset/posix.hpp"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <semaphore.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+using SOCKET = int;
+int closesocket(SOCKET s) { return ::close(s); }
+unsigned long own_pid() { return static_cast<unsigned long>(::getpid()); }
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -63,12 +79,25 @@ std::vector<std::string> listing(const fs::path& dir) {
     return names;
 }
 
+void set_fault(const wchar_t* fault) { // null: none
+#ifdef _WIN32
+    SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", fault);
+#else
+    if (fault) ::setenv("UZASSET_TEST_FAULT", fs::path(fault).c_str(), 1);
+    else ::unsetenv("UZASSET_TEST_FAULT");
+#endif
+}
+
 void write_bytes(const fs::path& path, const std::string& bytes) { std::ofstream(path, std::ios::binary) << bytes; }
 
 // A mock child in a kill-on-close job object; `dir/mock` holds its port file, `dir/work` is the output parent.
 struct Mock {
+#ifdef _WIN32
     HANDLE job = nullptr;
     HANDLE process = nullptr;
+#else
+    uzasset::posix::Process process;
+#endif
     int port = 0;
     fs::path work;
     std::vector<fs::path> inputs;
@@ -82,6 +111,7 @@ struct Mock {
         write_bytes(inputs[0], std::string("front view bytes \x01\x02\x03", 21));
         write_bytes(inputs[1], "side view bytes, a different length");
         const fs::path port_file = dir / "mock" / "port.txt";
+#ifdef _WIN32
         std::wstring command = L"\"" + mock_exe.wstring() + L"\" --token secret --mode " + std::wstring(mode.begin(), mode.end()) +
                                L" --port-file \"" + port_file.wstring() + L"\"";
         job = CreateJobObjectW(nullptr, nullptr);
@@ -97,16 +127,23 @@ struct Mock {
         ResumeThread(info.hThread);
         CloseHandle(info.hThread);
         process = info.hProcess;
+#else
+        uzasset::posix::Launch launch;
+        launch.argv = {mock_exe.string(), "--token", "secret", "--mode", mode, "--port-file", port_file.string()};
+        process = uzasset::posix::Process(launch);
+#endif
         for (int i = 0; i < 200 && port == 0; ++i) {
             std::ifstream in(port_file);
             if (!(in >> port)) port = 0;
             if (port == 0) std::this_thread::sleep_for(25ms);
         }
     }
+#ifdef _WIN32
     ~Mock() {
         if (job) CloseHandle(job);
         if (process) CloseHandle(process);
     }
+#endif
     Endpoint endpoint() const { return {"mock", "127.0.0.1", port, "secret", "/v1"}; }
     Json stats() const {
         httplib::Client client("127.0.0.1", port);
@@ -281,9 +318,9 @@ void test_local_failures() {
     const JobStatus status = client.wait(receipt.job_id, 10s, 20ms);
     const fs::path out = mock.work / "out";
     const auto with_fault = [&](const wchar_t* fault, const std::string& what) {
-        SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", fault);
+        set_fault(fault);
         const std::string code = error_code([&] { client.download(download_request(receipt, status, out), 10s); });
-        SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", nullptr);
+        set_fault(nullptr);
         check(code == "io_error", what + ": download is io_error (got '" + code + "')");
         check(!fs::exists(out / "model.glb") && !fs::exists(out), what + ": neither the GLB nor the target folder exists");
         check_nothing_left(mock, what);
@@ -367,7 +404,7 @@ void test_publication_boundary() {
     const SubmitReceipt receipt = client.submit(mock.request("key-publication"));
     const JobStatus status = client.wait(receipt.job_id, 10s, 20ms);
     const fs::path out = mock.work / "out";
-    SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", L"generation_pause_before_commit");
+    set_fault(L"generation_pause_before_commit");
     std::string code;
     std::thread worker([&] { code = error_code([&] { client.download(download_request(receipt, status, out), 10s); }); });
     const bool pair_staged = wait_pair_staged(mock.work);
@@ -375,7 +412,7 @@ void test_publication_boundary() {
     fs::create_directories(out);
     write_bytes(out / "competitor.txt", "competing caller bytes");
     worker.join();
-    SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", nullptr);
+    set_fault(nullptr);
     check(pair_staged, "the verified pair is staged in a hidden sibling folder before publication");
     check(absent_before_commit, "before the one commit the chosen folder does not exist (no lone GLB to crash into)");
     check(code == "target_exists", "a folder created by a competing caller before the commit is target_exists (got '" + code + "')");
@@ -385,16 +422,16 @@ void test_publication_boundary() {
           "the competing folder is kept byte-identical");
     check(listing(mock.work) == std::vector<std::string>{"out"}, "the staging folder is removed after the refused commit");
 
-    SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", L"generation_pause_after_transfer");
+    set_fault(L"generation_pause_after_transfer");
     Json details;
     code = error_code([&] { client.download(download_request(receipt, status, mock.work / "late"), 250ms); }, &details);
-    SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", nullptr);
+    set_fault(nullptr);
     check(code == "timeout" && details.value("step", "") == "before verification",
           "a deadline that passes after the bytes arrived is timeout before verification (got '" + code + "' " + details.dump() + ")");
     check(listing(mock.work) == std::vector<std::string>{"out"}, "a deadline passed after the transfer publishes nothing");
 
     // A cancel while the verified pair waits for the commit publishes nothing.
-    SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", L"generation_pause_before_commit");
+    set_fault(L"generation_pause_before_commit");
     std::atomic<bool> cancel{false};
     DownloadRequest cancelled_request = download_request(receipt, status, mock.work / "cancelled");
     cancelled_request.cancel = &cancel;
@@ -402,7 +439,7 @@ void test_publication_boundary() {
     const bool staged_for_cancel = wait_pair_staged(mock.work);
     cancel = true;
     canceller.join();
-    SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", nullptr);
+    set_fault(nullptr);
     check(staged_for_cancel && code == "cancelled", "a cancel before the commit is cancelled (got '" + code + "')");
     check(listing(mock.work) == std::vector<std::string>{"out"}, "a cancel before the commit publishes nothing and removes the staging");
 }
@@ -414,25 +451,44 @@ void test_verification_hold() {
     Client client(mock.endpoint());
     const SubmitReceipt receipt = client.submit(mock.request("key-verify-hold"));
     const JobStatus status = client.wait(receipt.job_id, 10s, 20ms);
+#ifdef _WIN32
     const std::wstring prefix = L"Local\\UzAssetGeneration-" + std::to_wstring(GetCurrentProcessId());
     HANDLE reached = CreateEventW(nullptr, FALSE, FALSE, (prefix + L"-reached").c_str());
     HANDLE release = CreateEventW(nullptr, TRUE, FALSE, (prefix + L"-release").c_str());
-    SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", L"generation_hold_verification");
+    const auto wait_reached = [&] { return WaitForSingleObject(reached, 10000) == WAIT_OBJECT_0; };
+#else
+    const std::string prefix = "/UzAssetGeneration-" + std::to_string(::getpid());
+    sem_t* reached = ::sem_open((prefix + "-reached").c_str(), O_CREAT | O_EXCL, 0600, 0);
+    sem_t* release = ::sem_open((prefix + "-release").c_str(), O_CREAT | O_EXCL, 0600, 0);
+    const auto wait_reached = [&] {
+        timespec until{};
+        ::clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 10;
+        return ::sem_timedwait(reached, &until) == 0;
+    };
+#endif
+    set_fault(L"generation_hold_verification");
     for (const bool use_cancel : {false, true}) {
+#ifdef _WIN32
         ResetEvent(release);
+#endif
         std::atomic<bool> cancel{false};
         DownloadRequest request = download_request(receipt, status, mock.work / "out");
         request.cancel = &cancel;
         std::string code;
         Json details;
         std::thread worker([&] { code = error_code([&] { client.download(request, use_cancel ? 30000ms : 1500ms); }, &details); });
-        const bool held = WaitForSingleObject(reached, 10000) == WAIT_OBJECT_0;
+        const bool held = wait_reached();
         // The client's deadline started before it reached the barrier, so it has passed 1600 ms after the barrier
         // was observed, however late the worker thread was scheduled.
         const auto reached_at = std::chrono::steady_clock::now();
         if (use_cancel) cancel = true;
         else std::this_thread::sleep_until(reached_at + 1600ms); // the deadline passes while verification is held
+#ifdef _WIN32
         SetEvent(release);
+#else
+        ::sem_post(release); // the one waiter takes it
+#endif
         worker.join();
         const std::string what = use_cancel ? "cancel" : "deadline";
         check(held, what + ": verification reached the barrier after its first chunk");
@@ -441,9 +497,14 @@ void test_verification_hold() {
               what + " during verification stops after the first chunk (got '" + code + "' " + details.dump() + ")");
         check_nothing_left(mock, what + " during verification");
     }
-    SetEnvironmentVariableW(L"UZASSET_TEST_FAULT", nullptr);
+    set_fault(nullptr);
+#ifdef _WIN32
     CloseHandle(reached);
     CloseHandle(release);
+#else
+    for (sem_t* semaphore : {reached, release}) ::sem_close(semaphore);
+    for (const char* name : {"-reached", "-release"}) ::sem_unlink((prefix + name).c_str());
+#endif
 }
 
 // An output folder whose leaf the ANSI code page cannot represent (CJK, emoji) publishes both files at that exact path.
@@ -549,7 +610,7 @@ void test_transport_and_arguments() {
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        int length = sizeof(address);
+        socklen_t length = sizeof(address);
         if (probe != INVALID_SOCKET && bind(probe, reinterpret_cast<sockaddr*>(&address), length) == 0 &&
             getsockname(probe, reinterpret_cast<sockaddr*>(&address), &length) == 0)
             closed_port = ntohs(address.sin_port);
@@ -599,7 +660,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     mock_exe = fs::absolute(argv[1]);
-    root = fs::temp_directory_path() / ("generation-client-tests-" + std::to_string(GetCurrentProcessId()));
+    root = fs::temp_directory_path() / ("generation-client-tests-" + std::to_string(own_pid()));
     fs::remove_all(root);
     fs::create_directories(root);
     const std::vector<std::pair<const char*, std::function<void()>>> tests{

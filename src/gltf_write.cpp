@@ -1,6 +1,10 @@
 #include "uzasset/gltf_write.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "uzasset/posix.hpp"
+#endif
 
 #include <mikktspace.h>
 #include <spng.h>
@@ -952,12 +956,18 @@ GlbWriteResult write_glb(const IndexedMesh& mesh, const std::filesystem::path& o
         throw std::runtime_error("Output already exists; existing files are never overwritten");
     GlbWriteResult result;
     const auto bytes = encode_glb(mesh, options, &result.layout);
+#ifdef _WIN32
     static std::atomic<std::uint64_t> sequence{0};
     const std::filesystem::path staging = absolute.wstring() + L".uzasset-" + std::to_wstring(GetCurrentProcessId()) +
         L"-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(sequence++) + L".tmp";
     HANDLE file = CreateFileW(staging.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot create GLB staging file");
+#else
+    const std::filesystem::path staging = posix::staging_path(absolute);
+    posix::write_new_file(staging, bytes.data(), bytes.size(), "GLB staging file");
+#endif
     try {
+#ifdef _WIN32
         std::size_t offset = 0;
         while (offset < bytes.size()) {
             const auto count = static_cast<DWORD>(std::min<std::size_t>(bytes.size() - offset, 1u << 20));
@@ -969,6 +979,7 @@ GlbWriteResult write_glb(const IndexedMesh& mesh, const std::filesystem::path& o
         if (!FlushFileBuffers(file)) throw std::runtime_error("Cannot flush GLB staging file");
         CloseHandle(file);
         file = INVALID_HANDLE_VALUE;
+#endif
         if (options.reload) {
             auto report = compare_round_trip(mesh, options.reload(staging), options);
             if (!report.ok) {
@@ -1006,11 +1017,21 @@ GlbWriteResult write_glb(const IndexedMesh& mesh, const std::filesystem::path& o
             result.material_verification = std::move(report);
         }
         // No MOVEFILE_REPLACE_EXISTING: a file created concurrently at output is never overwritten.
-        if (!MoveFileExW(staging.c_str(), absolute.c_str(), MOVEFILE_WRITE_THROUGH))
+#ifdef _WIN32
+        const bool published = MoveFileExW(staging.c_str(), absolute.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
+#else
+        const bool published = posix::move_no_replace(staging, absolute);
+#endif
+        if (!published)
             throw std::runtime_error("Cannot publish GLB; output may already exist");
     } catch (...) {
+#ifdef _WIN32
         if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
         DeleteFileW(staging.c_str());
+#else
+        std::error_code ec;
+        std::filesystem::remove(staging, ec);
+#endif
         throw;
     }
     result.output = absolute;

@@ -10,6 +10,21 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
 
 ### Added
 
+- **Linux:** the toolbox builds with GCC on Linux x64 from the same `CMakeLists.txt`, with every operation of the
+  registry, the job service, MCP and the clients. The preview stays on Windows.
+- **Tests on Linux:** the integration and release scripts run there with PowerShell 7, but for the ones that drive the Win32
+  window or the renderer DLL. The release qualification checks the needed libraries and run paths of the programs.
+- **CI on Linux:** both programs are built and tested on Ubuntu 24.04, and a release has a Linux package beside the Windows
+  one, with the window of the workbench in it.
+- **Workbench on Linux:** the same window, on SDL 3 and Dear ImGui, drawn by the card or by the processor, on Wayland and
+  X11. The list of findings has no limit there, the UV view draws up to 4,000,000 faces, a file or a store can be dropped on
+  the window, and the 3D button opens the model in UzCatalog.
+- **Workbench:** a GLB opens without decoding its textures; one is decoded when its channel is chosen. Textures and
+  material notices are read from files of up to 1 GiB, as the importer reads them, instead of 64 MiB.
+- **UzCatalog on Linux:** the program on Vulkan 1.3, a third backend beside those of Direct3D, on the card or on the
+  processor, with its window, controllers and sound through SDL 3, on Wayland and X11. Films are encoded by ffmpeg, on the
+  card where it can. A GLB can be dropped on the window, and a second start hands its `--model` to the window that is
+  open. Effects of UzVFX are not played there yet: `uzvfx-live` is made for Direct3D only.
 - **Repository:** UzToolbox has its own repository, with licence, notices, one documentation page per area and CI (build,
   tests, release qualification, spelling, draft release).
 - **UzCatalog 1.0.0:** native Direct3D 11 viewer of finished models, with animation playback and variants of a model.
@@ -73,12 +88,15 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
 - The two suites that compare the native production runner with the Python one are registered only when the checkout sits
   inside Assets3D, and the LOD fixture is part of this repository, so a standalone clone can run every other test.
 - The job service parses large reports faster (4.3 s to 0.63 s per job in the measured case).
+- `geometry.remesh` counts edges in a flat hash map and measures distance, silhouette and validity on their own threads,
+  with the same bytes in the output.
 
 ### Fixed
 
 - `asset.inspect` and the workbench read glTF UVs in the UDIM convention like every other operation; a correct Blender
   export is no longer reported as flipped.
 - Bake normals are weighted by angle, like Blender's exported normals, and the ray test has no gaps between triangles.
+- A new recipe with required pieces no longer reads a JSON value that was already destroyed.
 - Vertex welding and layer-label transfer no longer slow down quadratically on large meshes.
 - `geometry.simplify` no longer creates back-to-back triangles, joins the two sides of thin cloth or pinches a piece off
   at a thin neck.

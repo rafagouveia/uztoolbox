@@ -788,9 +788,19 @@ std::vector<BakeRayHit> brute_trace(const IndexedMesh& m, const std::vector<Bake
     return best;
 }
 
+// cos as the MSVC runtime rounds it. At y = 5/12 and 8/12 of bumpy_high the exact value lies within 0.01 ulp of the middle
+// between two doubles and glibc returns the other one; the bytes of golden 2 were pinned on the MSVC surface.
+double fixture_cos(double a) {
+#ifndef _WIN32
+    if (a == 13 * (5 / 12.0)) return 0x1.4b82f6595561ep-1;
+    if (a == 13 * (8 / 12.0)) return -0x1.73c8153f75bc2p-1;
+#endif
+    return std::cos(a);
+}
+
 IndexedMesh bumpy_high(int n, std::uint32_t domains) {
     IndexedMesh high;
-    add_grid(high, n, 0, 1, 0, 1, [](double x, double y) { return 0.002 + 0.003 * std::sin(17 * x) * std::cos(13 * y); });
+    add_grid(high, n, 0, 1, 0, 1, [](double x, double y) { return 0.002 + 0.003 * std::sin(17 * x) * fixture_cos(13 * y); });
     for (std::size_t t = 0; t < high.triangles.size(); ++t) high.material_domain[t] = static_cast<std::uint32_t>(t % domains);
     return high;
 }
@@ -1041,7 +1051,8 @@ void test_image_precision() {
     BakeSettings n = maps(kBakeMapNormal, 64);
     n.cage_extrusion_m = 0.3;
     n.ray_distance_m = 0.6;
-    const TileBake& tn = bake_normal_ao(plane(0.0), tilted, n).tiles.at(0);
+    const auto tilted_report = bake_normal_ao(plane(0.0), tilted, n);
+    const TileBake& tn = tilted_report.tiles.at(0);
     const double len = std::sqrt(a * a + 1.0), ex = (a / len * 0.5 + 0.5) * 65535, ez = (1.0 / len * 0.5 + 0.5) * 65535;
     double worst_n = 0.0;
     for (std::size_t i = 0; i < tn.state.size(); ++i)
