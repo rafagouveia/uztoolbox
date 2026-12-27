@@ -53,6 +53,7 @@ public:
     void turn_eye(float yaw, float pitch, float away) { yaw_ = yaw; pitch_ = pitch; away_ = away; }
     void draw_clip(int width, int height) { yaw_ += .01f; mode_ == Mode::Game ? game_scene(width, height) : clip_scene(width, height); }   // the clip or the game alone, without the controls, from a little further round every time
     void show_bones(bool on) { bones_ = on; }
+    const Game& game() const { return *game_; }
     // Plays the game by itself: "w 1.5, w+d 1, - 1" are keys and seconds; `mouse x`: the look turns so many degrees a second.
     // Gives `count` pictures side by side and what was measured.
     Picture film(const std::string& keys, int count, int width, int height, std::string& report);
@@ -72,6 +73,7 @@ private:
     const Mount::Coat* coat() const;
     std::string file_of(const std::string& figure) const;   // Play/<this>.glb
     std::map<std::string, std::string> worn() const;
+    void dress();
     void know_mount();                         // the tiles and the pairs of the rider follow the choice
     void change_mount();
     static Coat maps_of(const std::filesystem::path& folder, const Mount::Coat* coat);

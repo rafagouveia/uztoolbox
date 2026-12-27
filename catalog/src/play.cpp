@@ -401,6 +401,13 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
         return 1;
     }
     static int figure_passed(lua_State* L) { lua_pushboolean(L, figure_of(L).passed(luaL_checkstring(L, 1))); return 1; }
+    static int figure_worn(lua_State* L) {   // horse.worn("saddle"): "War", as it is now, also when it was chosen after the scripts started; nil: none, or it has no such choice
+        const auto& worn = figure_of(L).worn;
+        const auto it = worn.find(luaL_checkstring(L, 1));
+        if (it == worn.end() || it->second.empty()) lua_pushnil(L);
+        else lua_pushstring(L, it->second.c_str());
+        return 1;
+    }
     static int figure(lua_State* L) {   // horse = figure("horse"): Play/horse.glb; nil: it is not read yet, and the scripts start again when it is
         auto& g = of(L);
         const std::string name = luaL_checkstring(L, 1);
@@ -410,7 +417,7 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
         if (it == g.figures_.end()) { lua_pushnil(L); return 1; }
         lua_newtable(L);
         for (const auto& [word, function] : {std::pair<const char*, lua_CFunction>{"play", figure_play}, {"mix", figure_mix}, {"step", figure_step}, {"place", figure_place}, {"where", figure_where},
-                                             {"bone", figure_bone}, {"now", figure_now}, {"has", figure_has}, {"clips", figure_clips}, {"info", figure_info}, {"passed", figure_passed}}) {
+                                             {"bone", figure_bone}, {"now", figure_now}, {"has", figure_has}, {"clips", figure_clips}, {"info", figure_info}, {"passed", figure_passed}, {"worn", figure_worn}}) {
             lua_pushlightuserdata(L, &it->second);
             lua_pushcclosure(L, function, 1);
             lua_setfield(L, -2, word);

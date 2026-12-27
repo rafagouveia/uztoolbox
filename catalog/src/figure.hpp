@@ -57,6 +57,7 @@ public:
     void bone(int node, Vec3& place, Quat& turn);             // in the world, as it is shown
     void bone_of(int clip, float at, int node, Vec3& place, Quat& turn) const;   // from its root, as that clip has it
     const std::vector<Matrix34>& matrices() { compose(); return matrices_; }
+    std::map<std::string, std::string> worn;                  // what is on it now, by the name of the choice ("saddle"); told by who dresses it
 private:
     void sample(float at, std::vector<Pose>& out) const;
     void read();                                              // the clip as it is now, and a sixtieth of a second earlier

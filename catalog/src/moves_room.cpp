@@ -109,6 +109,12 @@ std::map<std::string, std::string> MovesRoom::worn() const {
     return out;
 }
 
+void MovesRoom::dress() {   // in the picture, and for the scripts
+    const auto on = worn();
+    arena_->wear(kMount, on);
+    game_->figures().at(kMount).worn = on;
+}
+
 void MovesRoom::know_mount() {
     mount_tiles_.clear(), coat_tiles_.clear(), only_.clear();
     for (const auto& m : mounts_) mount_tiles_.push_back({m.name, m.picture});
@@ -151,7 +157,7 @@ void MovesRoom::ride_with(Ride next) {
     know_mount();
     if (!ready() || !game_->figures().contains(kMount)) return;   // it is read with this choice
     if (file_of(kMount) != file) return change_mount();
-    arena_->wear(kMount, worn());
+    dress();
     if (other) lay_coat();
 }
 
@@ -182,7 +188,7 @@ bool MovesRoom::watch_mounts() {
     know_mount();
     if (!game_->figures().contains(kMount)) return true;
     if (file_of(kMount) != before) change_mount();
-    else arena_->wear(kMount, worn()), lay_coat();
+    else dress(), lay_coat();
     return true;
 }
 
@@ -294,7 +300,7 @@ void MovesRoom::take_figure(FigureFile& got) {
     mounted_ = got.model;
     gear_ = choices_of(mounted_->model);
     know_mount();
-    arena_->wear(kMount, worn());
+    dress();
 }
 
 bool MovesRoom::watch() {

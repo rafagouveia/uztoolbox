@@ -4393,6 +4393,7 @@ function update(dt)
   body.place(x, 0, z, look)
   camera(0, 1.5, -6, 0, 1, 0)
   fact("sat", tostring(sat))
+  fact("saddle", tostring(horse and horse.worn("saddle")))
   fact("yaw", string.format("%.3f", yaw))
 end)";
 
@@ -4468,10 +4469,15 @@ void test_mounts(const fs::path& work) {   // the mount of the riding ground: wh
         g.set_ground("world");
         g.set_ground("world_riding");   // the figure came late: the script starts with it
         run({}, .1f);
-        CHECK(g.error().empty() && fact("sat") == "false");
+        CHECK(g.error().empty() && fact("sat") == "false" && fact("saddle") == "nil");
         run({"e"}, .05f);
         run({"w", "a"}, 1);
         run({"d"}, 1);
+        for (const char* now : {"Pack", "War", ""}) {   // told while he rides: the scripts know it at once, and go on
+            g.figures().at("horse").worn["saddle"] = now;
+            run({}, .02f);
+            CHECK(g.error().empty() && fact("saddle") == (*now ? now : "nil") && fact("sat") == "true");
+        }
         const auto rides = g.at();
         const float looks = g.look();
         const auto eye = fact("yaw");
@@ -4542,29 +4548,34 @@ void test_mounts(const fs::path& work) {   // the mount of the riding ground: wh
         return n;
     };
     const auto press = [&](std::size_t i) { const auto [lo, hi] = app.tiles().at(i); hand.raw_move((lo.x + hi.x) / 2, (lo.y + hi.y) / 2); hand.button(0, true); hand.button(0, false); hand.frame(); };
+    const auto rides_on = [&](const std::string& saddle) {   // what the scripts are told: the same as the tiles
+        for (int i = 0; i < 3; ++i) hand.frame(1 / 60.f);
+        for (const auto& [a, b] : room.game().facts()) if (a == "saddle") return b == saddle;
+        return false;
+    };
     const auto told = [&] { std::string s; for (const auto& row : room.rows()) { s += row.name + "=" + row.now + "("; for (const auto& o : *row.options) s += o.label + " "; s += ") "; } return s; };
     CHECK(until(app, hand, [&] { return room.rows().size() == 3 && !room.changing(); }));
     std::printf("%s\n", told().c_str());
     CHECK(told() == "Mount=Horse(Horse ) Colour=Red(Red Green Skin ) saddle=War(War Pack ) " || told() == "Mount=Horse(Horse ) Colour=Red(Red Green Skin ) Saddle=War(War Pack ) ");
-    CHECK(app.tiles().size() == 6);
+    CHECK(app.tiles().size() == 6 && rides_on("War"));
     if (app.tiles().size() != 6) throw std::runtime_error("there are " + std::to_string(app.tiles().size()) + " tiles");
     CHECK(app.tiles()[0].first.x == app.tiles()[1].first.x && app.tiles()[0].first.y < app.tiles()[1].first.y);   // one row for each choice
     int red = count(0), green = count(1), blues = count(2);
     std::printf("red with the blue saddle: %d %d %d\n", red, green, blues);
     CHECK(red > 500 && blues > 200 && green < 50);
     press(5);   // the saddle for the pack
-    CHECK(until(app, hand, [&] { return !room.changing(); }) && room.ride().worn.at("saddle") == "Pack");
+    CHECK(until(app, hand, [&] { return !room.changing(); }) && room.ride().worn.at("saddle") == "Pack" && rides_on("Pack"));
     red = count(0), green = count(1), blues = count(2);
     std::printf("red with the green saddle: %d %d %d\n", red, green, blues);
     CHECK(red > 500 && green > 200 && blues < 50);
     press(4);
     press(2);   // the green coat: no red is left, the saddle stays
-    CHECK(until(app, hand, [&] { return !room.changing(); }) && room.ride().coat == "Green" && room.ride().worn.at("saddle") == "War");
+    CHECK(until(app, hand, [&] { return !room.changing(); }) && room.ride().coat == "Green" && room.ride().worn.at("saddle") == "War" && rides_on("War"));
     red = count(0), green = count(1), blues = count(2);
     std::printf("green with the blue saddle: %d %d %d\n", red, green, blues);
     CHECK(red < 50 && green > 500 && blues > 200);
     press(3);   // a full skin with a saddle of its own: there is no other to choose
-    CHECK(until(app, hand, [&] { return !room.changing(); }) && app.tiles().size() == 5 && room.rows()[2].now == "Pack");
+    CHECK(until(app, hand, [&] { return !room.changing(); }) && app.tiles().size() == 5 && room.rows()[2].now == "Pack" && rides_on("Pack"));
     red = count(0), green = count(1), blues = count(2);
     std::printf("the full skin: %d %d %d\n", red, green, blues);
     CHECK(red < 50 && green > 200 && blues > 500);
@@ -4577,7 +4588,7 @@ void test_mounts(const fs::path& work) {   // the mount of the riding ground: wh
     CHECK(until(app, hand, [&] { return !room.changing() && room.rows()[1].options->size() == 1; }) && room.ride().mount == "Ox" && room.rows()[1].now == "Red" && count(0) > 500);
     CHECK(room.rows().size() == 4 && app.tiles().size() == 7 && !room.rows()[2].locked && room.rows()[3].now.empty() && count(1) < 50 && count(2) > 200);
     press(5);   // the skin is worn: no saddle beside it, and none can be chosen
-    CHECK(room.rows()[3].now == "Armour" && room.rows()[2].locked && room.rows()[2].now.empty() && app.tiles().size() == 7 && count(1) > 200 && count(2) < 50);
+    CHECK(room.rows()[3].now == "Armour" && room.rows()[2].locked && room.rows()[2].now.empty() && app.tiles().size() == 7 && count(1) > 200 && count(2) < 50 && rides_on("nil"));
     press(4);
     CHECK(room.rows()[2].now.empty() && count(2) < 50);
     press(6);   // without the skin the saddle from before is back
