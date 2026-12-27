@@ -62,3 +62,14 @@ Beside Blender (cloth of 11,112 points on a body of 214,048 faces): on the surfa
 to 0.0005 mm for 99 % of the points; the few others lie midway between two places equally near. `above` with `flat` is the
 result that Blender gave on a target shaded smooth (99 % of the points within 0.1 mm at 7 mm; most of the others lie on an edge between two
 faces); `smooth` is within 0.06 mm of what it gave on a target shaded flat.
+
+## `geometry.cut` and `geometry.cut_with` (`src/surface_cut.cpp`)
+
+A closed mesh in two closed halves: by a plane (`how`: `point`, `normal`), or by a closed mesh (`tool=`). `front.uzsource` is what lies before the plane or outside the tool, `behind.uzsource` the rest; what was cut open is
+closed with new faces. `mesh` names one of several meshes, `material` the slot that the new faces get (it has to be in the mesh); they get a flat UV in metres, or that of the tool where it has one.
+
+- Which side a point lies on is decided with exact signs, so the halves fit together at every edge. A tie (a corner on the surface, two new points within 1e-9 m) moves the tool by about 1e-7 m, five tries; `tries` and `tool_moved_mm` tell it.
+- Faces that are not crossed stay as they were, polygons included, with UV, colours, weights and material; a new corner gets the mixture of its polygon.
+- Several bodies in one mesh, also through each other, are cut each for itself and keep their hollows. A mesh that goes through itself exactly where the cut goes is refused; one that does so elsewhere is not.
+- Refused (exit 1): an open mesh or tool, a tool turned inside out. Defect (exit 2): a half without faces, an open edge, halves whose volume is not that of the whole to 1e-6.
+- The volume of a polygon that is not flat depends on how it is split; the numbers here use the split of the cut itself.

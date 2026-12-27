@@ -129,6 +129,37 @@ try {
         Check ((Lay 'refused' $net $floor $bad[0]) -eq 1 -and $said -match $bad[1]) "refused with a name ($($bad[1])): $said"
     }
     Check (-not (Test-Path -LiteralPath (Join-Path $work 'refused'))) 'a refused lay writes nothing'
+
+    # geometry.cut and geometry.cut_with: a box of 1 m and a star with corners that turn inwards, cut in two closed halves.
+    function Prism([string]$Name, [double[]]$Ring, [double]$Low, [double]$High) {
+        $n = $Ring.Count / 2
+        $points = foreach ($z in $Low, $High) { for ($i = 0; $i -lt $n; $i++) { $Ring[2 * $i]; $Ring[2 * $i + 1]; $z } }
+        $corners = @(($n - 1)..0) + @($n..(2 * $n - 1)) + @(for ($i = 0; $i -lt $n; $i++) { $j = ($i + 1) % $n; $i; $j; $n + $j; $n + $i })
+        return Save-Document "$Name.uzsource" ([ordered]@{ schema = 'uzasset.source/2'; units = 'metres'; frame = 'z_up'; name = $Name; materials = @(); bones = @(); clips = @()
+                meshes = @(@{ name = $Name; positions = (Block 'f64' $points); face_sizes = (Block 'u32' (@($n, $n) + @(4) * $n)); corners = (Block 'u32' $corners); materials = @(); colors = @(); uv = @() }) })
+    }
+    function Cut([string]$Out, [string]$Mesh, [string]$How, [string]$Tool) {
+        $words = @("geometry.cut$(if ($Tool) { '_with' })", '--source', "input=$Mesh") + $(if ($Tool) { @('--source', "tool=$Tool") }) + @('--source', "how=$(Text "$Out.json" $How)", '--output-dir', (Join-Path $work $Out))
+        return Op $words
+    }
+    $box = Prism 'Box' @(-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5) -0.5 0.5
+    $star = Prism 'Star' @(0.6, 0, 0.1, 0.1, 0, 0.6, -0.1, 0.1, -0.6, 0, -0.1, -0.1, 0, -0.6, 0.1, -0.1) -0.4 0.4
+    $rod = Prism 'Rod' @(-0.25, -0.25, 0.25, -0.25, 0.25, 0.25, -0.25, 0.25) -1 1
+    foreach ($case in @(@('middle', $box, '{"point": [0, 0, 0.25], "normal": [0, 0, 2]}', $null, 0.25, 0.75), @('corners', $box, '{"point": [0, 0, 0], "normal": [1, 1, 0]}', $null, 0.5, 0.5),
+            @('star', $star, '{"point": [0, 0, 0], "normal": [0, 1, 0]}', $null, 0.096, 0.096), @('rod', $box, '{}', $rod, 0.75, 0.25))) {
+        Check ((Cut $case[0] $case[1] $case[2] $case[3]) -eq 0) "$($case[0]): $said"
+        $said = (Report $case[0]).summary
+        foreach ($half in @(@('front', $case[4]), @('behind', $case[5]))) {
+            $h = $said.halves[$half[0]]
+            Check ([Math]::Abs($h.volume_m3 - $half[1]) -lt 1e-6 -and $h.open_edges -eq 0 -and $h.edges_of_more_than_two_faces -eq 0) "$($case[0]) $($half[0]): $($h | ConvertTo-Json)"
+        }
+        Check ($said.volume_off -lt 1e-12 -and $said.folded_area_m2 -lt 1e-12) "$($case[0]): the halves are the whole"
+    }
+    Check ((Report 'middle').summary.tries -eq 1 -and (Report 'corners').summary.tries -gt 1) 'a plane through the corners is a tie and moves by less than 0.001 mm'
+    Check ((Cut 'past' $box '{"point": [0, 0, 3], "normal": [0, 0, 1]}') -eq 2) 'a cut that goes past is a defect'
+    Check ((Cut 'open' $floor '{"point": [0, 0, 0], "normal": [1, 0, 0]}') -eq 1 -and $said -match 'not closed') "an open mesh is refused: $said"
+    Check ((Cut 'opentool' $box '{}' $floor) -eq 1 -and $said -match 'tool is not closed') "an open tool is refused: $said"
+    Check ((Cut 'nonormal' $box '{"point": [0, 0, 0], "normal": [0, 0, 0]}') -eq 1 -and $said -match 'normal') "no normal is refused: $said"
     "surface_work_tests: $count checks passed"
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

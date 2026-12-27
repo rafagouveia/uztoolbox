@@ -1,10 +1,12 @@
 // Work on surfaces of a source document that an editor did before.
 // geometry.picture: a figure in a pose, from a camera with a lens, in clay or painted, on the processor and without a window.
 // geometry.lay_on: one surface laid on another, with a region and a limit.
+// geometry.cut, geometry.cut_with: a closed mesh in two closed halves.
 #include "uzasset/cook_preview.hpp"
 #include "uzasset/figure_picture.hpp"
 #include "uzasset/operation_families.hpp"
 #include "uzasset/source_ops.hpp"
+#include "uzasset/surface_cut.hpp"
 #include "uzasset/surface_lay.hpp"
 
 #include <cmath>
@@ -327,8 +329,77 @@ Result run_lay_on(const Json& p, const std::map<std::string, fs::path>& sources,
     return {std::move(report), {out / "laid.uzsource"}, pass};
 }
 
+// `operation`: geometry.cut by the plane that `how` names, geometry.cut_with by a mesh of the source `tool`.
+Result run_cut(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+    require_new_folder(operation, out);
+    const bool with_mesh = operation == "geometry.cut_with";
+    Json source_files = Json::array();
+    fbx::Scene scene = read_scene(sources.at("input"), "input", source_files);
+    std::optional<fbx::Scene> other;
+    if (with_mesh) other = read_scene(sources.at("tool"), "tool", source_files);
+    const Ordered file = Ordered::parse(read_source(sources.at("how"), "how", source_files));
+    if (!file.is_object()) throw std::invalid_argument("how must be an object");
+    Reader r{file, "how"};
+    const fbx::Mesh& mesh = named_mesh(scene, r.text("mesh", ""), "input");
+    CutTool tool;
+    if (with_mesh) {
+        tool = mesh_tool(named_mesh(*other, r.text("tool", ""), "tool"));
+    } else {
+        if (!r.has("point")) r.refuse("point", "is missing");
+        if (!r.has("normal")) r.refuse("normal", "is missing");
+        tool = plane_tool(r.numbers<3>("point"), r.numbers<3>("normal"), mesh);
+    }
+    const std::string cap = r.text("material", "");
+    r.end();
+    fbx::Mesh whole = mesh;
+    int slot = -1;
+    if (!cap.empty()) {
+        auto& all = scene.materials;
+        std::size_t m = 0;
+        while (m < all.size() && all[m].name != cap) ++m;
+        if (m == all.size()) all.emplace_back().name = cap;
+        if (whole.materials.empty()) r.refuse("material", "needs a mesh with a material");
+        std::size_t s = 0;
+        while (s < whole.materials.size() && whole.materials[s] != m) ++s;
+        if (s == whole.materials.size()) whole.materials.push_back(static_cast<std::uint32_t>(m));
+        slot = static_cast<int>(s);
+    }
+    CutResult cut = cut_closed(whole, tool, slot);
+    const EdgeCount before = count_edges(whole);
+    const double size = std::max(std::abs(cut.volume), 1e-30), off = std::abs(cut.front.volume + cut.behind.volume - cut.volume) / size;
+    const bool both = cut.front.mesh.face_count() && cut.behind.mesh.face_count();
+    const bool pass = both && off <= 1e-6 && !cut.front.edges.open && !cut.behind.edges.open;
+    Json left_out = Json::array();
+    for (const fbx::Mesh& m : scene.meshes) if (&m != &mesh) left_out.push_back(m.name);
+    const std::string name = mesh.name;
+    fs::create_directories(out);
+    Json halves = Json::object();
+    std::vector<fs::path> files;
+    for (const auto& [side, half] : {std::pair<std::string, CutHalf*>{"front", &cut.front}, {"behind", &cut.behind}}) {
+        halves[side] = {{"faces", half->mesh.face_count()}, {"vertices", half->mesh.positions.size()}, {"volume_m3", half->volume}, {"cut_faces", half->cut_faces}, {"cap_faces", half->cap_faces},
+                        {"cap_area_m2", half->cap_area}, {"open_edges", half->edges.open}, {"edges_of_more_than_two_faces", half->edges.crowded}};
+        if (!half->mesh.face_count()) continue;
+        scene.meshes.clear();
+        scene.meshes.push_back(std::move(half->mesh));
+        const std::string bytes = fbx::serialize_scene(scene);
+        files.push_back(out / (side + ".uzsource"));
+        write_file(files.back(), bytes.data(), bytes.size());
+    }
+    Json report = header(operation, std::move(source_files), p);
+    report["diagnostics_pass"] = pass;
+    report["summary"] = {{"mesh", name}, {"volume_m3", cut.volume}, {"volume_off", off}, {"bodies", cut.bodies}, {"bodies_cut", cut.bodies_cut}, {"points_on_the_cut", cut.points},
+                         {"tries", cut.tries}, {"tool_moved_mm", cut.moved * 1000}, {"folded_area_m2", cut.folded_area}, {"edges_of_more_than_two_faces", before.crowded}, {"halves", halves}, {"meshes_left_out", left_out}};
+    Json names = Json::array();
+    for (const fs::path& f : files) names.push_back(f.filename().string());
+    report["files"] = std::move(names);
+    report["limitations"] = {"Each closed shell of the mesh is cut and closed by itself: where two shells stood in each other, their caps lie on each other.",
+                             "A new place is rounded to doubles; a sliver may come out turned over by that much (folded_area_m2). The net stays closed."};
+    return {std::move(report), std::move(files), pass};
+}
+
 Result run_surface_work(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
     if (operation == "geometry.lay_on") return run_lay_on(p, sources, out);
+    if (operation.starts_with("geometry.cut")) return run_cut(operation, p, sources, out);
     return run_picture(p, sources, out);
 }
 
@@ -352,6 +423,14 @@ Family surface_work_family() {
              {"geometry.lay_on", 1, {"input", "target", "how"}, {}, notes, true,
               "Lays one mesh on another: to the nearest place, along the normals or along an axis; on it, only out of it or above it, at a distance, as far as a region and a limit let it. "
               "how: JSON (docs/surface-work.md). Points and faces stay the same ones. A point that is not where it was asked to be, a face that turned over and an empty region are defects (exit code 2)",
+              {"uzsource", "uzsource", "json"}},
+             {"geometry.cut", 1, {"input", "how"}, {}, notes, true,
+              "Cuts a closed mesh in two by a plane; both halves come out closed, front.uzsource where the normal shows to and behind.uzsource. how: JSON {mesh, point, normal, material of the cap} (docs/surface-work.md). "
+              "Faces beside the cut stay as they were, new corners keep UV, colours, normals and weights. An open mesh is refused; an empty half, an open edge and a volume that is not the same are defects (exit code 2)",
+              {"uzsource", "json"}},
+             {"geometry.cut_with", 1, {"input", "tool", "how"}, {}, notes, true,
+              "Cuts a closed mesh by another closed mesh: front.uzsource is what lies outside the tool, behind.uzsource what lies in it, both closed. how: JSON {mesh, tool, material of the cap} (docs/surface-work.md). "
+              "Refusals and defects as in geometry.cut",
               {"uzsource", "uzsource", "json"}}},
             &run_surface_work};
 }
