@@ -243,7 +243,7 @@ Grown VSPlant(VertexIn v) {
 float cut(float2 uv) { return baseMap.SampleBias(bilinearWrap, uv, max(sharper * 2, -2.5)).a; }
 uint PSCut(Grown i) : SV_Coverage {
     uint seen = 0;
-    [unroll] for (uint s = 0; s < 4; ++s) if (cut(EvaluateAttributeAtSample(i.uv, s)) > alphaCutoff) seen |= 1u << s;
+    [unroll] for (uint s = 0; s < 4; ++s) if (cut(AT_SAMPLE(i.uv, s)) > alphaCutoff) seen |= 1u << s;
     if (!seen) discard;
     return seen;
 }

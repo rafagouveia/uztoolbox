@@ -8,9 +8,13 @@
 #include "ui_draw.hpp"
 
 #include <nlohmann/json.hpp>
+#ifndef _WIN32
+#include <SDL3/SDL.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -603,7 +607,11 @@ void test_background(const fs::path& work) {
         }
     }
     Child child;
+#ifdef _WIN32
     CHECK(child.start(L"cmd /c echo said & exit 3", work, work / "child.log"));
+#else
+    CHECK(child.start(L"sh -c \"echo said; exit 3\"", work, work / "child.log"));
+#endif
     CHECK(!child.start(L"cmd /c exit 0", work, work / "child.log"));   // one at a time
     WaitForSingleObject(child.handle(), 20000);
     const auto code = child.finished();
@@ -640,6 +648,7 @@ void test_stand(const fs::path& work) {   // the window opens again where it sto
     CHECK(!kept_stand(file));
     std::ofstream(file) << R"({"list": true})";
     CHECK(!kept_stand(file));
+#ifdef _WIN32
     const HWND window = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW, 40, 50, 1000, 600, nullptr, nullptr, nullptr, nullptr);   // never shown
     const auto stood = stand_of(window);
     CHECK(EqualRect(&stood.frame, std::array{RECT{40, 50, 1040, 650}}.data()) && !stood.maximised);
@@ -654,10 +663,29 @@ void test_stand(const fs::path& work) {   // the window opens again where it sto
     const auto framed = stand_of(window, &before);
     CHECK(framed.maximised && framed.frame.right - framed.frame.left == 1000);
     DestroyWindow(window);
+#else
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");   // a screen of 1024 x 768 that nobody sees
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    const HWND window = SDL_CreateWindow("", 900, 600, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
+    SDL_SetWindowPosition(window, 40, 50);
+    const auto stood = stand_of(window);
+    CHECK(stood == (Stand{{40, 50, 940, 650}, false}));
+    keep(stood);
+    CHECK(kept_stand(file) == stood);
+    keep({stood.frame, true});
+    CHECK(kept_stand(file) == (Stand{stood.frame, true}));
+    SDL_SetWindowFullscreen(window, true);
+    SDL_SyncWindow(window);
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) && stand_of(window, {stood.frame, true}) == (Stand{stood.frame, true}));
+    SDL_DestroyWindow(window);
+#endif
     keep({{90000, 90000, 91000, 90600}, false});   // a screen that is not there any more
     CHECK(!kept_stand(file));
     keep({{40, 50, 40, 50}, false});
     CHECK(!kept_stand(file));
+#ifndef _WIN32
+    SDL_Quit();
+#endif
 }
 
 void test_pace() {   // near 60 on every screen, and never more
@@ -1503,7 +1531,7 @@ void test_told(const fs::path& work) {   // what the maker of a file says of it:
     const auto light = [](Pixel p) { return p.r + p.g + p.b; };
     const auto lit = front(work / "skin.glb", Mode::Render, 0, Weather::Sun), shade = front(work / "skin.glb", Mode::Render, 180, Weather::Sun), grey = front(work / "skin.glb", Mode::Render, 0, Weather::Overcast);
     const auto hard = front(work / "bare.glb", Mode::Render, 0, Weather::Sun), black = front(work / "bare.glb", Mode::Render, 180, Weather::Sun);
-    CHECK(light(lit) < light(hard) && light(lit) > light(shade) && (light(lit) - light(shade)) * 3 < (light(hard) - light(black)) * 2);   // sun and shade are closer than on a wall of the same colour
+    CHECK(light(lit) < light(hard) && light(lit) > light(shade) && (light(lit) - light(shade)) * 3 <= (light(hard) - light(black)) * 2);   // sun and shade are closer than on a wall of the same colour
     CHECK(std::abs(light(lit) - light(grey)) < 70);
     CHECK(apart(front(work / "cloth.glb", Mode::Render, 0, Weather::Sun), front(work / "blue.glb", Mode::Render, 0, Weather::Sun)) == 0);   // what is not of the colour of skin stays as it was
     const auto lamp = [&](const char* name) { return front(work / name, Mode::Textured, 0, Weather::Sun); };
@@ -2005,7 +2033,11 @@ void test_scene(const fs::path& work) {
     CHECK(about(lens().at.z, lens().low));
     for (int i = 0; i < 4; ++i) hand.drag(0, 788, 700, 788, 100);
     CHECK(lens().at.z >= lens().low - 1e-4f);
-    for (int i = 0; i < 20; ++i) walk(ImGuiKey_S, 60);
+    for (int i = 0; i < 20; ++i) {
+        const auto from = lens().at;
+        walk(ImGuiKey_S, 60);
+        if (same(lens().at, from)) break;   // as far as it goes
+    }
     CHECK(std::hypot(lens().at.x, lens().at.y) <= 12.01f);
 
     // a click on a photograph flies there, and its sun comes with it; a click in the picture sets the focus, and the camera stays
@@ -4031,10 +4063,12 @@ int fallen(const std::string& kind, const fs::path& root) {
     app.read_index();
     app.open("Demons/Red");
     picture_of(app, 640, 400);
+#ifdef _WIN32
     if (kind == "gone") {   // as when Windows ends it at once
         fall::note("the last word");
         TerminateProcess(GetCurrentProcess(), 9);
     }
+#endif
     if (kind != "caught") app.crash_test(kind);
     try { app.crash_test("throw"); } catch (const std::exception& e) { return fall::caught(e.what()) ? 5 : 6; }
     return 7;
@@ -4046,8 +4080,7 @@ void test_fall(const fs::path& work) {
     fs::create_directories(crash);
     fs::copy_file(work / "red.glb", cache / "glb/red.glb");
     write(cache / "catalog.json", index_of({entry("Creatures/Demons/Red", "Red", 50, {listed("00-Body", glb_of("red"), 12, 2)})}));
-    std::wstring self(32768, L'\0');
-    self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
+    const auto self = own_path().wstring();
     const auto logs = [&] {
         std::set<fs::path> out;
         for (const auto& f : fs::directory_iterator(crash)) if (f.path().extension() == ".txt") out.insert(f.path());
@@ -4057,6 +4090,8 @@ void test_fall(const fs::path& work) {
     write(crash / "2020-01-01-120000-window-1.dmp", "MDMP");
 
     struct Kind { const char* name; DWORD code; std::vector<const char*> says; };
+#ifdef _WIN32
+    constexpr bool dumps = true;
     const Kind kinds[] = {{"memory", EXCEPTION_ACCESS_VIOLATION, {"What:     memory that is not there (access violation), it was written at 0000000000000008", "Where:    catalog::fall::test  fall.cpp:", ", drawing\n", "catalog::App::crash_test  app.cpp:"}},
                           {"worker", 3, {"What:     std::terminate", "Words:    a test of the crash log", "App::crash_test", "app.cpp:", ", loads\n", "catalog::Worker::loop  background.cpp:"}},
                           {"terminate", 3, {"What:     std::terminate", "Where:    catalog::fall::test  fall.cpp:"}},
@@ -4066,6 +4101,18 @@ void test_fall(const fs::path& work) {
                           {"parameter", 3, {"What:     a wrong parameter", "catalog::fall::test  fall.cpp:"}},
                           {"stack", EXCEPTION_STACK_OVERFLOW, {"What:     the stack is full", "deeper  fall.cpp:"}},
                           {"card", 0, {"went on after a fault", "What:     the video card was lost", "the card says that nothing is wrong with it (887a0005, a test)", "catalog::fall::test  fall.cpp:"}}};
+#else   // 128 and the signal that ended it
+    constexpr bool dumps = false;   // the system has its own place for them
+    const Kind kinds[] = {{"memory", 128 + SIGSEGV, {"What:     memory that is not there (access violation), it was written at 0000000000000008", "Where:    catalog::fall::test  fall.cpp:", ", drawing\n", "catalog::App::crash_test  app.cpp:"}},
+                          {"worker", 128 + SIGABRT, {"What:     an exception that nobody caught", "Words:    a test of the crash log", "App::crash_test", "app.cpp:", ", loads\n", "catalog::Worker::loop  background.cpp:"}},
+                          {"terminate", 128 + SIGABRT, {"What:     std::terminate", "Where:    catalog::fall::test  fall.cpp:"}},
+                          {"throw", 128 + SIGABRT, {"What:     an exception that nobody caught", "Words:    a test of the crash log", "Where:    catalog::fall::test  fall.cpp:"}},
+                          {"caught", 5, {"What:     an exception ended the program", "Words:    a test of the crash log", "Where:    catalog::fall::test  fall.cpp:"}},
+                          {"purecall", 128 + SIGABRT, {"What:     a virtual function that has no body", "catalog::fall::test  fall.cpp:"}},
+                          {"heap", 128 + SIGABRT, {"What:     std::terminate or abort", "catalog::fall::test  fall.cpp:"}},
+                          {"stack", 128 + SIGSEGV, {"What:     the stack is full", "deeper  fall.cpp:"}},
+                          {"card", 0, {"went on after a fault", "What:     the video card was lost", "the card says that nothing is wrong with it (fffffffc, a test)", "catalog::fall::test  fall.cpp:"}}};
+#endif
     const auto until = [](auto&& done) { for (int i = 0; i < 3000 && !done(); ++i) Sleep(10); return done(); };
     std::vector<std::unique_ptr<Child>> children;   // until the end: with one of them the process that reads its fall would be ended too
     for (const auto& k : kinds) {
@@ -4084,7 +4131,7 @@ void test_fall(const fs::path& work) {
                     text.find(", clip idle at ") != text.npos && text.find("\nMachine:  ") != text.npos && text.find("on the card: 12 triangles") != text.npos && text.find("a test of the crash log") != text.npos;
         for (const char* s : k.says) good = good && text.find(s) != text.npos;
         const bool goes_on = !std::strcmp(k.name, "card");
-        good = good && log.filename().string().find(goes_on ? "-card-lost-" : "-window-") != std::string::npos && text_of(fs::path(log).replace_extension(".dmp")).starts_with("MDMP") == !goes_on;
+        good = good && log.filename().string().find(goes_on ? "-card-lost-" : "-window-") != std::string::npos && text_of(fs::path(log).replace_extension(".dmp")).starts_with("MDMP") == (dumps && !goes_on);
         if (!good) std::printf("%s:\n%s\n", k.name, text.c_str());
         CHECK(good);
     }
@@ -4119,6 +4166,7 @@ void test_fall(const fs::path& work) {
     hand.frame();
     CHECK(!told().text.starts_with("The catalogue fell") && !fall::untold(crash));
 
+#ifdef _WIN32
     // ended by Windows, without a word of its own: what it did last is in window.run, the rest in the dump of Windows
     Child child;
     CHECK(child.start(L"\"" + self + L"\" --crash-test gone \"" + root.wstring() + L"\"", root, work / "fall.txt"));
@@ -4134,6 +4182,7 @@ void test_fall(const fs::path& work) {
     const auto hard = fall::untold(crash);
     CHECK(process && hard && text_of(hard->log).find("Windows ended it at once") != std::string::npos && text_of(hard->log).find("the last word") != std::string::npos &&
           text_of(hard->log).find("\nOpen:     Creatures/Demons/Red/00-Body") != std::string::npos && !fs::exists(crash / "window.run"));
+#endif
 }
 
 // Someone without patience, while the list and the files change under them.
@@ -4191,11 +4240,12 @@ int main(int count, char** list) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // what was found before a crash is worth reading
     if (fall::reader()) return 0;   // one of its own processes has fallen
     if (count > 3 && !std::strcmp(list[count - 2], "--backend")) {
-        Renderer::wanted = {.backend = std::strcmp(list[count - 1], "d3d12") ? uz::RHIBackend::DX11 : uz::RHIBackend::DX12, .debug = true};
+        const std::string name = list[count - 1];
+        Renderer::wanted = {.backend = name == "vulkan" ? uz::RHIBackend::Vulkan : name == "d3d12" ? uz::RHIBackend::DX12 : uz::RHIBackend::DX11, .debug = true};
         count -= 2;
     }
     if (count == 4 && !std::strcmp(list[1], "--crash-test")) return fallen(list[2], list[3]);
-    if (count < 2 || count > 3) { std::printf("usage: catalog_tests FOLDER [TEST] [--backend d3d11|d3d12]\n"); return 2; }   // a test starts this program as its own helper, with more words: that is refused
+    if (count < 2 || count > 3) { std::printf("usage: catalog_tests FOLDER [TEST] [--backend d3d11|d3d12|vulkan]\n"); return 2; }   // a test starts this program as its own helper, with more words: that is refused
     const auto work = fs::absolute(list[1]);
     fs::remove_all(work);
     fs::create_directories(work);

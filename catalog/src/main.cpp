@@ -28,7 +28,7 @@
 //   UzCatalog --hidden-run S --report out.json --record FILE.mp4 [--seconds N] --mode cinematic --model ID [--clip NAME] [--eye ...] [--upscale quality]   without showing it: the camera goes round, first
 //             unrecorded, then a film of it is taken; the report has the time of a picture in both, and what the film is
 //   UzCatalog --crash-test memory|worker|terminate|throw|purecall|parameter|stack|heap|card [--hidden-run 1]    falls on purpose: its log is in Pipeline/panel/cache/crash
-//   any of them with --backend d3d11|d3d12     how it talks to the video card (d3d12 when not said); with [--card-debug | --card-validate]: what the debug layer of Direct3D finds goes to stderr, and without a window the program ends with 3
+//   any of them with --backend d3d11|d3d12     how it talks to the video card (d3d12 when not said; on Linux there is only vulkan); with [--card-debug | --card-validate]: what the debug layer of Direct3D finds goes to stderr, and without a window the program ends with 3
 // Whoever falls starts the program again with --fell LOG and what belongs to it (fall.hpp); --again opens the window too.
 #include "app.hpp"
 #include "bench.hpp"
@@ -37,9 +37,12 @@
 
 #include <imgui.h>
 #include <nlohmann/json.hpp>
+#ifdef _WIN32
 #include <shellapi.h>
+#endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -63,26 +66,18 @@ struct Arguments {
     }
 };
 
-std::string narrow(const wchar_t* text) {
-    const auto s = std::filesystem::path(text).u8string();
-    return {s.begin(), s.end()};
-}
-
-Arguments parse() {
+Arguments parse(const std::vector<std::string>& list) {
     static const std::set<std::string> valued{"at-work", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
-    int count = 0;
-    LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
     Arguments out;
-    for (int i = 1; i < count; ++i) {
-        std::string name = narrow(list[i]);
+    for (std::size_t i = 1; i < list.size(); ++i) {
+        std::string name = list[i];
         if (!name.starts_with("--")) throw std::runtime_error("unexpected argument " + name);
         name.erase(0, 2);
         if (plain.contains(name)) out.values[name] = "1";
-        else if (valued.contains(name) && i + 1 < count) out.values[name] = narrow(list[++i]);
+        else if (valued.contains(name) && i + 1 < list.size()) out.values[name] = list[++i];
         else throw std::runtime_error("unknown or incomplete option --" + name);
     }
-    LocalFree(list);
     return out;
 }
 
@@ -93,14 +88,12 @@ std::filesystem::path find_root(const Arguments& a) {
         if (!good(root)) throw std::runtime_error("--root is not the project folder");
         return root;
     }
-    std::wstring self(32768, L'\0');
-    self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
-    for (auto p = std::filesystem::path(self).parent_path();; p = p.parent_path()) {
+    for (auto p = own_path().parent_path();; p = p.parent_path()) {
         if (good(p)) return p;
         if (p == p.parent_path()) break;
     }
     if (good(std::filesystem::current_path())) return std::filesystem::current_path();
-    throw std::runtime_error("The project folder was not found. Keep UzCatalog.exe inside the Assets3D folder.");
+    throw std::runtime_error("The project folder was not found. Keep UzCatalog inside the Assets3D folder.");
 }
 
 template <class T> T choose(const std::string& value, const std::vector<std::pair<const char*, T>>& all) {
@@ -122,13 +115,8 @@ Mode mode_of(const Arguments& a, const char* usual) {
     return choose<Mode>(a.get("mode", usual), {{"textured", Mode::Textured}, {"clay", Mode::Clay}, {"wire", Mode::Wire}, {"uv", Mode::Uv}, {"render", Mode::Render}, {"cinematic", Mode::Cinematic}});
 }
 
-double milliseconds(LONGLONG from) {
-    LARGE_INTEGER now, frequency;
-    QueryPerformanceCounter(&now);
-    QueryPerformanceFrequency(&frequency);
-    return static_cast<double>(now.QuadPart - from) * 1000 / frequency.QuadPart;
-}
-LONGLONG ticks() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+std::chrono::steady_clock::time_point ticks() { return std::chrono::steady_clock::now(); }
+double milliseconds(std::chrono::steady_clock::time_point from) { return std::chrono::duration<double, std::milli>(ticks() - from).count(); }
 
 double opened_ms = 0;   // from the order to open a model until its first picture was on the card
 
@@ -528,14 +516,18 @@ Filming filming_of(const Arguments& a) {
     return out;
 }
 
-}  // namespace
+#ifdef _WIN32
+const std::vector<std::pair<const char*, uz::RHIBackend>> kBackends{{"d3d11", uz::RHIBackend::DX11}, {"d3d12", uz::RHIBackend::DX12}};
+#else
+const std::vector<std::pair<const char*, uz::RHIBackend>> kBackends{{"vulkan", uz::RHIBackend::Vulkan}};
+#endif
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+int start(const std::vector<std::string>& list) {
     bool quiet = true;
     fall::here("drawing");
     try {
         const auto fell = fall::reader();
-        const auto a = parse();
+        const auto a = parse(list);
         if (fell && !a.has("again")) return 0;
         const char* run = "window";
         for (const char* name : {"screenshot", "bench", "check", "switches", "restless", "hidden-run", "crash-test"}) if (a.has(name)) { run = name; break; }
@@ -547,7 +539,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         const auto root = find_root(a);
         fall::watch(root, run, !quiet);
-        if (a.has("backend")) Renderer::wanted.backend = choose<uz::RHIBackend>(a.get("backend"), {{"d3d11", uz::RHIBackend::DX11}, {"d3d12", uz::RHIBackend::DX12}});
+        if (a.has("backend")) Renderer::wanted.backend = choose<uz::RHIBackend>(a.get("backend"), kBackends);
         Renderer::skin_in_studio = choose<bool>(a.get("skin-light", "on"), {{"on", true}, {"off", false}});
         Renderer::skin_spreads = choose<bool>(a.get("skin-spread", "on"), {{"on", true}, {"off", false}});
         Renderer::skin_of_all = choose<bool>(a.get("skin-all", "off"), {{"on", true}, {"off", false}});
@@ -561,7 +553,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return code;
     } catch (const std::exception& e) {
         if (quiet) std::fprintf(stderr, "UzCatalog: %s\n", e.what());
-        else if (!fall::caught(e.what())) MessageBoxW(nullptr, wide(e.what()).c_str(), L"UzCatalog", MB_ICONERROR);
+        else if (!fall::caught(e.what())) show_error("UzCatalog", e.what());
         return 1;
     }
 }
+
+}  // namespace
+
+#ifdef _WIN32
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    int count = 0;
+    LPWSTR* given = CommandLineToArgvW(GetCommandLineW(), &count);
+    std::vector<std::string> list;
+    for (int i = 0; i < count; ++i) {
+        const auto s = std::filesystem::path(given[i]).u8string();
+        list.emplace_back(s.begin(), s.end());
+    }
+    LocalFree(given);
+    return start(list);
+}
+#else
+int main(int count, char** list) { return start({list, list + count}); }
+#endif

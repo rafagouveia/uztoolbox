@@ -54,7 +54,7 @@ inline XMVECTOR XM_CALLCONV scattered(const Air& air, FXMVECTOR sun, FXMVECTOR w
     XMVECTOR depth = XMVectorZero(), sum = XMVectorZero();
     for (int i = 0; i < steps; ++i) {
         const float a = static_cast<float>(i) / steps, b = (i + 1.f) / steps, t = (a * a + b * b) / 2 * far_, length = (b * b - a * a) * far_;
-        const XMVECTOR at = kStands + d * t;
+        const XMVECTOR at = kStands.v + d * t;
         XMVECTOR thrown;
         float dust;
         const XMVECTOR lost = taken(at, air.haze, thrown, dust) * length, light = let_through(at, sun, air.haze), seen = XMVectorExpE(-(depth + lost * .5f));

@@ -1,5 +1,5 @@
 // A film of what is drawn, as a phone plays it: H.264 in an MP4 whose index comes first, 30 pictures a second, no sound. The picture is copied on the card and fetched some pictures later, without waiting;
-// its colours are turned into those of a film and encoded in a thread of its own, by Media Foundation: by the encoder of the card, or without one by the processor.
+// its colours are turned into those of a film and encoded in a thread of its own, by Media Foundation, on Linux by ffmpeg: by the encoder of the card, or without one by the processor.
 #pragma once
 #include "gpu.hpp"
 
@@ -71,7 +71,7 @@ private:
 // The colours of a screen (sRGB, 0 to 255) as those of a film in HD (BT.709, 16 to 235): the brightness of each pixel, then one colour for every four.
 void film_colours(const std::uint8_t* rgba, std::size_t pitch, int width, int height, std::uint8_t* brightness, std::uint8_t* colour, std::size_t to_pitch);
 
-std::vector<std::uint8_t> dropped_file(const std::filesystem::path& file);   // as the clipboard holds a file that was copied (CF_HDROP)
+std::vector<std::uint8_t> dropped_file(const std::filesystem::path& file);   // as the clipboard holds a file that was copied (CF_HDROP; on Linux a list of addresses)
 bool copy_file_to_clipboard(void* window, const std::filesystem::path& file);
 
 }  // namespace catalog

@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 using namespace DirectX;
 
@@ -349,7 +350,7 @@ void Stage::draw_air(const Lens& lens) {   // into air_, as far as folded_ says;
     a.beams = static_cast<unsigned>(beam_count_);
     a.all = static_cast<unsigned>(air_count_);
     context_->write(air_data_, &a, sizeof a);
-    gpu::View* in[std::size(beam_shadows_)];
+    gpu::View* in[std::extent_v<decltype(beam_shadows_)>];
     for (std::size_t k = 0; k < std::size(beam_shadows_); ++k) in[k] = beam_shadows_[k].srv;
     context_->constants(3, {air_data_});
     context_->resources(12, {beams_view_});

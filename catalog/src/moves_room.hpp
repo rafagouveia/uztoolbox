@@ -101,7 +101,9 @@ private:
     gpu::View* picture_ = nullptr;
 
     bool held_ = false;                        // the mouse turns the camera of the game
+#ifdef _WIN32
     POINT back_to_{};
+#endif
     float wheel_ = 0;
     ULONGLONG looked_ = 0, pad_asked_ = 0;     // for a newer script; for a pad that was not there
 };

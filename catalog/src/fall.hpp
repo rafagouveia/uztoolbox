@@ -1,8 +1,8 @@
 // When the program falls, it leaves a log (Pipeline/panel/cache/crash): what it fell on, where, what was open and what it did last. No fall is silent.
 // What has fallen writes only what it can without asking for memory, by a thread that has waited for it since the start. A second process of the same program then keeps a small dump, reads the names
-// of the functions from the symbols (UzCatalog.pdb), and opens the window again. What neither of them could write is told at the next start.
+// of the functions from the symbols (UzCatalog.pdb; UzCatalog.debug on Linux, where the dump is left to the system), and opens the window again. What neither of them could write is told at the next start.
 #pragma once
-#include <windows.h>
+#include "system.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -36,6 +36,8 @@ struct Told { std::string when, what, where; std::filesystem::path log; };
 Told told(const std::filesystem::path& log);
 std::optional<Told> untold(const std::filesystem::path& folder);   // the last fall of the window, until it was seen()
 void seen(const std::filesystem::path& log);
+#ifdef _WIN32
 void after_a_hard_end(const std::filesystem::path& folder);        // watch() calls it: the last window ended without a word, and Windows has a dump of it
+#endif
 
 }  // namespace catalog::fall

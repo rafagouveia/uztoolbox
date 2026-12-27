@@ -3,8 +3,9 @@
 #include "ui_parts.hpp"
 
 #include <imgui_internal.h>
-#include <shellapi.h>
+#ifdef _WIN32
 #include <xinput.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -26,11 +27,13 @@ std::string text_of(const char* format, double value) {
     return s;
 }
 
+#ifdef _WIN32
 const std::pair<const char*, int> kKeys[] = {{"shift", VK_SHIFT}, {"ctrl", VK_CONTROL}, {"alt", VK_MENU}, {"space", VK_SPACE}, {"tab", VK_TAB}, {"up", VK_UP}, {"down", VK_DOWN}, {"left", VK_LEFT},
                                              {"right", VK_RIGHT}, {"mouse left", VK_LBUTTON}, {"mouse right", VK_RBUTTON}, {"mouse middle", VK_MBUTTON}};
 const std::pair<const char*, WORD> kPad[] = {{"pad a", XINPUT_GAMEPAD_A}, {"pad b", XINPUT_GAMEPAD_B}, {"pad x", XINPUT_GAMEPAD_X}, {"pad y", XINPUT_GAMEPAD_Y}, {"pad lb", XINPUT_GAMEPAD_LEFT_SHOULDER},
                                              {"pad rb", XINPUT_GAMEPAD_RIGHT_SHOULDER}, {"pad ls", XINPUT_GAMEPAD_LEFT_THUMB}, {"pad rs", XINPUT_GAMEPAD_RIGHT_THUMB}, {"pad start", XINPUT_GAMEPAD_START},
                                              {"pad back", XINPUT_GAMEPAD_BACK}, {"pad up", XINPUT_GAMEPAD_DPAD_UP}, {"pad down", XINPUT_GAMEPAD_DPAD_DOWN}, {"pad left", XINPUT_GAMEPAD_DPAD_LEFT}, {"pad right", XINPUT_GAMEPAD_DPAD_RIGHT}};
+#endif
 
 }  // namespace
 
@@ -202,6 +205,7 @@ void MovesRoom::advance(float seconds) {
     }
 }
 
+#ifdef _WIN32   // else: window_linux.cpp
 Input MovesRoom::keys_now() {
     Input in;
     if (!window_ || GetForegroundWindow() != window_) { hold_mouse(false); return in; }
@@ -246,6 +250,7 @@ void MovesRoom::hold_mouse(bool on) {
         SetCursorPos(middle.x, middle.y);
     } else SetCursorPos(back_to_.x, back_to_.y);
 }
+#endif
 
 // ---- the list
 
@@ -563,7 +568,7 @@ void MovesRoom::game_data() {
     ImGui::TextUnformatted("Controller");
     ImGui::PopFont();
     ImGui::TextDisabled("Races/Animations/Play/player.lua");
-    if (ImGui::Button("open the script")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + (folder_ / "Play/player.lua").wstring() + L"\"").c_str(), nullptr, SW_SHOW);
+    if (ImGui::Button("open the script")) open_text(folder_ / "Play/player.lua");
     ImGui::SameLine();
     if (ImGui::Button("start again")) g.restart();
     if (const auto grounds = g.grounds(); grounds.size() > 1) {

@@ -1,5 +1,5 @@
 // The card as the catalogue draws with it, over the seam of rhi/: things that go when nobody holds them any more, and a list that remembers what is bound and finds out by itself, at each draw, which
-// pipeline that needs and what has to be made ready (barriers). The same for both backends.
+// pipeline that needs and what has to be made ready (barriers). The same for all backends.
 #pragma once
 #include "rhi/rhi.hpp"
 
@@ -20,7 +20,7 @@ using Topology = uz::RHIPrimitiveTopology;
 using uz::RHIBlendFactor, uz::RHIBlendOp, uz::RHICompareFunc, uz::RHICullMode, uz::RHIFillMode;
 using Usage = uz::RHITextureUsage;
 
-struct Code { const void* dxbc; std::size_t dxbc_size; const void* dxil; std::size_t dxil_size; };   // one shader for both backends
+struct Code { const void* dxbc; std::size_t dxbc_size; const void* dxil; std::size_t dxil_size; };   // one shader for both backends of Direct3D; for Vulkan only the second, which is SPIR-V
 
 class Counted {
 public:

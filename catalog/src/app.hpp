@@ -27,6 +27,7 @@ class UiDraw;
 class Recorder;
 std::string film_name(const std::string& model, const std::string& clip, int hour, int minute);   // of its file, without the end
 
+inline constexpr const char* kModes[] = {"textured", "clay", "wire", "uv", "render", "cinematic"};   // as Mode
 enum class Tab { Model, Process, Screenshots, Render };
 
 inline constexpr float kFlight = .9f;   // seconds the camera is on its way to where a photograph was taken
@@ -41,6 +42,7 @@ struct Pace {
     bool even = false;
 };
 Pace pace_of(int hertz);
+void show_error(const char* title, const char* text);   // in a window of its own
 struct Upscale { const char *name, *title; float scale; };   // of what moves: drawn this much smaller, brought to full size by FSR
 inline constexpr Upscale kUpscales[] = {{"off", "FSR off", 1}, {"quality", "FSR quality", 1 / 1.5f}, {"balanced", "FSR balanced", 1 / 1.7f}, {"performance", "FSR performance", .5f}};
 
@@ -52,8 +54,13 @@ struct Stand {
     bool maximised = false;
     bool operator==(const Stand& o) const { return EqualRect(&frame, &o.frame) && maximised == o.maximised; }
 };
+#ifdef _WIN32
 Stand stand_of(HWND window, const WINDOWPLACEMENT* framed = nullptr);   // framed: from before it covered the whole screen
+#else
+Stand stand_of(HWND window, const Stand& before = {});                  // before: the last time; what is maximised, minimised or covers the whole screen does not know its frame any more
+#endif
 std::optional<Stand> kept_stand(const std::filesystem::path& file);     // none: nothing was kept, or that screen is gone
+bool on_a_screen(const RECT& at);
 
 class App {
 public:
@@ -293,6 +300,9 @@ private:
     void hold_lens();
     void focus_on(float x, float y);
     void fit_screen();
+    void open_window();   // these three: the interface and the window it is in
+    void close_window();
+    void window_frame();
     void in_hand() { if (flying_ < 1) light_ = light_to_; flying_ = 1; walked_away_ = true; }   // the viewer moves the camera or the light of the tab Render: no flight goes on
     void render_keys();
     void render_view(ImVec2 at, ImVec2 size);
@@ -464,7 +474,11 @@ private:
     int keeping_ = 0;                            // pictures of the interface until one is kept: it is said before
     Texture compared_;
     std::string compared_file_;
+#ifdef _WIN32
     WINDOWPLACEMENT framed_{};
+#else
+    mutable Stand framed_;                       // the last one that was not of the whole screen
+#endif
 
     std::unique_ptr<Stage> stage_;               // only while the screenshots are looked at
     std::string set_file_;                       // what stage_ shows, or is about to

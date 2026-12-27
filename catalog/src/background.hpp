@@ -1,6 +1,6 @@
 // Everything that must not hold up the drawing thread: loading, hidden helper programs, watching the project's files.
 #pragma once
-#include <windows.h>
+#include "system.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -8,6 +8,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -44,12 +45,19 @@ class Child {
 public:
     ~Child();
     bool start(const std::wstring& command, const std::filesystem::path& folder, const std::filesystem::path& log);
-    bool running() const { return process_ != nullptr; }
+    bool running() const { return process_ != kNone; }
     HANDLE handle() const { return process_; }
     std::optional<DWORD> finished();   // the exit code, once
 
 private:
+#ifdef _WIN32
+    static constexpr HANDLE kNone = nullptr;
     HANDLE process_ = nullptr, job_ = nullptr;
+#else
+    static constexpr HANDLE kNone = -1;
+    HANDLE process_ = -1;
+    int group_ = 0;   // of the program and all that it starts
+#endif
 };
 
 // Tells when a file the list depends on changed below a folder; a change of anything else costs nothing more.
@@ -62,11 +70,18 @@ public:
     static bool matters(const std::wstring& file);
 
 private:
+#ifdef _WIN32
     void listen();
     HANDLE folder_ = INVALID_HANDLE_VALUE, event_ = nullptr;
     OVERLAPPED wait_{};
     alignas(DWORD) std::uint8_t buffer_[32768];
     bool listening_ = false;
+#else
+    bool listen(const std::filesystem::path& below);   // true when a file that matters is there already
+    std::filesystem::path top_;
+    HANDLE event_;
+    std::map<int, std::filesystem::path> folders_;   // by the number of their watch
+#endif
 };
 
 }  // namespace catalog

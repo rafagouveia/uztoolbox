@@ -6,7 +6,6 @@
 #include "version.h"
 
 #include <imgui_internal.h>
-#include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -366,13 +365,13 @@ std::vector<Cell> App::messages() {
     };
     if (fell_) {   // the last time, until it was read
         auto& c = add("The catalogue fell on " + fell_->when + ": " + fell_->what + (fell_->where.empty() ? "" : "  \xc2\xb7  " + fell_->where), kWarn);
-        c.buttons = {{"open the log", [this] { ShellExecuteW(nullptr, L"open", fell_->log.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }},
+        c.buttons = {{"open the log", [this] { open_file(fell_->log); }},
                      {"ok", [this] { fall::seen(fell_->log); fell_.reset(); wake(); }}};
     }
     if (!status_.empty()) add(status_, opening_ ? kText : kWarn);
     if (!film_note_.empty()) {
         auto& c = add(film_note_, film_kept_.empty() ? kWarn : kDoneText);
-        if (!film_kept_.empty()) c.buttons = {{"open the folder", [this] { ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + film_kept_.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL); }}};
+        if (!film_kept_.empty()) c.buttons = {{"open the folder", [this] { show_in_folder(film_kept_); }}};
     } else if (film_ && !filming()) add("the film is being kept\xe2\x80\xa6", kText);
     if (keeping_) add("the picture is being made in 4K\xe2\x80\xa6", kText);
     if (aimed_ && !aiming_ && !aimed_->words.empty()) add(aimed_->words + (aimed_->note.empty() ? "" : "  \xc2\xb7  " + aimed_->note), kAccent);   // what a session shows (Pipeline/panel/show.py)

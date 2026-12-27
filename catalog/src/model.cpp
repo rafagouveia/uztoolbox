@@ -7,6 +7,7 @@
 #pragma warning(pop)
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -28,14 +29,27 @@ namespace {
 
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error("Model: " + what); }
 
-std::vector<std::uint8_t> read_file(const std::filesystem::path& file) {
+struct Bytes { std::unique_ptr<std::uint8_t[]> data; std::size_t size; };
+Bytes read_file(const std::filesystem::path& file) {   // a big one by several threads: most of the time goes into taking the memory
     std::ifstream in(file, std::ios::binary | std::ios::ate);
     if (!in) fail("cannot open the file");
     const auto size = static_cast<std::streamoff>(in.tellg());
     if (size < 20 || size > (std::streamoff{1} << 31)) fail("unexpected file size");
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
-    in.seekg(0);
-    if (!in.read(reinterpret_cast<char*>(bytes.data()), size)) fail("cannot read the file");
+    Bytes bytes{std::make_unique_for_overwrite<std::uint8_t[]>(static_cast<std::size_t>(size)), static_cast<std::size_t>(size)};
+    constexpr std::streamoff kPart = 16 << 20;
+    const auto part = [&](std::ifstream& from, std::streamoff at) {
+        from.seekg(at);
+        return static_cast<bool>(from.read(reinterpret_cast<char*>(bytes.data.get()) + at, std::min(kPart, size - at)));
+    };
+    std::atomic<std::streamoff> next = 0;
+    std::atomic<bool> good = true;
+    const auto read = [&](std::ifstream& from) { for (std::streamoff at; good && (at = next.fetch_add(kPart)) < size;) if (!part(from, at)) good = false; };
+    std::vector<std::future<void>> others;
+    for (int i = 1; i < std::min<std::streamoff>(4, (size + kPart - 1) / kPart); ++i)
+        others.push_back(std::async(std::launch::async, [&] { std::ifstream own(file, std::ios::binary); read(own); }));
+    read(in);
+    for (auto& o : others) o.get();
+    if (!good) fail("cannot read the file");
     return bytes;
 }
 
@@ -116,11 +130,12 @@ void read_primitive(const cgltf_primitive& p, Model& model) {
     draw.index_count = static_cast<std::uint32_t>(p.indices ? p.indices->count : count);
     if (draw.index_count % 3) fail("a mesh that is not made of triangles");
     model.indices.resize(model.indices.size() + draw.index_count);
-    for (std::uint32_t i = 0; i < draw.index_count; ++i) {
-        const auto at = p.indices ? cgltf_accessor_read_index(p.indices, i) : i;
-        if (at >= count) fail("an index outside the mesh");
-        model.indices[draw.first_index + i] = static_cast<std::uint32_t>(at);
-    }
+    auto* index = model.indices.data() + draw.first_index;
+    if (!p.indices || cgltf_accessor_unpack_indices(p.indices, index, sizeof *index, draw.index_count) != draw.index_count)
+        for (std::uint32_t i = 0; i < draw.index_count; ++i) index[i] = static_cast<std::uint32_t>(p.indices ? cgltf_accessor_read_index(p.indices, i) : i);
+    std::uint32_t last = 0;
+    for (std::uint32_t i = 0; i < draw.index_count; ++i) last = std::max(last, index[i]);
+    if (draw.index_count && last >= count) fail("an index outside the mesh");
     if (!normals)   // flat faces are better than none
         for (std::uint32_t i = 0; i < draw.index_count; i += 3) {
             const auto* t = &model.indices[draw.first_index + i];
@@ -719,7 +734,7 @@ Model load_glb(const std::filesystem::path& file, const std::function<bool()>& s
     cgltf_options options{};
     cgltf_data* raw = nullptr;
     if (stopped()) return {};
-    if (cgltf_parse(&options, bytes.data(), bytes.size(), &raw) != cgltf_result_success) fail("not a readable GLB");
+    if (cgltf_parse(&options, bytes.data.get(), bytes.size, &raw) != cgltf_result_success) fail("not a readable GLB");
     const std::unique_ptr<cgltf_data, void (*)(cgltf_data*)> data(raw, cgltf_free);
     if (data->file_type != cgltf_file_type_glb) fail("not a GLB");
     if (cgltf_load_buffers(&options, raw, nullptr) != cgltf_result_success) fail("external data is not supported");

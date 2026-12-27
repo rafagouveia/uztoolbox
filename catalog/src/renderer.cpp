@@ -109,7 +109,7 @@ Renderer::Renderer() {
     try {
         device_ = std::make_unique<gpu::Device>(card);
     } catch (const std::runtime_error& e) {   // no Shader Model 6.6 here: Direct3D 11 draws the same picture
-        if (card.backend == uz::RHIBackend::DX11) throw;
+        if (card.backend != uz::RHIBackend::DX12) throw;
         fall::note("Direct3D 11 in place of 12: %s", e.what());
         std::fprintf(stderr, "UzCatalog: Direct3D 11 in place of 12: %s\n", e.what());
         card.backend = uz::RHIBackend::DX11;

@@ -325,7 +325,7 @@ Torn PSCloth(Lit i, bool front : SV_IsFrontFace) {
     const float2 across = ddx(i.uv) * .5, down = ddy(i.uv) * .5;
     const float whole = baseColor.a * (1 + max(0, baseMap.CalculateLevelOfDetail(aniso, i.uv) - 1) * .22);
     o.seen = 0;
-    [unroll] for (uint s = 0; s < 4; ++s) if (baseMap.SampleGrad(aniso, EvaluateAttributeAtSample(i.uv, s), across, down).a * whole > alphaCutoff) o.seen |= 1u << s;
+    [unroll] for (uint s = 0; s < 4; ++s) if (baseMap.SampleGrad(aniso, AT_SAMPLE(i.uv, s), across, down).a * whole > alphaCutoff) o.seen |= 1u << s;
     if (!o.seen) discard;
     cut_by_sample = true;
     o.color = PSLit(i, front);

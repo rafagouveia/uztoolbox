@@ -1,26 +1,27 @@
 #include "bench.hpp"
 
-#include <windows.h>
+#include "system.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <map>
+#include <thread>
 #include <vector>
 
 namespace catalog {
 namespace {
 
-double now() {
-    LARGE_INTEGER t, f;
-    QueryPerformanceCounter(&t);
-    QueryPerformanceFrequency(&f);
-    return static_cast<double>(t.QuadPart) * 1000 / static_cast<double>(f.QuadPart);
-}
+double now() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 double cycles() {   // of all threads of this program: the driver works in threads of its own
+#ifdef _WIN32
     ULONG64 c = 0;
     QueryProcessCycleTime(GetCurrentProcess(), &c);
     return static_cast<double>(c);
+#else   // it is only compared with itself
+    return process_seconds();
+#endif
 }
 
 nlohmann::json told(std::vector<double> v) {
@@ -33,7 +34,7 @@ nlohmann::json told(std::vector<double> v) {
 }  // namespace
 
 nlohmann::json bench(Renderer& r, int pictures, bool clocked, const std::function<void(int)>& draw) {
-    const auto wait = [&] { while (r.timing()) { r.frame_ms(); YieldProcessor(); } };
+    const auto wait = [&] { while (r.timing()) { r.frame_ms(); std::this_thread::yield(); } };
     for (int i = -4; i < 0; ++i) { draw(i); r.flush(); wait(); }   // what is made with the first pictures is not counted
     const double cycles_from = cycles(), from = now();
     double c = 0;

@@ -1,6 +1,5 @@
 #include "now.hpp"
-
-#include <windows.h>
+#include "system.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -15,15 +14,6 @@ namespace catalog {
 namespace {
 
 constexpr double kPaintNote = 900;   // seconds: an older note of a paint was left by one that was stopped (NOW_SECONDS in portal.py)
-
-bool running(DWORD pid) {
-    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process) return false;
-    DWORD code = 0;
-    const bool alive = GetExitCodeProcess(process, &code) && code == STILL_ACTIVE;
-    CloseHandle(process);
-    return alive;
-}
 
 std::string squeezed(const std::string& name) {
     std::string out;
@@ -47,7 +37,7 @@ std::vector<Job> read_jobs(const std::filesystem::path& folder, double now) {
             std::ifstream in(at->path(), std::ios::binary);
             const auto j = nlohmann::json::parse(in);
             if (j.at("format") != "uz.now/1" || now > j.at("until").get<double>()) continue;
-            if (const auto pid = j.value("pid", 0); pid && !running(static_cast<DWORD>(pid))) continue;
+            if (const auto pid = j.value("pid", 0); pid && !process_runs(static_cast<unsigned long>(pid))) continue;
             Job job{j.at("item"), j.at("step"), j.at("what"), j.value("pieces", std::vector<std::string>{}), 0, j.at("since"), j.value("waiting", false), {}};
             if (const auto about = j.find("about"); about != j.end() && about->is_number()) job.about = about->get<double>();
             out.push_back(std::move(job));

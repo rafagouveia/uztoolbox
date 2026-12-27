@@ -68,6 +68,24 @@ bool Worker::run_finished(double milliseconds) {
     }
 }
 
+bool FolderWatch::matters(const std::wstring& file) {
+    std::wstring path = file;
+    std::transform(path.begin(), path.end(), path.begin(), [](wchar_t c) { return c == L'/' ? L'\\' : static_cast<wchar_t>(std::towlower(c)); });
+    const std::wstring name = path.substr(path.find_last_of(L'\\') + 1);
+    const auto ends = [&](const wchar_t* tail) { return name.ends_with(tail); };
+    if (ends(L".blend") || ends(L".glb") || (name.starts_with(L"sm_") && ends(L".npz"))) return true;
+    if ((ends(L".png") || ends(L".jpg")) && (path.find(L"\\concept\\") != path.npos || path.find(L"\\review\\") != path.npos || path.find(L"\\screenshots\\") != path.npos)) return true;   // what a step shows
+    if (ends(L".png"))
+        return name == L"preview.png" || ends(L"_basecolor.png") || ends(L"_normal.png") || ends(L"_orm.png") || ends(L"_ao.png") ||
+               ends(L"_emissive.png") || ends(L"_opacity.png");
+    return name == L"production.json" || name == L"occurrences.jsonl" || name == L"final-manifest.json" || name == L"biomes.json" || name == L"races.json" || name == L"states.json" || name == L"model.json" || ends(L".uzvc") || name == L"catalog.json" || name == L"dungeon.json" || name == L"report.json" || name == L"bake-report.json" ||
+           name == L"high.npz" || name == L"packed.npz" || name == L"bake.json" || name == L"sketch.npz" ||   // what proves the steps of a piece of a map; the pre-high of a creature
+           name == L"look-high.jpg" || (ends(L".jpg") && path.find(L"\\looks\\") != path.npos) ||                             // and what they look like
+           (path.find(L"\\progress\\") != path.npos && (name == L"now.json" || name == L"progress.json"));   // a paint that goes on
+}
+
+#ifdef _WIN32   // else: background_linux.cpp
+
 Child::~Child() {
     if (process_) CloseHandle(process_);
     if (job_) CloseHandle(job_);   // ends whatever still runs in it
@@ -140,22 +158,6 @@ void FolderWatch::listen() {
                                        nullptr, &wait_, nullptr) != 0;
 }
 
-bool FolderWatch::matters(const std::wstring& file) {
-    std::wstring path = file;
-    std::transform(path.begin(), path.end(), path.begin(), [](wchar_t c) { return c == L'/' ? L'\\' : static_cast<wchar_t>(std::towlower(c)); });
-    const std::wstring name = path.substr(path.find_last_of(L'\\') + 1);
-    const auto ends = [&](const wchar_t* tail) { return name.ends_with(tail); };
-    if (ends(L".blend") || ends(L".glb") || (name.starts_with(L"sm_") && ends(L".npz"))) return true;
-    if ((ends(L".png") || ends(L".jpg")) && (path.find(L"\\concept\\") != path.npos || path.find(L"\\review\\") != path.npos || path.find(L"\\screenshots\\") != path.npos)) return true;   // what a step shows
-    if (ends(L".png"))
-        return name == L"preview.png" || ends(L"_basecolor.png") || ends(L"_normal.png") || ends(L"_orm.png") || ends(L"_ao.png") ||
-               ends(L"_emissive.png") || ends(L"_opacity.png");
-    return name == L"production.json" || name == L"occurrences.jsonl" || name == L"final-manifest.json" || name == L"biomes.json" || name == L"races.json" || name == L"states.json" || name == L"model.json" || ends(L".uzvc") || name == L"catalog.json" || name == L"dungeon.json" || name == L"report.json" || name == L"bake-report.json" ||
-           name == L"high.npz" || name == L"packed.npz" || name == L"bake.json" || name == L"sketch.npz" ||   // what proves the steps of a piece of a map; the pre-high of a creature
-           name == L"look-high.jpg" || (ends(L".jpg") && path.find(L"\\looks\\") != path.npos) ||                             // and what they look like
-           (path.find(L"\\progress\\") != path.npos && (name == L"now.json" || name == L"progress.json"));   // a paint that goes on
-}
-
 bool FolderWatch::changed() {
     DWORD bytes = 0;
     if (!listening_ || !GetOverlappedResult(folder_, &wait_, &bytes, FALSE)) {
@@ -174,5 +176,7 @@ bool FolderWatch::changed() {
     listen();
     return found;
 }
+
+#endif
 
 }  // namespace catalog

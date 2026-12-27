@@ -209,7 +209,7 @@ uint torn_at(Lit i) {
     const float2 across = ddx(i.uv) * .5, down = ddy(i.uv) * .5;
     const float whole = baseColor.a * (1 + max(0, baseMap.CalculateLevelOfDetail(aniso, i.uv) - 1) * .22);
     uint seen = 0;
-    [unroll] for (uint s = 0; s < 4; ++s) if (baseMap.SampleGrad(aniso, EvaluateAttributeAtSample(i.uv, s), across, down).a * whole > alphaCutoff) seen |= 1u << s;
+    [unroll] for (uint s = 0; s < 4; ++s) if (baseMap.SampleGrad(aniso, AT_SAMPLE(i.uv, s), across, down).a * whole > alphaCutoff) seen |= 1u << s;
     return seen;
 }
 uint PSManyTorn(Lit i) : SV_Coverage {

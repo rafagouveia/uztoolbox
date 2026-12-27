@@ -1,12 +1,17 @@
 #include "sound.hpp"
 #include "library.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <xaudio2.h>
+#else
+#include <SDL3/SDL.h>
+#endif
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -72,6 +77,7 @@ Wave read_wave(const std::filesystem::path& file) {
 }
 
 // The sound card. Its engine runs only while a clip with sounds does.
+#ifdef _WIN32
 struct Sounds::Card {
     IXAudio2* engine = nullptr;
     IXAudio2MasteringVoice* master = nullptr;
@@ -98,7 +104,105 @@ struct Sounds::Card {
             return !state.BuffersQueued;
         });
     }
+    void loud(float volume) { if (master) master->SetVolume(volume); }
+    std::uint64_t heard() const {
+        std::uint64_t all = 0;
+        for (auto* v : voices) {
+            XAUDIO2_VOICE_STATE state;
+            v->GetState(&state);
+            all += state.SamplesPlayed;
+        }
+        return all;
+    }
+    void play(const Wave& sound, bool loop, float speed) {
+        WAVEFORMATEX form{WAVE_FORMAT_PCM, static_cast<WORD>(sound.channels), static_cast<DWORD>(sound.rate), static_cast<DWORD>(sound.rate * sound.channels * 2), static_cast<WORD>(sound.channels * 2), 16, 0};
+        IXAudio2SourceVoice* voice = nullptr;
+        if (FAILED(engine->CreateSourceVoice(&voice, &form))) return;
+        voices.push_back(voice);
+        XAUDIO2_BUFFER buffer{};
+        buffer.Flags = XAUDIO2_END_OF_STREAM;
+        buffer.AudioBytes = static_cast<UINT32>(sound.samples.size() * 2);
+        buffer.pAudioData = reinterpret_cast<const BYTE*>(sound.samples.data());
+        buffer.LoopCount = loop ? XAUDIO2_LOOP_INFINITE : 0;
+        voice->SetFrequencyRatio(speed);
+        voice->SubmitSourceBuffer(&buffer);
+        voice->Start();
+        engine->StartEngine();
+    }
 };
+#else
+struct Sounds::Card {   // through SDL: PipeWire, PulseAudio or ALSA
+    struct Voice {
+        const Wave* sound;
+        bool loop;
+        SDL_AudioStream* stream = nullptr;
+        std::size_t at = 0;                    // samples of this round that the stream has
+        std::atomic<std::uint64_t> given = 0;  // and of all rounds
+        bool ended = false;
+
+        static void SDLCALL more(void* self, SDL_AudioStream* stream, int bytes, int) {   // from the thread of the sound card
+            auto& v = *static_cast<Voice*>(self);
+            const auto& all = v.sound->samples;
+            for (std::size_t wanted = (static_cast<std::size_t>(std::max(0, bytes)) + 1) / 2; wanted && !v.ended;) {
+                const auto n = std::min(wanted, all.size() - v.at);
+                if (!SDL_PutAudioStreamData(stream, all.data() + v.at, static_cast<int>(n * 2))) return;
+                wanted -= n;
+                v.given += n;
+                if ((v.at += n) < all.size()) continue;
+                v.at = 0;
+                if (!v.loop) { v.ended = true; SDL_FlushAudioStream(stream); }
+            }
+        }
+        ~Voice() { SDL_DestroyAudioStream(stream); }   // waits until the card has let go of its samples
+    };
+    SDL_AudioDeviceID device = 0;   // open while something sounds: one that only pauses keeps the sound card of the computer awake
+    bool tried = false, none = false;
+    std::vector<std::unique_ptr<Voice>> voices;
+
+    ~Card() {
+        silence();
+        if (tried && !none) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    }
+    void silence() {
+        voices.clear();
+        if (device) SDL_CloseAudioDevice(device);
+        device = 0;
+    }
+    bool open() {
+        if (!tried) none = !SDL_InitSubSystem(SDL_INIT_AUDIO);
+        tried = true;
+        if (!device && !none) {
+            device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
+            if (!device) { none = true; SDL_QuitSubSystem(SDL_INIT_AUDIO); }   // tried once: a computer may have no sound
+        }
+        return device;
+    }
+    void sweep() {
+        std::erase_if(voices, [](const auto& v) {
+            SDL_LockAudioStream(v->stream);
+            const bool over = v->ended && !SDL_GetAudioStreamAvailable(v->stream);
+            SDL_UnlockAudioStream(v->stream);
+            return over;
+        });
+    }
+    void loud(float volume) { if (device) SDL_SetAudioDeviceGain(device, volume); }
+    std::uint64_t heard() const {
+        std::uint64_t all = 0;
+        for (const auto& v : voices) all += (v->given - std::min<std::uint64_t>(v->given, static_cast<std::uint64_t>(std::max(0, SDL_GetAudioStreamQueued(v->stream))) / 2)) / v->sound->channels;
+        return all;
+    }
+    void play(const Wave& sound, bool loop, float speed) {
+        const SDL_AudioSpec form{SDL_AUDIO_S16, sound.channels, sound.rate};
+        auto voice = std::make_unique<Voice>(&sound, loop);
+        voice->stream = SDL_CreateAudioStream(&form, &form);
+        if (!voice->stream) return;
+        SDL_SetAudioStreamFrequencyRatio(voice->stream, speed);
+        SDL_SetAudioStreamGetCallback(voice->stream, Voice::more, voice.get());
+        if (!SDL_BindAudioStream(device, voice->stream)) return;
+        voices.push_back(std::move(voice));
+    }
+};
+#endif
 
 Sounds::Sounds() = default;
 Sounds::~Sounds() { hush(); }
@@ -146,19 +250,10 @@ void Sounds::hush() {
 
 void Sounds::set_volume(float volume) {
     volume_ = std::clamp(volume, 0.f, 1.f);
-    if (card_ && card_->master) card_->master->SetVolume(volume_ * volume_);   // the ear hears in ratios: the slider feels even
+    if (card_) card_->loud(volume_ * volume_);   // the ear hears in ratios: the slider feels even
 }
 
-std::uint64_t Sounds::heard() const {
-    std::uint64_t all = 0;
-    if (card_)
-        for (auto* v : card_->voices) {
-            XAUDIO2_VOICE_STATE state;
-            v->GetState(&state);
-            all += state.SamplesPlayed;
-        }
-    return all;
-}
+std::uint64_t Sounds::heard() const { return card_ ? card_->heard() : 0; }
 
 const Wave* Sounds::wave(const std::string& file) {
     auto& kept = waves_[file];
@@ -208,20 +303,8 @@ void Sounds::start(const Cue& cue, std::size_t at, float speed) {
     if (!card_) card_ = std::make_unique<Card>();
     if (!card_->open()) { problem_ = "This computer has no sound device."; return; }
     if (card_->voices.size() >= 24) return;   // a very short clip under a very long sound
-    card_->master->SetVolume(volume_ * volume_);
-    WAVEFORMATEX form{WAVE_FORMAT_PCM, static_cast<WORD>(sound->channels), static_cast<DWORD>(sound->rate), static_cast<DWORD>(sound->rate * sound->channels * 2), static_cast<WORD>(sound->channels * 2), 16, 0};
-    IXAudio2SourceVoice* voice = nullptr;
-    if (FAILED(card_->engine->CreateSourceVoice(&voice, &form))) return;
-    card_->voices.push_back(voice);
-    XAUDIO2_BUFFER buffer{};
-    buffer.Flags = XAUDIO2_END_OF_STREAM;
-    buffer.AudioBytes = static_cast<UINT32>(sound->samples.size() * 2);
-    buffer.pAudioData = reinterpret_cast<const BYTE*>(sound->samples.data());
-    buffer.LoopCount = cue.loop ? XAUDIO2_LOOP_INFINITE : 0;
-    voice->SetFrequencyRatio(std::clamp(speed, .05f, 2.f));   // a slower clip has slower, deeper sounds: they stay with the movement
-    voice->SubmitSourceBuffer(&buffer);
-    voice->Start();
-    card_->engine->StartEngine();
+    card_->loud(volume_ * volume_);
+    card_->play(*sound, cue.loop, std::clamp(speed, .05f, 2.f));   // a slower clip has slower, deeper sounds: they stay with the movement
 }
 
 }  // namespace catalog
