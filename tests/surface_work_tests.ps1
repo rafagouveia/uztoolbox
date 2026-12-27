@@ -180,6 +180,47 @@ try {
         Check ($bad.Count -eq 1 -and $bad[0].what -eq $case[3] -and $bad[0].face -eq 0 -and $bad[0].corner -eq [Math]::Floor($case[1] / 4)) "$($case[0]) is named: $($bad | ConvertTo-Json)"
     }
     Check ((Tangents 'nouv' (Sheet 'NoUv' $null)) -eq 1 -and $said -match 'no UV') "a mesh without a UV is refused: $said"
+    # geometry.subdivide: the corner of a cube goes to half its place on the limit; a cube of 1 m keeps its symmetry. geometry.shell: a sheet of 2 x 1 m.
+    function Grow([string]$Op, [string]$Out, [string]$Source, [string]$How) {
+        Set-Content -LiteralPath (Join-Path $work "$Out.json") -Value $How -NoNewline
+        return Op @($Op, '--source', "input=$Source", '--source', "how=$(Join-Path $work "$Out.json")", '--output-dir', (Join-Path $work $Out))
+    }
+    $cube = Save-Document 'Cube.uzsource' ([ordered]@{ schema = 'uzasset.source/2'; units = 'metres'; frame = 'z_up'; name = 'Cube'; materials = @(); bones = @(); clips = @(); meshes = @(@{
+        name = 'Cube'; positions = (Block 'f64' @(0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1)); face_sizes = (Block 'u32' @(4, 4, 4, 4, 4, 4))
+        corners = (Block 'u32' @(0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7)); materials = @(); colors = @(); uv = @() }) })
+    Check ((Grow 'geometry.subdivide' 'net' $cube '{"limit": false}') -eq 0) "a cube, one level: $said"
+    $after = (Report 'net').summary.after
+    Check ($after.vertices -eq 26 -and $after.faces -eq 24 -and [Math]::Abs($after.size_m[0] - 1) -lt 1e-12) "26 points, 24 faces, the middles of the faces stay: $($after | ConvertTo-Json)"
+    Check ((Grow 'geometry.subdivide' 'limit' $cube '{"levels": 1}') -eq 0) "a cube on the limit: $said"
+    $after = (Report 'limit').summary.after
+    Check ([Math]::Abs($after.size_m[2] - 2 * (8 + 6 + 10 / 9) / 36) -lt 1e-12) "the middle of a face on the limit: $($after.size_m)"
+    Check ((Grow 'geometry.subdivide' 'three' $cube '{"levels": 3}') -eq 0 -and (Report 'three').summary.after.vertices -eq 386) "three levels: $said"
+    $flat = Sheet 'Flat' $uv
+    Check ((Grow 'geometry.subdivide' 'kept' $flat '{"levels": 2, "border": "keep"}') -eq 0) "a sheet with its border kept: $said"
+    $after = (Report 'kept').summary.after
+    Check ($after.faces -eq 32 -and [Math]::Abs($after.area_m2 - 2) -lt 1e-12) "the area stays: $($after | ConvertTo-Json)"
+    Check ((Grow 'geometry.subdivide' 'round' $flat '{"levels": 2}') -eq 0 -and (Report 'round').summary.after.area_m2 -lt 1.9) "a smooth border rounds the corners: $said"
+    Check ((Grow 'geometry.subdivide' 'wrong' $flat '{"levels": 9}') -eq 1 -and $said -match 'levels') "nine levels are refused: $said"
+    $torn = Save-Document 'Torn.uzsource' ([ordered]@{ schema = 'uzasset.source/2'; units = 'metres'; frame = 'z_up'; name = 'Torn'; materials = @(); bones = @(); clips = @(); meshes = @(@{
+        name = 'Torn'; positions = (Block 'f64' @(0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 2, 0, 0, 2, 1, 0, 1, 1, 0)); face_sizes = (Block 'u32' @(4, 4))
+        corners = (Block 'u32' @(0, 1, 2, 3, 4, 5, 6, 7)); materials = @(); colors = @(); uv = @() }) })
+    Check ((Grow 'geometry.subdivide' 'torn' $torn '{}') -eq 1 -and $said -match 'join the points') "points that are there twice are refused: $said"
+    # Weights: one bone for each side of a square, so the middle has half of both, and a second level quarters.
+    $rest = Block 'f64' (@(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1) * 2)
+    $held = Save-Document 'Held.uzsource' ([ordered]@{ schema = 'uzasset.source/2'; units = 'metres'; frame = 'z_up'; name = 'Held'; materials = @(); clips = @()
+        bones = @(@{ name = 'a'; parent = -1 }, @{ name = 'b'; parent = 0 }); rest = $rest; meshes = @(@{
+            name = 'Held'; positions = (Block 'f64' @(0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0)); face_sizes = (Block 'u32' @(4)); corners = (Block 'u32' @(0, 1, 2, 3)); materials = @(); colors = @(); uv = @()
+            skin = @{ offsets = (Block 'u32' @(0, 1, 2, 3, 4)); bones = (Block 'u32' @(0, 1, 1, 0)); weights = (Block 'f64' @(1, 1, 1, 1)) } }) })
+    Check ((Grow 'geometry.subdivide' 'held' $held '{"levels": 2}') -eq 0) "a sheet on two bones: $said"
+    $w = (Report 'held').summary.weights
+    Check ($w.most_bones -eq 2 -and $w.least_sum -eq 1 -and $w.most_sum -eq 1) "weights are shared and stay 1 in all: $($w | ConvertTo-Json)"
+    Check ((Grow 'geometry.shell' 'heldshell' $held '{"thickness": 0.1}') -eq 0 -and (Report 'heldshell').summary.weights.least_sum -eq 1) "both sides of a shell have the weights: $said"
+    foreach ($side in 1, 0, -1) {
+        Check ((Grow 'geometry.shell' "shell$side" $flat "{`"thickness`": 0.1, `"side`": $side}") -eq 0) "a shell to the side ${side}: $said"
+        $s = (Report "shell$side").summary
+        Check ($s.rim_faces -eq 6 -and $s.after.faces -eq 10 -and -not $s.open_edges -and [Math]::Abs($s.after.volume_m3 - 0.2) -lt 1e-12) "closed, 2 x 1 x 0.1 m: $($s | ConvertTo-Json -Depth 4)"
+    }
+    Check ((Grow 'geometry.shell' 'nothick' $flat '{}') -eq 1 -and $said -match 'thickness') "no thickness is refused: $said"
     "surface_work_tests: $count checks passed"
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

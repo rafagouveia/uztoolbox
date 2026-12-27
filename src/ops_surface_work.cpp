@@ -2,11 +2,13 @@
 // geometry.picture: a figure in a pose, from a camera with a lens, in clay or painted, on the processor and without a window.
 // geometry.lay_on: one surface laid on another, with a region and a limit.
 // geometry.cut, geometry.cut_with: a closed mesh in two closed halves.
+// geometry.subdivide, geometry.shell: a finer surface, and one with a thickness.
 #include "uzasset/cook_preview.hpp"
 #include "uzasset/figure_picture.hpp"
 #include "uzasset/operation_families.hpp"
 #include "uzasset/source_ops.hpp"
 #include "uzasset/surface_cut.hpp"
+#include "uzasset/surface_grow.hpp"
 #include "uzasset/surface_lay.hpp"
 #include "uzasset/tangent_check.hpp"
 
@@ -435,10 +437,88 @@ Result run_tangents(const Json& p, const std::map<std::string, fs::path>& source
     return {std::move(report), {out / "bad.json"}, total == 0};
 }
 
+// Extent, area and what a closed mesh holds.
+Json measured(const fbx::Mesh& m) {
+    Double3 lo = m.positions.at(0), hi = lo;
+    for (const Double3& p : m.positions)
+        for (std::size_t a = 0; a < 3; ++a) lo[a] = std::min(lo[a], p[a]), hi[a] = std::max(hi[a], p[a]);
+    double area = 0, volume = 0;
+    for (std::size_t f = 0; f < m.face_count(); ++f) {
+        const Double3& o = m.positions[m.corners[m.face_offsets[f]]];
+        for (std::uint32_t c = m.face_offsets[f] + 1; c + 1 < m.face_offsets[f + 1]; ++c) {
+            const Double3 &a = m.positions[m.corners[c]], &b = m.positions[m.corners[c + 1]];
+            const Double3 n = cross({a[0] - o[0], a[1] - o[1], a[2] - o[2]}, {b[0] - o[0], b[1] - o[1], b[2] - o[2]});
+            area += std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / 2;
+            volume += (n[0] * o[0] + n[1] * o[1] + n[2] * o[2]) / 6;
+        }
+    }
+    return {{"vertices", m.positions.size()}, {"faces", m.face_count()}, {"size_m", {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}}, {"area_m2", area}, {"volume_m3", volume}};
+}
+
+// geometry.subdivide and geometry.shell: more surface for one mesh of a document.
+Result run_grow(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+    require_new_folder(operation, out);
+    Json source_files = Json::array();
+    fbx::Scene scene = read_scene(sources.at("input"), "input", source_files);
+    const Ordered file = Ordered::parse(read_source(sources.at("how"), "how", source_files));
+    if (!file.is_object()) throw std::invalid_argument("how must be an object");
+    Reader r{file, "how"};
+    fbx::Mesh& mesh = scene.meshes[static_cast<std::size_t>(&named_mesh(scene, r.text("mesh", ""), "input") - scene.meshes.data())];
+    Json report = header(operation, std::move(source_files), p);
+    Json summary = {{"mesh", mesh.name}, {"before", measured(mesh)}};
+    const bool finer = operation == "geometry.subdivide";
+    const std::string name = finer ? "finer.uzsource" : "shell.uzsource";
+    bool pass = true;
+    if (finer) {
+        SubdivideOptions o;
+        const double levels = r.number("levels", 1);
+        if (!(levels >= 1 && levels <= 4) || levels != std::floor(levels)) r.refuse("levels", "must be a whole number from 1 to 4");
+        o.levels = static_cast<int>(levels);
+        if (r.has("limit")) {
+            if (!file.at("limit").is_boolean()) r.refuse("limit", "must be true or false");
+            o.on_limit = file.at("limit").get<bool>();
+        }
+        const std::string border = r.text("border", "smooth"), uv = r.text("uv", "smooth");
+        if (border != "smooth" && border != "keep") r.refuse("border", "must be smooth or keep");
+        if (uv != "smooth" && uv != "straight") r.refuse("uv", "must be smooth or straight");
+        o.border_smooth = border == "smooth", o.uv_smooth = uv == "smooth";
+        r.end();
+        subdivide(mesh, o);
+        report["limitations"] = {"No creases: an edge that has to stay sharp needs edges beside it.", "A point may carry more bones than before: those of the points round it."};
+    } else {
+        const double thickness = r.number("thickness", 0), side = r.number("side", 1);
+        if (!(thickness > 0)) r.refuse("thickness", "must be more than 0, in metres");
+        if (!(side >= -1 && side <= 1)) r.refuse("side", "must be from -1 to 1");
+        r.end();
+        const ShellReport done = shell(mesh, thickness, side);
+        summary["rim_faces"] = done.rim_faces, summary["folded_faces"] = done.folded_faces, summary["open_edges"] = done.open_edges;
+        pass = !done.open_edges;
+        report["limitations"] = {"The thickness is taken along the normals of the points; in a sharp bend the cloth comes out thinner.", "The rim has no area in the UV.",
+                                 "folded_faces: the bend is tighter than the thickness; reported, no defect."};
+    }
+    summary["after"] = measured(mesh);
+    if (mesh.skin) {
+        std::uint32_t most = 0;
+        double low = 1e300, high = 0;
+        for (std::size_t v = 0; v + 1 < mesh.skin->offsets.size(); ++v) {
+            double sum = 0;
+            for (std::uint32_t w = mesh.skin->offsets[v]; w < mesh.skin->offsets[v + 1]; ++w) sum += mesh.skin->weights[w].weight;
+            most = std::max(most, mesh.skin->offsets[v + 1] - mesh.skin->offsets[v]), low = std::min(low, sum), high = std::max(high, sum);
+        }
+        summary["weights"] = {{"most_bones", most}, {"least_sum", low}, {"most_sum", high}};
+    }
+    const std::string bytes = fbx::serialize_scene(scene);
+    fs::create_directories(out);
+    write_file(out / name, bytes.data(), bytes.size());
+    report["diagnostics_pass"] = pass, report["summary"] = std::move(summary), report["files"] = {name};
+    return {std::move(report), {out / name}, pass};
+}
+
 Result run_surface_work(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
     if (operation == "geometry.lay_on") return run_lay_on(p, sources, out);
     if (operation.starts_with("geometry.cut")) return run_cut(operation, p, sources, out);
     if (operation == "geometry.tangents") return run_tangents(p, sources, out);
+    if (operation == "geometry.subdivide" || operation == "geometry.shell") return run_grow(operation, p, sources, out);
     return run_picture(p, sources, out);
 }
 
@@ -474,7 +554,15 @@ Family surface_work_family() {
              {"geometry.tangents", 1, {"input"}, {}, notes, true,
               "Tangents checked corner by corner: those of the file, or those that MikkTSpace makes for a mesh without any. A missing one (no length, no number, no side), one of the wrong hand against the UV and a normal "
               "that is not 1 long are defects (exit code 2), listed in bad.json. An FBX comes in through import.fbx, which carries its tangents",
-              {"uzsource"}}},
+              {"uzsource"}},
+             {"geometry.subdivide", 1, {"input", "how"}, {}, notes, true,
+              "Makes one mesh finer after Catmull and Clark, 1 to 4 levels, with its points on the limit surface, UV layers, weights, colours, materials and numbers carried: finer.uzsource. "
+              "how: JSON {mesh, levels, limit, border: smooth or keep, uv: smooth or straight} (docs/surface-work.md). A mesh whose borders lie on each other point by point is refused",
+              {"uzsource", "json"}},
+             {"geometry.shell", 1, {"input", "how"}, {}, notes, true,
+              "Gives an open surface a thickness: its other side along the normals and a rim along every open border, closed: shell.uzsource. how: JSON {mesh, thickness in metres, side: 1 outwards, -1 inwards, 0 half and half} "
+              "(docs/surface-work.md). An edge without two faces afterwards is a defect (exit code 2)",
+              {"uzsource", "json"}}},
             &run_surface_work};
 }
 

@@ -84,3 +84,23 @@ Source `input`; no mesh is written. Looks at the tangents a document brings (`im
 
 A missing one mostly comes from a triangle that the normal of its corner sees edge-on. Cure: move that point 0.5 mm along the mean of the normals round it, in the low, before the bake.
 `bad.json` lists every bad corner with mesh, face, corner, vertex and place; any one is a defect (exit code 2).
+
+## `geometry.subdivide` and `geometry.shell` (`src/surface_grow.cpp`)
+
+Sources `input` and `how`; every other mesh of the document stays as it is. Normals are made anew (smooth, by the angle at each vertex) where the mesh had some; tangents go.
+
+`geometry.subdivide` writes `finer.uzsource`: Catmull-Clark, every corner of a face becomes a quad. `how`:
+
+| key | meaning |
+|---|---|
+| `mesh` | which one; may be left out when there is only one |
+| `levels` | 1 to 4, default 1 |
+| `limit` | default true: the points lie where endless levels would bring them. false: on the net of the last level |
+| `border` | `smooth` (default): an open border becomes a smooth curve, its corners round. `keep`: it stays |
+| `uv` | `smooth` (default): the inside of an island is smoothed as the surface is and its border stays straight. `straight`: everything halved |
+
+The defaults are those of the subdivision modifier of the program it replaces. The old points stay the first ones, in their order. Weights, colours and real numbers go over in a straight line, whole numbers by majority;
+materials and numbers of faces are those of the face. There are no creases. Points that lie there twice along a border (split at the UV) are refused, because the surface would tear open: join them first.
+
+`geometry.shell` writes `shell.uzsource`. `how`: `mesh`, `thickness` in metres, `side` (1, default: the new surface lies outside of the given one; -1: inside; 0: half and half). Outer side first, then the inner one,
+then the rim, one quad for each open edge with the UV of the border, so without an area there. `folded_faces` counts faces that turn over because the bend is tighter than the thickness. An edge without two faces is a defect (exit code 2).
