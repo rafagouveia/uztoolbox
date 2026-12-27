@@ -28,6 +28,7 @@
 //   UzCatalog --hidden-run S --report out.json --record FILE.mp4 [--seconds N] --mode cinematic --model ID [--clip NAME] [--eye ...] [--upscale quality]   without showing it: the camera goes round, first
 //             unrecorded, then a film of it is taken; the report has the time of a picture in both, and what the film is
 //   UzCatalog --crash-test memory|worker|terminate|throw|purecall|parameter|stack|heap|card [--hidden-run 1]    falls on purpose: its log is in Pipeline/panel/cache/crash
+//   any of them with --list FILE     reads that list and not Pipeline/panel/cache/catalog.json, from the project folder: cache/catalog-work.json also has the photo sets still in work
 //   any of them with --backend d3d11|d3d12     how it talks to the video card (d3d12 when not said); with [--card-debug | --card-validate]: what the debug layer of Direct3D finds goes to stderr, and without a window the program ends with 3
 // Whoever falls starts the program again with --fell LOG and what belongs to it (fall.hpp); --again opens the window too.
 #include "app.hpp"
@@ -69,7 +70,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"wear", "at-work", "to-see", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live", "mount"},
+    static const std::set<std::string> valued{"wear", "at-work", "to-see", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live", "mount", "list"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -578,6 +579,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         const auto root = find_root(a);
         fall::watch(root, run, !quiet);
+        App::index_file = wide(a.get("list"));
+        if (a.has("list") && !std::filesystem::is_regular_file(root / App::index_file)) throw std::runtime_error("--list: no such file, " + a.get("list"));
         if (a.has("backend")) Renderer::wanted.backend = choose<uz::RHIBackend>(a.get("backend"), {{"d3d11", uz::RHIBackend::DX11}, {"d3d12", uz::RHIBackend::DX12}});
         Renderer::skin_in_studio = choose<bool>(a.get("skin-light", "on"), {{"on", true}, {"off", false}});
         Renderer::skin_spreads = choose<bool>(a.get("skin-spread", "on"), {{"on", true}, {"off", false}});

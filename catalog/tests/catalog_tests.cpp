@@ -744,6 +744,12 @@ void test_program(const fs::path& work) {
     write(cache / "catalog.json", list("one.glb"));
 
     App app(root, nullptr, 1);
+    write(cache / "catalog-work.json", index_of({entry("Creatures/Demons/InWork", "InWork", 10, {listed("00-Body", glb + "two.glb", 12, 2)})}));
+    App::index_file = "Pipeline/panel/cache/catalog-work.json";   // --list: another list for a run, and the one of the cache when it is not said
+    app.read_index();
+    app.open("Creatures/Demons/InWork");
+    CHECK(app.open_id() == "Creatures/Demons/InWork/00-Body");
+    App::index_file.clear();
     app.read_index();
     app.open("");
     Hand hand(app);

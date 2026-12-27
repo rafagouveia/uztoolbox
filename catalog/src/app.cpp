@@ -128,7 +128,7 @@ void App::read_index(bool beside) {
         bool same = false;   // it was written again and says what it said: a job that writes files for hours brings that about three times a minute
         try {
             const std::lock_guard hold(last_read_lock_);
-            auto said = list_text(cache_ / "catalog.json");
+            auto said = list_text(index_file.empty() ? cache_ / "catalog.json" : root_ / index_file);
             same = said == last_said_;
             if (!same) {
                 read = std::make_shared<Library>(library_of(said));
@@ -1094,7 +1094,7 @@ void App::look_for_pictures() {
             tile_glb_ = one.name;
             tile_path_ = one.file.string();
             listing_ = false;
-            if (!lister_.start(L"\"" + own_path() + L"\" --root \"" + root_.wstring() + L"\" --screenshot \"" + one.file.wstring() + L"\" --model " + one.what, root_, cache_ / "tile.log")) failed_.insert(one.name);
+            if (!lister_.start(L"\"" + own_path() + L"\" --root \"" + root_.wstring() + L"\" --screenshot \"" + one.file.wstring() + (index_file.empty() ? L"" : L"\" --list \"" + index_file.wstring()) + L"\" --model " + one.what, root_, cache_ / "tile.log")) failed_.insert(one.name);
         };
     });
 }

@@ -63,6 +63,7 @@ public:
 
     // ---- what is open
     void open(const std::string& wanted);        // an id of the list, or a GLB file; empty: the newest creature
+    static inline std::filesystem::path index_file;    // --list: the file that is read for the list, from the project folder; empty: the one of the cache
     void read_index(bool beside = false);        // beside: on a thread of its own, and it takes its place when it is read; else it is there at once
     bool settled() const;                        // nothing loading (windowless runs wait for it)
     const std::string& status() const { return status_; }
