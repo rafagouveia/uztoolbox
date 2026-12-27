@@ -272,7 +272,7 @@ void App::show_sides(bool list, bool panel) {
 
 void App::keep() const {
     if (kept_.empty()) return;
-    nlohmann::json all{{"folded", folded_}, {"list", sides_.list}, {"panel", sides_.panel}, {"below", sides_.below}, {"list wide", sides_.list_wide}, {"panel wide", sides_.panel_wide}, {"below high", sides_.below_high}, {"work", work_side_}, {"worn", worn_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"mode", kModes[static_cast<int>(view_.mode == Mode::Cinematic ? Mode::Cinematic : Mode::Textured)]}};   // the others are for a look in between
+    nlohmann::json all{{"folded", folded_}, {"list", sides_.list}, {"panel", sides_.panel}, {"below", sides_.below}, {"list wide", sides_.list_wide}, {"panel wide", sides_.panel_wide}, {"below high", sides_.below_high}, {"work", side_ == Beside::Work}, {"to see", side_ == Beside::ToSee}, {"worn", worn_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"mode", kModes[static_cast<int>(view_.mode == Mode::Cinematic ? Mode::Cinematic : Mode::Textured)]}};   // the others are for a look in between
     if (IsWindowVisible(window_)) {
         const auto [frame, maximised] = stand();
         all["window"] = {{"frame", {frame.left, frame.top, frame.right, frame.bottom}}, {"maximised", maximised}};
@@ -380,7 +380,7 @@ void App::remember(const std::filesystem::path& file, bool keep) {
         folded_ = kept.value("folded", folded_);
         sides_ = {kept.value("list", sides_.list), kept.value("below", sides_.below), kept.value("panel", sides_.panel), std::clamp(kept.value("list wide", sides_.list_wide), kNarrowest, kWidest),
                   std::clamp(kept.value("panel wide", sides_.panel_wide), kNarrowest, kWidest), std::clamp(kept.value("below high", sides_.below_high), 0.f, kHighest)};
-        work_side_ = kept.value("work", work_side_);
+        side_ = kept.value("to see", false) ? Beside::ToSee : kept.value("work", false) ? Beside::Work : Beside::Area;
         worn_ = kept.value("worn", worn_);
         set_volume(kept.value("volume", sounds_.volume()));
         work_.on = kept.value("follow", work_.on);
@@ -871,13 +871,24 @@ void App::look_for_work(bool beside) {
     looking_ = true;
     hand_over(beside, [this]() -> Worker::Apply {
         const auto now = static_cast<double>(std::time(nullptr));
-        return [this, found = read_jobs(cache_ / "now", now), pointed = read_pointed(cache_ / "show.json", now)]() mutable {
+        return [this, found = read_jobs(cache_ / "now", now), pointed = read_pointed(cache_ / "show.json", now), waits = read_to_see(cache_ / "to_see")]() mutable {
             const Tempo::In part(tempo_, Tempo::Work);
             looking_ = false;
             take_jobs(std::move(found));
+            take_to_see(std::move(waits));
             if (window_ && !kept_.empty() && !film_) take_pointed(std::move(pointed));   // a run that is not seen shows what it was asked for; a film is not cut off
         };
     });
+}
+
+void App::show_item(const ToSee& item) {
+    try {
+        open(item.model);
+    } catch (const std::exception& e) {
+        status_ = e.what();
+        return;
+    }
+    for (int i = 0; i < static_cast<int>(std::size(kTabs)); ++i) if (item.tab == kTabs[i]) show_tab(static_cast<Tab>(i));
 }
 
 void App::take_pointed(std::optional<Pointed> pointed) {
@@ -1207,6 +1218,7 @@ void App::crash_test(const std::string& kind) {
 
 void App::draw_frame(gpu::View* target, int width, int height, float seconds) {
     const Tempo::In part(tempo_, Tempo::Interface);
+    if (const auto item = std::exchange(to_open_, {})) show_item(*item);   // before anything is drawn: opening lets go of the pictures that the frame of the click still holds
     say_what_is_open();
     const auto now = std::chrono::steady_clock::now();
     const std::chrono::duration<float> counted = now - pace_from_;

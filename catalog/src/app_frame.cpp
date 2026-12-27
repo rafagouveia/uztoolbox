@@ -411,7 +411,7 @@ void App::status_bar(ImVec2 at, ImVec2 size) {
         jobs.push_back({.name = "job", .text = text, .tip = joined(tip, "since " + clock_of(job.since)), .rank = jobs.empty() ? 4 : 7 + static_cast<int>(jobs.size()), .least = px(110), .ink = job.waiting ? kDim : kText,
                         .share = job.waiting ? 0 : share_of(job, now), .press = [this, job] { go_to_job(job); }});
     }
-    cells.push_back({.name = "work", .text = count_of(jobs_), .tip = all, .ink = turning() ? kText : kDim, .sign = jobs_.empty() ? 0 : turning() ? 1 : 2, .press = [this] { show_work(!(sides_.list && work_side_)); }});
+    cells.push_back({.name = "work", .text = count_of(jobs_), .tip = all, .ink = turning() ? kText : kDim, .sign = jobs_.empty() ? 0 : turning() ? 1 : 2, .press = [this] { show_beside(Beside::Work); }});
     if (filming()) {
         const int seconds = static_cast<int>(film_->seconds());
         char time[16];

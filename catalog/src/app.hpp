@@ -28,6 +28,7 @@ class Recorder;
 std::string film_name(const std::string& model, const std::string& clip, int hour, int minute);   // of its file, without the end
 
 enum class Tab { Model, Process, Screenshots, Render };
+enum class Beside { Area, Work, ToSee };           // what stands in the side bar: a list, what is being made, what waits for the owner's word
 
 inline constexpr float kFlight = .9f;   // seconds the camera is on its way to where a photograph was taken
 
@@ -120,12 +121,17 @@ public:
     bool list_open() const { return sides_.list; }   // the side bar
     bool below_open() const { return sides_.below; }
     const Sides& sides() const { return sides_; }
-    void set_blocks(const Sides& sides, bool work) { sides_ = sides; work_side_ = work; wake(); }   // for a picture: nothing is kept
+    void set_blocks(const Sides& sides, Beside side) { sides_ = sides; side_ = side; wake(); }   // for a picture: nothing is kept
     void show_sides(bool list, bool panel);      // kept with the closed groups
     void show_below(bool below);                 // the clips and their time
-    void show_work(bool on);                     // in the side bar: everything that is being made now, in place of a list
+    void show_beside(Beside side);               // in the side bar, in place of a list; pressed again it closes the bar
     const std::vector<Cell>& foot() const { return foot_; }
-    bool work_shown() const { return work_side_ && sides_.list; }
+    bool work_shown() const { return side_ == Beside::Work && sides_.list; }
+    bool to_see_shown() const { return side_ == Beside::ToSee && sides_.list; }
+    const std::vector<ToSee>& to_see() const { return to_see_; }   // what waits for the owner's word, the newest first
+    struct Press { std::string key, what; ImVec2 lo, hi; };        // open, aceito, refazer, why, enviar: where it stood in the last picture
+    const std::vector<Press>& to_see_presses() const { return presses_; }
+    void pretend(std::vector<ToSee> items, const std::string& redo) { to_see_ = std::move(items); redo_ = redo; pretends_ = true; wake(); }   // for a picture; redo: the key of the one whose field is open
 
     void take_photograph();                    // from where the camera is: at once as it is seen, then the final one by the path tracer
     bool in_process() const { return !in_screenshots() && !shown_.steps.empty() && (tab_ == Tab::Process || (shown_.glb.empty() && !effect_)); }   // no 3D model yet: only the steps
@@ -258,6 +264,10 @@ private:
     void activity_bar(ImVec2 at, ImVec2 size);   // app_activity.cpp
     void side_bar(ImVec2 at, ImVec2 size, float bar);
     void work_column(ImVec2 at, ImVec2 size);
+    void see_column(ImVec2 at, ImVec2 size);     // what became ready and was not seen yet, with "aceito" and "refazer"
+    void take_to_see(std::vector<ToSee> found);
+    void show_item(const ToSee& item);           // its entry and its tab
+    void say(const ToSee& item, bool accepted);  // into a file for to_see.py; nothing else changes
     void status_bar(ImVec2 at, ImVec2 size);     // app_frame.cpp
     std::vector<Cell> messages();                // what is to be said now, the most urgent first
     void say(const std::string& what, ImU32 ink) { if (!what.empty()) said_.emplace_back(what, ink); }
@@ -466,7 +476,7 @@ private:
     Tab scene_tab_ = Tab::Render;                // the next scene like this one opens on it
     ImVec2 focus_mark_{-1, -1};
     Sides sides_;                                // the blocks that are open
-    bool work_side_ = false;                     // the side bar shows what is being made
+    Beside side_ = Beside::Area;                 // what the side bar shows
     bool has_below_ = false, has_panel_ = true;  // there is something to show in them now
     std::vector<Cell> foot_;                     // as it was drawn last
     std::vector<std::pair<std::string, ImU32>> said_;   // in this picture, by what is seen: the line at the foot shows it
@@ -511,6 +521,13 @@ private:
     ULONGLONG card_asked_ = 0;                   // when the log of a fall gets the memory on the card again
     std::vector<Job> jobs_;                      // what is worked on first, then what waits
     std::deque<Change> changes_;
+    std::vector<ToSee> to_see_;
+    std::set<std::pair<std::string, long long>> answered_;   // here; a look that began before may still bring them
+    std::vector<Press> presses_;
+    std::string redo_, why_;                     // the item whose reason is being written, and the reason
+    std::optional<ToSee> to_open_;               // clicked in the last frame
+    long long redo_version_ = 0;
+    bool to_write_ = false, pretends_ = false;   // the field is open since this picture; the items are not those of the folder
     Job own_build_, own_photo_;                  // what this window is making
     std::optional<std::vector<Job>> pretended_;
     ULONGLONG look_at_ = 0;                      // when the notes are read again

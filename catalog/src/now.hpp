@@ -36,6 +36,16 @@ struct Pointed {
 };
 std::optional<Pointed> read_pointed(const std::filesystem::path& file, double now);   // none: nothing is shown, or its time is over
 
+// What became ready and waits for the owner's word, "Para ver" (owner 2026-12-27): one file for each piece, Pipeline/panel/to_see.py lays them in cache/to_see and reads the answers.
+struct ToSee {
+    std::string key, title, model, tab, picture, look;   // key: the name of its file, one for each piece; look: what to look at, in one line
+    long long version = 0;               // a newer one of the same piece has its own answer
+    double ready = 0;
+    bool operator==(const ToSee&) const = default;
+};
+std::vector<ToSee> read_to_see(const std::filesystem::path& folder);           // those without an answer, the newest first
+void answer(const std::filesystem::path& folder, const ToSee& item, bool accepted, const std::string& why, double now);   // a file in folder/answers, nothing else; throws when it cannot be written
+
 struct Change { std::string item, piece, text; double time = 0; };              // "high ready"; piece empty: of the whole creature or map
 std::vector<Change> changes_between(const Library& before, const Library& after, double now);
 

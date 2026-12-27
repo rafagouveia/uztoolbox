@@ -17,7 +17,7 @@
 //             [--live N: N pictures out-1.png ... two seconds apart, while files of that folder are swapped; with it what the program took over and refused]
 //   UzCatalog --screenshot out.png --effect FILE.uzvc [--effect-at x,y,z] [--effect-time s] [--model FILE] [--film N --every s]    no window: an effect of UzVFX, alone or on the model
 //   UzCatalog --screenshot out.png --ui [--click x,y [--soon N]] [--effect-time s] [--blocks list|work,below[=HEIGHT],details]    no window: the interface, after a click there (N frames after it, not waiting for what is read), with the effect that is open at that moment
-//             --blocks: only these blocks are open ("none": the model alone); [--at-work N] so many jobs are pretended; [--words "WORDS|NOTE"] as Pipeline/panel/show.py says them
+//             --blocks: only these blocks are open ("none": the model alone); [--at-work N] so many jobs are pretended; [--to-see N] so many items of "Para ver"; [--words "WORDS|NOTE"] as Pipeline/panel/show.py says them
 //   UzCatalog --check                                    no window: opens every model of the list
 //   UzCatalog --switches N --report out.json [--older DIR] [--hold S]    no window: video memory and time per switch; waits S
 //                                                        seconds on the first model and again on it at the end
@@ -69,7 +69,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"wear", "at-work", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live"},
+    static const std::set<std::string> valued{"wear", "at-work", "to-see", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -402,9 +402,9 @@ int screenshot(App& app, const Arguments& a) {
     if (a.has("blocks")) {
         const auto open = "," + a.get("blocks") + ",";
         const auto has = [&](const char* name) { return open.find("," + std::string(name) + ",") != std::string::npos; };
-        Sides sides{has("list") || has("work"), open.find(",below") != std::string::npos, has("details")};
+        Sides sides{has("list") || has("work") || has("to-see"), open.find(",below") != std::string::npos, has("details")};
         if (const auto high = open.find(",below="); high != std::string::npos) sides.below_high = std::clamp(std::stof(open.substr(high + 7)), 0.f, kHighest);
-        app.set_blocks(sides, has("work"));
+        app.set_blocks(sides, has("to-see") ? Beside::ToSee : has("work") ? Beside::Work : Beside::Area);
     }
     if (a.has("at-work")) {
         const auto now = static_cast<double>(std::time(nullptr));
@@ -414,6 +414,18 @@ int screenshot(App& app, const Arguments& a) {
             jobs.push_back({entries.empty() ? "" : entries[i * 7 % entries.size()].id, "high", i % 2 ? "the hands and the line on the forearms are being repaired, the second version follows" : "the high is made", {}, i % 2 ? 0 : 900., now - 75 - 200 * i, i > 2, {}});
         }
         app.pretend(jobs);
+        settle(app);
+    }
+    if (a.has("to-see")) {   // the second with its field open
+        const char* const said[][2] = {{"Cavalo: trança nova", "A queda da trança no pescoço e o laço na ponta."}, {"Goatfiend: pintura do peito", "Pele do peito e das mãos de perto, na luz do estúdio."}, {"Pátio do torneio: areia", "Se a pista parece usada, sem repetição visível."}};
+        const auto now = static_cast<double>(std::time(nullptr));
+        const auto& entries = app.library().entries;
+        std::vector<ToSee> items;
+        for (int i = 0; i < std::stoi(a.get("to-see")) && !entries.empty(); ++i) {
+            const auto& e = entries[i * 7 % entries.size()];
+            items.push_back({"item-" + std::to_string(i), said[i % 3][0], e.id, "model", e.models.empty() ? "" : e.models.front().picture, said[i % 3][1], 1, now - 1500 - 40000. * i});
+        }
+        app.pretend(std::move(items), "item-1");
         settle(app);
     }
     if (a.has("words")) {

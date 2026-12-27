@@ -21,6 +21,7 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
   (shadows, light thrown back by the room, reflections, beams in the air), with a free camera (lens, aperture, focus, light)
   and a button that takes further pictures. The scene can be changed there: pieces, the pose of the creature and every lamp.
   An effect of UzVFX in the list plays at a click, moving, on both backends (`vfx/uzvfx-live.dll` beside the program); `--effect` draws one without a window.
+  The list "Para ver" holds what became ready and was not seen yet, laid from outside as small files, with "aceito" and "refazer" on each item.
   `--tab` also opens a window on that tab. The sounds of a creature (`Audios/sounds.json`) are played in time with its clips, with volume and mute.
 - **Delivery:** `delivery.consolidate` joins the pieces of a creature into one skinned mesh with material atlases,
   sockets, collision boxes and LODs. `delivery.cook_uzengine` writes the UzEngine files of a delivery.

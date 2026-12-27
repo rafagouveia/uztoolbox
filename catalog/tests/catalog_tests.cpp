@@ -2818,6 +2818,106 @@ void test_foot(const fs::path& work) {   // every message of the window is in th
     }
 }
 
+// "Para ver": the items of Pipeline/panel/to_see.py, laid and answered while the window is open, by the mouse, with the time running and the saving on.
+void test_to_see(const fs::path& work) {
+    const auto root = work / "to-see";
+    fs::remove_all(root);
+    const auto cache = root / "Pipeline/panel/cache", folder = cache / "to_see";
+    fs::create_directories(cache / "glb");
+    fs::copy_file(work / "red.glb", cache / "glb/red.glb");
+    auto beast = listed("00-Body", glb_of("red"), 12, 0), mule = beast;
+    beast["process"] = mule["process"] = {step("concept", "done"), step("source", "next")};
+    write(cache / "catalog.json", index_of({entry("Creatures/Demons/Beast", "Beast", 9, {beast}), entry("Creatures/Demons/Mule", "Mule", 8, {mule})}));
+    write_png(root / "paint.png", Picture{8, 4, std::vector<std::uint8_t>(128, 200)});
+    const auto clock = static_cast<double>(std::time(nullptr));
+    const auto lay = [&](const std::string& key, long long version, const std::string& model, const std::string& tab, double ago) {
+        write(folder / (key + ".json"), json{{"format", "uz.to_see/1"}, {"version", version}, {"title", "Pintura de " + key}, {"model", model}, {"piece", ""}, {"tab", tab}, {"picture", "paint.png"}, {"ready", clock - ago}, {"look", "O peito e as mãos."}}.dump());
+    };
+    CHECK(read_to_see(folder).empty());
+
+    App app(root, nullptr, 1);
+    app.remember(root / "layout.json");
+    app.read_index();
+    app.open("Demons/Beast");
+    Hand hand(app);
+    hand.settle();
+    app.playing = false;
+    const auto run = [&](int frames) { for (int i = 0; i < frames; ++i) { app.poll(); hand.frame(1 / 60.f); } };
+    const auto press = [&](float x, float y) {
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(x, y);
+        run(3);
+        io.AddMouseButtonEvent(0, true);
+        run(4);
+        io.AddMouseButtonEvent(0, false);
+        run(3);
+        hand.settle();
+    };
+    const auto look = [&] { Sleep(1100); run(2); hand.settle(); run(2); };   // the window looks once a second
+    const auto on = [&](const std::string& key, const std::string& what) {
+        for (const auto& p : app.to_see_presses()) if (p.key == key && p.what == what) return press((p.lo.x + p.hi.x) / 2, (p.lo.y + p.hi.y) / 2);
+        throw std::runtime_error("no " + what + " on " + key);
+    };
+    const auto keys = [&] { std::string all; for (const auto& i : app.to_see()) all += i.key + ' '; return all; };
+    const auto answered = [&](const std::string& name) { std::ifstream in(folder / "answers" / (name + ".json"), std::ios::binary); return in ? json::parse(in) : json(); };
+
+    press(28, 237);
+    CHECK(app.to_see_shown() && !app.work_shown() && app.to_see().empty() && app.to_see_presses().empty());   // one line says that nothing waits
+    lay("beast", 5, "Creatures/Demons/Beast", "model", 90);
+    lay("mule", 6, "Creatures/Demons/Mule", "process", 30);
+    lay("lost", 7, "Creatures/Demons/Lost", "model", 900);
+    write(folder / "half.json", "{\"format\": \"uz.to_see/1\", \"ver");
+    look();
+    CHECK(keys() == "mule beast lost " && app.to_see_presses().size() == 9);   // without a restart, the newest first
+    on("lost", "open");
+    CHECK(app.open_id() == "Creatures/Demons/Beast/00-Body" && app.to_see().size() == 3);   // what is not in the list opens nothing and breaks nothing
+    on("mule", "open");
+    CHECK(app.open_id() == "Creatures/Demons/Mule/00-Body" && app.in_process() && app.to_see_shown() && app.to_see().size() == 3);   // to see it is no answer
+
+    on("mule", "aceito");
+    CHECK(keys() == "beast lost ");
+    auto said = answered("mule-6");
+    CHECK(said["format"] == "uz.seen/1" && said["answer"] == "aceito" && said["why"] == "" && said["key"] == "mule" && said["version"] == 6 && said["time"].get<double>() >= clock);
+    look();
+    CHECK(keys() == "beast lost ");   // its file still lies there
+
+    on("beast", "refazer");
+    CHECK(app.to_see().size() == 2 && app.to_see_presses().size() == 8);   // the field and its button
+    on("beast", "enviar");
+    CHECK(app.to_see().size() == 2 && !fs::exists(folder / "answers/beast-5.json"));   // not without a word
+    on("beast", "refazer");
+    CHECK(app.to_see_presses().size() == 6);   // changed their mind
+    on("beast", "refazer");
+    ImGui::GetIO().AddInputCharactersUTF8("a mão está lisa");
+    run(3);
+    on("beast", "enviar");
+    said = answered("beast-5");
+    CHECK(keys() == "lost " && said["answer"] == "refazer" && said["why"] == "a mão está lisa" && said["title"] == "Pintura de beast");
+
+    lay("beast", 8, "Creatures/Demons/Beast", "model", 1);   // made again
+    look();
+    CHECK(keys() == "beast lost ");
+    on("beast", "refazer");
+    ImGui::GetIO().AddInputCharactersUTF8("ainda lisa");
+    run(3);
+    lay("beast", 9, "Creatures/Demons/Beast", "model", 0);   // a newer one comes while the reason is written: it was about the older
+    look();
+    CHECK(app.to_see().size() == 2 && app.to_see_presses().size() == 6 && !fs::exists(folder / "answers/beast-8.json"));
+    on("beast", "refazer");
+    ImGui::GetIO().AddInputCharactersUTF8("o olho");
+    run(3);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+    run(2);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+    run(2);
+    CHECK(keys() == "lost " && answered("beast-9")["why"] == "o olho" && fs::exists(cache / "glb/red.glb") && read_to_see(folder).size() == 1);
+    on("lost", "aceito");
+    look();
+    CHECK(app.to_see().empty() && app.to_see_presses().empty() && app.to_see_shown());
+    press(28, 237);
+    CHECK(!app.to_see_shown());   // pressed again it closes
+}
+
 void test_now(const fs::path& work) {
     const auto root = work / "now";
     const auto cache = root / "Pipeline/panel/cache";
@@ -4332,7 +4432,7 @@ int main(int count, char** list) {
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
     const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
-                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"choices", test_choices}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
+                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"choices", test_choices}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"to-see", test_to_see}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;
         const int before = failures;

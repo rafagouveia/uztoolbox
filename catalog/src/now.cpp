@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <set>
+#include <stdexcept>
 #include <tuple>
 
 namespace catalog {
@@ -68,6 +70,42 @@ std::optional<Pointed> read_pointed(const std::filesystem::path& file, double no
         if (!out.eye.empty() && out.eye.size() != 3 && out.eye.size() != 6) return {};
         return out;
     } catch (const nlohmann::json::exception&) { return {}; }   // it is being written: the next look has it
+}
+
+static std::filesystem::path answer_file(const std::filesystem::path& folder, const ToSee& item) { return folder / "answers" / wide(item.key + '-' + std::to_string(item.version) + ".json"); }
+
+std::vector<ToSee> read_to_see(const std::filesystem::path& folder) {
+    std::vector<ToSee> out;
+    std::error_code none;
+    std::set<std::filesystem::path> answered;   // before the items: to_see.py takes the item away first, then its answer
+    for (const auto& f : std::filesystem::directory_iterator(folder / "answers", none)) answered.insert(f.path().filename());
+    for (const auto& f : std::filesystem::directory_iterator(folder, none)) {
+        if (f.path().extension() != ".json") continue;
+        try {
+            std::ifstream in(f.path(), std::ios::binary);
+            const auto j = nlohmann::json::parse(in);
+            if (j.at("format") != "uz.to_see/1") continue;
+            const auto name = f.path().stem().u8string();
+            ToSee item{std::string(name.begin(), name.end()), j.at("title"), j.at("model"), j.value("tab", std::string()), j.value("picture", std::string()), j.value("look", std::string()), j.at("version"), j.at("ready")};
+            if (!answered.contains(answer_file(folder, item).filename())) out.push_back(std::move(item));
+        } catch (const nlohmann::json::exception&) {}   // it is being written: the next look has it
+    }
+    std::sort(out.begin(), out.end(), [](const ToSee& a, const ToSee& b) { return a.ready != b.ready ? a.ready > b.ready : a.key < b.key; });
+    return out;
+}
+
+void answer(const std::filesystem::path& folder, const ToSee& item, bool accepted, const std::string& why, double now) {
+    const auto file = answer_file(folder, item);
+    auto part = file;
+    part += ".part";
+    std::filesystem::create_directories(file.parent_path());
+    {
+        std::ofstream out(part, std::ios::binary);
+        out << nlohmann::json{{"format", "uz.seen/1"}, {"key", item.key}, {"version", item.version}, {"title", item.title}, {"model", item.model}, {"ready", item.ready}, {"answer", accepted ? "aceito" : "refazer"}, {"why", why}, {"time", now}}.dump(1);
+        out.flush();
+        if (!out) throw std::runtime_error("the answer cannot be written: " + file.string());
+    }
+    std::filesystem::rename(part, file);
 }
 
 void settle_queue(std::vector<Job>& jobs) {
