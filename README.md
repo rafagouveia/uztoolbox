@@ -124,38 +124,38 @@ These are build requirements. The built executable needs none of them.
 ```powershell
 git clone git@github.com:uzmigames/uztoolbox.git
 cd uztoolbox
-cmake -S . -B out -G "Visual Studio 17 2022" -A x64
-cmake --build out --config Release --parallel
-.\out\Release\UzAsset3D.exe --version
+cmake -S . -B out/fbx -G "Visual Studio 17 2022" -A x64
+cmake --build out/fbx --config Release --parallel
+.\out\fbx\Release\UzAsset3D.exe --version
 ```
 
 To write the package (the executable, its SBOM and the SHA-256 manifest):
 
 ```powershell
-cmake --install out --config Release --prefix out/package
+cmake --install out/fbx --config Release --prefix out/package
 ```
 
 ### Run
 
 ```powershell
 # List every operation with its parameters.
-.\out\Release\UzAsset3D.exe operations
+.\out\fbx\Release\UzAsset3D.exe operations
 
 # Measure the UV of a mesh.
-.\out\Release\UzAsset3D.exe op uv.islands low.glb --output islands.json
+.\out\fbx\Release\UzAsset3D.exe op uv.islands low.glb --output islands.json
 
 # Bake every mesh map from a high to a low.
-.\out\Release\UzAsset3D.exe op bake.maps --source low=low.glb --source high=high.glb --output-dir bake --resolution 4096
+.\out\fbx\Release\UzAsset3D.exe op bake.maps --source low=low.glb --source high=high.glb --output-dir bake --resolution 4096
 
 # Simplify a mesh to half of its triangles.
-.\out\Release\UzAsset3D.exe op geometry.simplify --source input=mesh.glb --output-dir lod1 --ratio 0.5
+.\out\fbx\Release\UzAsset3D.exe op geometry.simplify --source input=mesh.glb --output-dir lod1 --ratio 0.5
 ```
 
 ### Test
 
 ```powershell
-ctest --test-dir out -C Release -LE release --output-on-failure --parallel 4   # unit and integration tests
-ctest --test-dir out -C Release -L release --output-on-failure                 # release qualification
+ctest --test-dir out/fbx -C Release -LE release --output-on-failure --parallel 4   # unit and integration tests
+ctest --test-dir out/fbx -C Release -L release --output-on-failure                 # release qualification
 ```
 
 Desktop and GPU tests are off by default (`-DUZASSET_WORKBENCH_TESTS=ON`, `-DUZASSET_PREVIEW_RUNTIME=<dll>`).
