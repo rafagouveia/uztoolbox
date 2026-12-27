@@ -1,0 +1,31 @@
+name: SDL 3
+description: Builds SDL 3 as a static library, which Ubuntu 24.04 has no package of, and installs Fontconfig.
+
+runs:
+  using: composite
+  steps:
+    # SDL loads the libraries of the desktop when it starts, so a program linked with it needs none of these to run.
+    - name: Fontconfig, and the headers SDL is built with
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends libfontconfig-dev \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libwayland-dev libdecor-0-dev libxkbcommon-dev libegl-dev libgl-dev libgles-dev libdrm-dev libgbm-dev \
+          libdbus-1-dev libibus-1.0-dev libudev-dev
+
+    - name: SDL 3
+      shell: bash
+      env:
+        VERSION: 3.4.22
+        SHA256: 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
+      run: |
+        cd "$RUNNER_TEMP"
+        curl --fail --silent --show-error --location --retry 3 --remote-name \
+          "https://github.com/libsdl-org/SDL/releases/download/release-$VERSION/SDL3-$VERSION.tar.gz"
+        echo "$SHA256  SDL3-$VERSION.tar.gz" | sha256sum --check
+        tar -xzf "SDL3-$VERSION.tar.gz"
+        cmake -S "SDL3-$VERSION" -B sdl3-build -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF
+        cmake --build sdl3-build --parallel 4
+        cmake --install sdl3-build --prefix "$RUNNER_TEMP/sdl3"
+        echo "SDL3_ROOT=$RUNNER_TEMP/sdl3" >> "$GITHUB_ENV"
