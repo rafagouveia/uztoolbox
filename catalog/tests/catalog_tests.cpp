@@ -3376,7 +3376,7 @@ void test_set(const fs::path& work) {
 
 // A set that is lit here: a white floor of 8 x 8 m, a lamp of 100 W 3 m over (1, 0) that shines straight down, a plate of .8 m
 // halfway in its light, which is a piece, and the block of red.glb as the creature.
-void write_live(const fs::path& file) {
+void write_live(const fs::path& file, const json& more = json::object()) {
     std::string bytes;
     json blocks;
     const auto block = [&](const char* name, const void* data, std::size_t size) {
@@ -3410,16 +3410,115 @@ void write_live(const fs::path& file) {
     block("cube", cube.data(), cube.size() * 2);
     const json none = json::array(), nothing = json::object();
     const auto mesh = [&](const char* v, const char* i) { return json{{"name", v}, {"kind", "standin"}, {"maps", none}, {"vertices", v}, {"indices", i}}; };
-    const std::string head = json{{"format", "uz.set/3"}, {"name", file.stem().string()}, {"title", "Lamp"}, {"plan", "scene.json"}, {"room", 5}, {"camera", {{"at", {0, -3, 2.5}}, {"target", {0, 0, 0}}, {"lens", 24}, {"stop", 22}}},
+    json top = json{{"format", "uz.set/3"}, {"name", file.stem().string()}, {"title", "Lamp"}, {"plan", "scene.json"}, {"room", 5}, {"camera", {{"at", {0, -3, 2.5}}, {"target", {0, 0, 0}}, {"lens", 24}, {"stop", 22}}},
         {"finish", {{"exposure", 0}, {"saturation", 1}, {"vignette", 0}, {"bloom", 0}, {"fog", 0}}}, {"mood", {{"key", .5}}}, {"reach", 2}, {"haze", 0}, {"sky", {0, 0, 0}},
         {"cube", {{"side", 2}, {"low", -10}, {"span", 16}}}, {"steep", {{"stone", 1}, {"crust", 1}, {"grain", 0}}}, {"melt", {{"near", -1}, {"far", -1}, {"glow", 0}, {"level", -60}}}, {"grain", 0},
         {"textures", {{{"file", "grain.png"}, {"kind", "data"}}}}, {"model", {{"maps", {-1, -1, -1, -1}}, {"tools", nothing}, {"skin_from", 0}}},
         {"creatures", {{{"clip", "idle"}, {"frame", 0}, {"at", {-1.5, 1}}, {"turn", 0}, {"scale", .5}}}}, {"lift", 0}, {"pitch", 0}, {"floor", true}, {"line", {-4, 4}},
         {"lamps", {{{"name", "Lamp"}, {"kind", "lamps"}, {"piece", nullptr}, {"at", {1, 0, 3}}, {"to", {1, 0, 0}}, {"size", .1}, {"power", 100}, {"colour", {1, 1, 1}}, {"spread", 180}, {"haze", 0}}}},
         {"lights", {{"key", {-48, 46, 6, 1.6, 0, {1, 1, 1}}}}}, {"footlights", {{-34, 3.4, .45, 0, {1, .6, .3}}}}, {"pieces", {{{"name", "plate"}, {"group", "Plates"}, {"own", false}, {"at", {1, 0}}, {"turn", 0}, {"scale", 1}, {"what", "Plate"}}}}, {"props", {"Plate"}},
-        {"meshes", {mesh("v0", "i0"), mesh("v1", "i1")}}, {"blocks", blocks}}.dump();
+        {"meshes", {mesh("v0", "i0"), mesh("v1", "i1")}}, {"blocks", blocks}};
+    if (!more.is_null()) top.update(more);
+    const std::string head = top.dump();
     const auto size = static_cast<std::uint32_t>(head.size());
     write(file, "UZSET003" + std::string(reinterpret_cast<const char*>(&size), 4) + head + bytes);
+}
+
+void test_day(const fs::path& work) {   // a set under the open sky, hair that is cut out by its alpha, and what an actor wears
+    Renderer r;
+    const auto open = [&](Stage& stage, const char* name, const json& more, const char* model = "red.glb") {
+        const auto file = work / "day" / name;
+        write_live(file, more);
+        std::map<std::string, Picture> pictures;
+        pictures["grain.png"] = {4, 4, std::vector<std::uint8_t>(64, 128)};
+        stage.open(read_set(file, work, work / model), std::move(pictures));
+        stage.refine(Stage::kRounds);
+    };
+    constexpr int w = 640, h = 360;
+    const auto where = [&](const Lens& lens, float x, float y, float z) {
+        using namespace DirectX;
+        const XMVECTOR eye = XMLoadFloat3(&lens.at), ahead = XMVector3Normalize(XMLoadFloat3(&lens.target) - eye), right = XMVector3Normalize(XMVector3Cross(ahead, XMVectorSet(0, 0, 1, 0)));
+        const XMVECTOR p = XMVectorSet(x, y, z, 0) - eye;
+        const float k = lens.mm / 36 / XMVectorGetX(XMVector3Dot(p, ahead));
+        return std::array{.5f + XMVectorGetX(XMVector3Dot(p, right)) * k, .5f - XMVectorGetX(XMVector3Dot(p, XMVector3Cross(right, ahead))) * k * w / h};
+    };
+    const auto bright = [&](Stage& stage, float x, float y) {
+        const auto p = where(stage.set().lens, x, y, 0);
+        stage.draw(stage.set().lens, w, h);
+        return static_cast<int>(at(r.read_back(stage.drawn()), static_cast<int>(p[0] * w), static_cast<int>(p[1] * h)).g);
+    };
+    const auto day = [](float sky, float sun) {
+        const json even{sky, sky, sky};
+        return json{{"lamps", json::array()}, {"daylight", {{"zenith", even}, {"horizon", even}, {"ground", {0, 0, 0}}, {"returns", {0, 0, 0}}, {"sun", {0, 90, 1, sun, {1, 1, 1}}}}}};
+    };
+    {   // the sun overhead: light 1 on a white floor is white, 159 of 255 through this cube, and the plate stands in it
+        Stage stage(r);
+        open(stage, "01-sun.uzset", day(0, 1));
+        CHECK(stage.live()->day && about(stage.live()->sun_way().z, 1));
+        CHECK(about(static_cast<float>(bright(stage, 1, -1.5f)), 159, 5));
+        CHECK(bright(stage, 1, 0) < bright(stage, 1, -1.5f) - 40);
+    }
+    {   // the sky alone, the same from everywhere: the floor is as bright as it, and so is what lies behind the set
+        Stage stage(r);
+        open(stage, "02-sky.uzset", day(.5f, 0));
+        CHECK(about(static_cast<float>(bright(stage, 0, -1.5f)), 143, 6));
+        auto up = stage.set().lens;
+        up.target.z = 4;
+        stage.draw(up, w, h);
+        CHECK(about(static_cast<float>(at(r.read_back(stage.drawn()), w / 2, 8).g), 143, 4));
+    }
+    {   // a set without a day has none of it
+        Stage stage(r);
+        open(stage, "03-dark.uzset", {});
+        CHECK(!stage.live()->day);
+        auto up = stage.set().lens;
+        up.target.z = 4;
+        stage.draw(up, w, h);
+        CHECK(at(r.read_back(stage.drawn()), w / 2, 8).g < 20);
+    }
+    for (const bool holes : {true, false}) {   // the alpha of its colour is .5 everywhere: under .6 it is nothing but hole, over .4 none
+        Stage stage(r);
+        json more = day(0, 1);
+        more["creatures"] = {{{"clip", "idle"}, {"frame", 0}, {"at", {0, -1}}, {"turn", 0}, {"scale", .5}}};
+        more["model"] = {{"maps", {0, -1, -1, -1}}, {"tools", json::object()}, {"skin_from", 0}};
+        open(stage, holes ? "04-hole.uzset" : "05-whole.uzset", more);
+        for (auto& b : stage.live()->batches) if (!b.kind) b.cutoff = holes ? .6f : .4f;
+        stage.changed();
+        stage.refine(Stage::kRounds);
+        const auto p = where(stage.set().lens, 0, -1, .5f);
+        CHECK(stage.piece_at(stage.set().lens, p[0], p[1], w, h) == (holes ? -1 : -2));
+        CHECK((bright(stage, 0, -1) > 140) == holes);
+    }
+    {   // of the saddles the one that the picture names is worn, else the first; a material may have maps of its own, and hair tells how rough it is
+        write_changed(work / "red.glb", work / "worn.glb", [&](json& doc) {
+            auto part = doc["meshes"][0]["primitives"][0];
+            const auto skin = doc["nodes"][0].value("skin", -1);
+            for (const auto* name : {"War", "Noble"}) {
+                doc["materials"].push_back({{"name", std::string("Cloth ") + name}, {"alphaMode", "MASK"}, {"alphaCutoff", .4}});
+                part["material"] = doc["materials"].size() - 1;
+                doc["meshes"].push_back({{"primitives", json::array({part})}});
+                doc["scenes"][0]["nodes"].push_back(doc["nodes"].size());
+                json node{{"name", std::string("Saddle ") + name}, {"mesh", doc["meshes"].size() - 1}, {"extras", {{"choice", "saddle"}, {"label", name}, {"default", std::string(name) == "War"}}}};
+                if (skin >= 0) node["skin"] = skin;
+                doc["nodes"].push_back(node);
+            }
+        });
+        const json bare{-1, -1, -1, -1}, own{0, -1, -1, -1};
+        json more{{"model", {{"maps", bare}, {"tools", {{"Saddle Noble", bare}, {"Saddle Noble/Cloth Noble", own}, {"Saddle War", bare}}}, {"skin_from", 0}, {"strands", {{"Saddle War", .9}}}}}};
+        const json stands{{"clip", "idle"}, {"frame", 0}, {"at", {0, 0}}, {"turn", 0}, {"scale", .5}};
+        auto noble = stands;
+        noble["wear"] = {{"saddle", "Noble"}};
+        more["creatures"] = {stands, noble};
+        Stage stage(r);
+        open(stage, "06-worn.uzset", more, "worn.glb");
+        std::vector<const Live::Batch*> live;
+        for (const auto& b : stage.live()->batches) if (b.kind == 0 || b.kind == kStrand) live.push_back(&b);
+        CHECK(live.size() == 4);
+        if (live.size() == 4) {
+            CHECK(live[1]->kind == kStrand && about(live[1]->even, .9f) && live[1]->cutoff == 0);   // no colour, nothing to cut by
+            CHECK(live[3]->kind == 0 && live[3]->maps[0] == 0 && about(live[3]->cutoff, .4f));
+        }
+    }
 }
 
 void test_live(const fs::path& work) {
@@ -4663,7 +4762,7 @@ int main(int count, char** list) {
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
     const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
-                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"choices", test_choices}, {"mounts", test_mounts}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"to-see", test_to_see}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
+                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"choices", test_choices}, {"mounts", test_mounts}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"day", test_day}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"to-see", test_to_see}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;
         const int before = failures;

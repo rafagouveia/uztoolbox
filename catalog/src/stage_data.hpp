@@ -17,8 +17,17 @@ struct FrameData {
     DirectX::XMFLOAT3 eye; float fog;
     DirectX::XMFLOAT3 fog_colour; float round_mips;
     DirectX::XMFLOAT4 matt[9], steep, lens, finish, cube, melt_edge;
+    DirectX::XMFLOAT4 zenith, horizon, ground;   // the sky by day; zenith.w 0: there is none
 };
-struct DrawData { unsigned kind = 0, first = 0, live = 0; float share = 1; DirectX::XMFLOAT4 size{}; int chosen = 0; float pad[3]{}; };
+struct DrawData { unsigned kind = 0, first = 0, live = 0; float share = 1; DirectX::XMFLOAT4 size{}; int chosen = 0; float cutoff = 0, even = 0, pad = 0; };
+
+inline void put_sky(FrameData& f, const Set& set) {
+    if (!set.live || !set.live->day) return;
+    const auto& d = *set.live->day;
+    f.zenith = {d.zenith.x, d.zenith.y, d.zenith.z, 1};
+    f.horizon = {d.horizon.x, d.horizon.y, d.horizon.z, 0};
+    f.ground = {d.ground.x, d.ground.y, d.ground.z, 0};
+}
 
 inline constexpr gpu::Raster both_sides_{.cullMode = gpu::RHICullMode::None};
 inline constexpr gpu::Blend added_{true, gpu::RHIBlendFactor::One, gpu::RHIBlendFactor::One, gpu::RHIBlendOp::Add, gpu::RHIBlendFactor::One, gpu::RHIBlendFactor::Zero, gpu::RHIBlendOp::Add};

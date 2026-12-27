@@ -48,7 +48,7 @@ endfunction()
 shaders(shaders.hlsl READS src/tiling.hlsli src/skin.hlsli src/eye.hlsli src/hair.hlsli ENTRIES VSLit VSDepth VSScreen VSFloor VSLine VSUv VSPicture
     PSLit PSCloth PSCutout PSContact PSMomentsV PSMomentsH PSBlur PSFloor PSLine PSPicture PSPictureUi PSDepth PSUnder PSSpread PSStudio PSPortrait PSPortraitShares PSFade)
 shaders(many.hlsl READS src/shaders.hlsl src/tiling.hlsli src/skin.hlsli src/eye.hlsli src/hair.hlsli ENTRIES PSMany PSManyCloth PSManyUnder PSManyTorn PSManyCut)
-shaders(stage.hlsl ENTRIES VSSet PSSet VSWhole PSLens PSBright PSHalve PSDouble PSFinish VSCast CSGather CSBounce CSForget PSRound PSSmaller PSRough PSPick PSAir)
+shaders(stage.hlsl ENTRIES VSSet PSSet VSWhole PSLens PSBright PSHalve PSDouble PSFinish VSCast VSCastCut PSCastCut PSOpen CSGather CSBounce CSForget PSRound PSSmaller PSRough PSPick PSAir)
 shaders(render.hlsl READS src/shaders.hlsl src/tiling.hlsli src/skin.hlsli src/eye.hlsli src/hair.hlsli src/leaf.hlsli
     ENTRIES VSDay VSGround VSGrass VSSky PSDayCut PSDay PSGround PSGrass PSSky PSAverage PSGlare PSGlareWide PSDevelop)
 shaders(arena.hlsl READS src/skin.hlsli ENTRIES VSWorld VSWorldShadow VSBody VSBodyShadow VSAll PSWorld PSBody PSBehind PSNear PSShow VSFigureShadow PSFigureShadow PSFigure)

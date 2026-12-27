@@ -93,6 +93,9 @@ private:
     void look_round();
     void light_beams();
     void draw_air(const Lens& lens);
+    void cast_daylight();
+    void bounce_daylight(double number, const DirectX::XMFLOAT3& returns);
+    void draw_sky(const Lens& lens);
 
     Renderer& renderer_;
     gpu::Device* device_;
@@ -107,7 +110,7 @@ private:
     gpu::Ref<gpu::Texture> depth_;
     gpu::Ref<gpu::View> dsv_;
 
-    gpu::Ref<gpu::Shader> vs_cast_;
+    gpu::Ref<gpu::Shader> vs_cast_, vs_cast_cut_, ps_cast_cut_, ps_sky_;
     gpu::Ref<gpu::Shader> cs_gather_, cs_bounce_, cs_forget_;
     gpu::Ref<gpu::Shader> ps_round_, ps_smaller_, ps_rough_, ps_pick_, ps_air_;
     gpu::Ref<gpu::Layout> cast_layout_;

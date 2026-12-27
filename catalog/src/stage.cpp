@@ -352,12 +352,15 @@ void Stage::draw_pieces(const FrameData& f, bool with_model, int chosen) {   // 
         o.share = 1.f / std::max(rounds_, 1);
         o.chosen = chosen;
         for (const auto& b : set_.live->batches) {
-            if (!with_model && !b.kind) continue;
+            if (!with_model && (!b.kind || b.kind == kStrand)) continue;
             o.first = b.first;
+            o.cutoff = b.cutoff;
+            o.even = b.even;
             next(b.kind, b.maps);
             context_->draw_indexed(b.range.count, b.count, b.range.first, static_cast<int>(b.range.base));
         }
     }
+    o.cutoff = o.even = 0;
     for (const auto& d : set_.draws) {
         next(d.kind, d.maps);
         context_->draw_indexed(d.count, 1, d.first, 0);
@@ -390,6 +393,7 @@ gpu::View* Stage::draw(const Lens& lens, int width, int height, bool marked) {
     f.finish = {set_.exposure + lens.light, set_.saturation, set_.vignette, set_.bloom};
     f.cube = {set_.cube_low, set_.cube_span, static_cast<float>(set_.cube_side), 1 / 255.f};
     f.melt_edge = set_.melt_edge;
+    put_sky(f, set_);
 
     context_->viewport(width, height);
     context_->resources(6, {round_});
@@ -399,6 +403,11 @@ gpu::View* Stage::draw(const Lens& lens, int width, int height, bool marked) {
     const float empty[4] = {set_.fog_colour.x * haze, set_.fog_colour.y * haze, set_.fog_colour.z * haze, 60};
     context_->clear(samples_.rtv, empty);
     context_->clear_depth(dsv_);
+    if (f.zenith.w > 0) {
+        context_->write(frame_, &f, sizeof f);
+        draw_sky(lens);
+        context_->pixel_shader(ps_set_);
+    }
     draw_pieces(f, true, marked ? chosen_ : 0);
     renderer_.lap("pieces");
     context_->no_targets();
