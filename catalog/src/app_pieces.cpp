@@ -86,7 +86,7 @@ void App::count_pieces(std::string& triangles, std::string& vertices) const {
 
 void App::piece_list(ImVec2 at, ImVec2 size) {
     if (!has_pieces() || !pieces_open_ || in_render() || in_effect() || !renderer_.model()) return;
-    const float edge = px(10), pad = px(8), eye = px(20), row = ImGui::GetTextLineHeight() + px(9), head = row;
+    const float edge = px(10), beside = px(kGrip + 6), pad = px(8), eye = px(20), row = ImGui::GetTextLineHeight() + px(9), head = row;
     float name = ImGui::CalcTextSize("pieces").x, count = 0;
     for (const auto& p : pieces_) {
         name = std::max(name, ImGui::CalcTextSize(p.name.c_str()).x);
@@ -95,7 +95,7 @@ void App::piece_list(ImVec2 at, ImVec2 size) {
     const float width = std::min(pad * 2 + eye + px(8) + name + px(16) + count, size.x * .5f), high = std::min(head + row * pieces_.size() + pad, size.y - edge * 2 - px(90));
     if (width < px(90) || high < head + row) return;
     const ImVec2 back = ImGui::GetCursorScreenPos();
-    ImGui::SetCursorScreenPos({at.x + edge, at.y + edge});
+    ImGui::SetCursorScreenPos({at.x + beside, at.y + edge});
     ImGui::PushStyleColor(ImGuiCol_ChildBg, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 200));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, px(4));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});

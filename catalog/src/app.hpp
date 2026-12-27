@@ -261,6 +261,7 @@ private:
     float layout_buttons_wide() const;
     void bar_ends(const char* name, const Pane& bar);   // a row that has more than fits is moved by the arrows at its ends, or the wheel
     void pull_edge(bool of_list, const Frame& f);
+    void grip(bool of_list, const Frame& f);     // the arrow that closes and opens a side
     void pull_below(const Frame& f, float bar);
     void clip_names(ImVec2 at, ImVec2 size);
     bool section(const std::string& key, const std::string& text);   // of the details

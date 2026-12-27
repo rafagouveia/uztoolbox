@@ -58,6 +58,15 @@ Frame frame_of(ImVec2 screen, float scale, const Sides& sides, float bar, int ha
     const float least = px(360);   // of the model: a small window makes the sides narrower first
     const bool panel = has_panel && sides.panel;
     float list = sides.list ? px(std::clamp(sides.list_wide, kNarrowest, kWidest)) : 0, data = panel ? px(std::clamp(sides.panel_wide, kNarrowest, kWidest)) : 0;
+    const float grip = px(kGrip);
+    if (!sides.list) {
+        f.list_grip = {{left, 0}, {grip, high}};
+        left += grip;
+    }
+    if (has_panel && !panel) {
+        f.panel_grip = {{right - grip, 0}, {grip, high}};
+        right -= grip + gap;
+    }
     const float over = list + data + least + gap * (panel ? 2 : 1) - (right - left);
     if (over > 0) {
         const float all = std::max(1.f, list + data), keep = std::max(0.f, all - over) / all;
@@ -73,6 +82,9 @@ Frame frame_of(ImVec2 screen, float scale, const Sides& sides, float bar, int ha
     const float wide = std::max(px(120), right - left);
     if (below > 0) f.below = {{left, high - below}, {wide, below}};
     f.model = {{left, 0}, {wide, high - (below > 0 ? below + gap : 0)}};
+    const float tall = std::min(px(kGripHigh), f.model.size.y), middle = std::round((f.model.size.y - tall) / 2);
+    if (sides.list) f.list_grip = {{f.model.at.x, middle}, {grip, tall}};
+    if (panel) f.panel_grip = {{f.model.end().x - grip, middle}, {grip, tall}};
     return f;
 }
 
@@ -172,6 +184,8 @@ void App::ui() {
     if (f.list.there()) pull_edge(true, f);
     if (f.panel.there()) pull_edge(false, f);
     if (f.below.there() && clips) pull_below(f, bar);
+    grip(true, f);
+    if (f.panel_grip.there()) grip(false, f);
 }
 
 void App::side_keys() {
@@ -199,8 +213,9 @@ void App::block_frames(const Frame& f) {
     begin_loose("frames", {0, 0}, GetIO().DisplaySize, ImGuiWindowFlags_NoInputs);
     auto* draw = GetWindowDrawList();
     const float radius = px(kCorner);
-    if (f.list.there()) draw->AddLine({f.list.at.x, 0}, {f.list.at.x, f.list.end().y}, kEdge);
-    block_edge(draw, f.activity.at, f.list.there() ? f.list.end() : f.activity.end(), radius);
+    const auto& beside = f.list.there() ? f.list : f.list_grip;   // one block with the bar of the activities
+    draw->AddLine({beside.at.x, 0}, {beside.at.x, beside.end().y}, kEdge);
+    block_edge(draw, f.activity.at, beside.end(), radius);
     for (const auto* b : {&f.model, &f.below, &f.panel}) if (b->there()) block_edge(draw, b->at, b->end(), radius);
     End();
 }
@@ -246,6 +261,24 @@ void App::layout_buttons(const Pane& model, float bar) {
     EndDisabled();
     PopStyleVar();
     End();
+}
+
+// The arrow of a side points to where that goes. Open: a small button over the edge of the model, at half height, where no control lies. Closed: a strip, all of it the button.
+void App::grip(bool of_list, const Frame& f) {
+    const auto& at = of_list ? f.list_grip : f.panel_grip;
+    const bool open = of_list ? f.list.there() : f.panel.there();
+    begin_loose(of_list ? "grip of the list" : "grip of the data", at.at, at.size);
+    const bool pressed = InvisibleButton("grip", at.size), over = IsItemHovered();
+    SetItemTooltip("%s the %s side: %s. Both sides: F4.", open ? "Closes" : "Opens", of_list ? "left" : "right", of_list ? "F2" : "F3");
+    auto* draw = GetWindowDrawList();
+    const float radius = px(open ? 5.f : kCorner);
+    const auto round = of_list ? ImDrawFlags_RoundRight : open ? ImDrawFlags_RoundLeft : ImDrawFlags_RoundAll;
+    draw->AddRectFilled(at.at, at.end(), over ? kSelected : open ? kRaised : kPanel, radius, round);
+    if (!open) draw->AddRect(at.at, at.end(), kEdge, radius, round);
+    const float half = GetFontSize() * .8f / 2;
+    RenderArrow(draw, {(at.at.x + at.end().x) / 2 - half, (at.at.y + at.end().y) / 2 - half}, over ? kAccent : kDim, of_list == open ? ImGuiDir_Left : ImGuiDir_Right, .8f);
+    End();
+    if (pressed) show_sides(of_list ? !sides_.list : sides_.list, of_list ? sides_.panel : !sides_.panel);
 }
 
 // The space between two blocks: it is pulled, and a double click gives the width back.

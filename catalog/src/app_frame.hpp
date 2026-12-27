@@ -23,7 +23,7 @@ struct Sides {   // what is open, and how wide it was pulled, at 100%
 };
 inline constexpr float kListWide = 300, kPanelWide = 340, kNarrowest = 240, kWidest = 640, kHighest = 420;
 
-struct Frame { Pane activity, list, model, below, panel, status; };   // in whole pixels; what is closed has no size
+struct Frame { Pane activity, list, model, below, panel, status, list_grip, panel_grip; };   // in whole pixels; what is closed has no size. The grips are the arrows of the two sides: a small button over the edge of the model, or the whole strip that a closed side leaves
 Frame frame_of(ImVec2 screen, float scale, const Sides& sides, float bar, int below, bool has_panel);   // bar: the height of a row of controls. below: 0 nothing, 1 a row, 2 a row that can be pulled taller
 
 // The line at the foot takes every message of the window (owner 2026-12-26: "mover as mensagens que aparecem no top do layout para uma barra no footer"). Each has a cell; where there is not
@@ -44,6 +44,6 @@ struct Cell {
 };
 void share_foot(std::vector<Cell>& cells, float room, float apart);
 
-inline constexpr float kGap = 5, kCorner = 8, kActivityWide = 46, kStatusHigh = 26;   // at 100%
+inline constexpr float kGap = 5, kCorner = 8, kActivityWide = 46, kStatusHigh = 26, kGrip = 16, kGripHigh = 52;   // at 100%
 
 }  // namespace catalog
