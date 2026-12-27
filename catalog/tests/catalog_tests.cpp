@@ -4666,6 +4666,11 @@ int fallen(const std::string& kind, const fs::path& root) {
 }
 
 void test_fall(const fs::path& work) {
+    constexpr std::uint64_t gb = 1ull << 30, below = 0 - 4 * gb;   // a use below zero, as the driver gave it once
+    CHECK(fall::card_line(24 * gb, 18 * gb, 6 * gb) == "Card:     6.0 of 24.0 GB in use by all programs, a moment later\n");
+    CHECK(fall::card_line(24 * gb, 20 * gb, below) == "Card:     4.0 of 24.0 GB in use by all programs, a moment later\n");
+    for (const auto free : {28 * gb, below}) CHECK(fall::card_line(24 * gb, free, below) == "Card:     it gave no number for its memory, a moment later\n");
+    CHECK(fall::card_line(0, 0, 0) == "Card:     it gave no number for its memory, a moment later\n");
     const auto root = work / "fall", cache = root / "Pipeline/panel/cache", crash = cache / "crash";
     fs::create_directories(cache / "glb");
     fs::create_directories(crash);

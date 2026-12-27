@@ -632,9 +632,7 @@ std::string card_now() {   // of all programs
     const auto get = reinterpret_cast<int (*)(unsigned, void**)>(call("nvmlDeviceGetHandleByIndex_v2"));
     const auto memory = reinterpret_cast<int (*)(void*, Memory*)>(call("nvmlDeviceGetMemoryInfo"));
     if (!init || !get || !memory || init() || get(0, &one) || memory(one, &m)) return {};
-    char text[120];
-    std::snprintf(text, sizeof text, "Card:     %.1f of %.1f GB in use by all programs, a moment later\n", m.used / 1073741824., m.total / 1073741824.);
-    return text;
+    return card_line(m.total, m.free, m.used);
 }
 
 bool is_log(const fs::path& file) { return file.extension() == ".txt" && file.filename().native().size() > 18; }
@@ -666,6 +664,14 @@ bool runs(DWORD process) {
 }
 
 }  // namespace
+
+std::string card_line(std::uint64_t total, std::uint64_t free, std::uint64_t used) {   // a card that was just lost has told a use below zero, 2^64 in this number
+    if (used > total && free <= total) used = total - free;
+    if (!total || used > total) return "Card:     it gave no number for its memory, a moment later\n";
+    char text[120];
+    std::snprintf(text, sizeof text, "Card:     %.1f of %.1f GB in use by all programs, a moment later\n", used / 1073741824., total / 1073741824.);
+    return text;
+}
 
 std::optional<fs::path> reader() {
     int count = 0;
