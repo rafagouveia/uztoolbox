@@ -509,14 +509,19 @@ int Model::start_clip() const {
     return clips.empty() ? -1 : at == clips.end() ? 0 : static_cast<int>(at - clips.begin());
 }
 
-void pose_nodes(const Model& model, int clip, float time, std::vector<XMFLOAT4X4>& world) {
-    std::vector<Pose> local(model.nodes.size());
+void pose_local(const Model& model, int clip, float time, std::vector<Pose>& local) {
+    local.resize(model.nodes.size());
     for (std::size_t i = 0; i < local.size(); ++i) local[i] = model.nodes[i].rest;
     if (clip >= 0)
         for (const auto& c : model.clips[clip].channels) {
             auto& p = local[c.node];
             sample(model.keys, c, time, c.path == Path::Translation ? &p.t.x : c.path == Path::Rotation ? &p.r.x : &p.s.x);
         }
+}
+
+void pose_nodes(const Model& model, int clip, float time, std::vector<XMFLOAT4X4>& world) {
+    std::vector<Pose> local;
+    pose_local(model, clip, time, local);
     world.resize(local.size());
     for (std::size_t i = 0; i < local.size(); ++i) {   // glTF column-major storage is DirectXMath row-vector storage
         const auto& p = local[i];

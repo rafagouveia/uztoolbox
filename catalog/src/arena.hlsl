@@ -184,6 +184,59 @@ float4 PSBody(Body i) : SV_Target {
     return float4(far_away(out_, i.place), 1);
 }
 
+// ---- another figure: a horse with its tack and its hair
+
+cbuffer Part : BLOCK(1) {
+    float4 tint;
+    float cutoff, strands, metal, roughness;
+    float has_normal, has_orm;
+    float2 spare_;
+};
+struct Cast { float4 at : SV_Position; float2 uv : UV; };
+Cast VSFigureShadow(float3 place : PLACE, float4 normal : NORMAL, float2 uv : UV, uint4 b : BONES, float4 w : WEIGHTS) {
+    Cast o;
+    o.at = VSBodyShadow(place, normal, uv, b, w);
+    o.uv = uv;
+    return o;
+}
+void PSFigureShadow(Cast i) { clip(colour_map.Sample(smooth_repeat, i.uv).a * tint.a - max(cutoff, .01)); }
+
+// Hair is torn at each of the four samples of a pixel by itself, as PSCloth of shaders.hlsl: tested once a pixel, the thin end of a tail falls into loose dots.
+struct Torn { float4 color : SV_Target; uint seen : SV_Coverage; };
+Torn PSFigure(Body i) {
+    Torn o;
+    float2 across = ddx(i.uv) * .5, down = ddy(i.uv) * .5;
+    float whole = tint.a * (1 + max(0, colour_map.CalculateLevelOfDetail(smooth_repeat, i.uv) - 1) * .22);
+    o.seen = cutoff > 0 ? 0 : 15;
+    [unroll] for (uint k = 0; k < 4; ++k) if (cutoff > 0 && colour_map.SampleGrad(smooth_repeat, EvaluateAttributeAtSample(i.uv, k), across, down).a * whole > cutoff) o.seen |= 1u << k;
+    if (!o.seen) discard;
+    float4 seen = colour_map.Sample(smooth_repeat, i.uv) * tint;
+    float3 flat_ = normalize(i.normal), v = normalize(eye - i.place);
+    if (dot(flat_, v) < 0 && cutoff > 0) flat_ = -flat_;
+    float3 px = ddx(i.place), py = ddy(i.place);
+    float2 ux = ddx(i.uv), uy = ddy(i.uv);
+    float3 a = cross(py, flat_), b = cross(flat_, px);
+    float3 t = a * ux.x + b * uy.x, s = a * ux.y + b * uy.y;
+    float scale = rsqrt(max(max(dot(t, t), dot(s, s)), 1e-20));
+    float2 xy = (normal_map.Sample(smooth_repeat, i.uv).xy * 2 - 1) * has_normal;
+    xy.y *= -normal_way;                                                   // these maps have green up
+    float3 m = float3(xy, sqrt(saturate(1 - dot(xy, xy))));
+    float3 n = normalize(t * scale * m.x + s * scale * m.y + flat_ * m.z);
+    float3 orm = lerp(float3(1, 1, 1), orm_map.Sample(smooth_repeat, i.uv).rgb, has_orm) * float3(1, roughness, metal);
+    float rough = clamp(orm.g, strands > .5 ? .55 : .12, 1), closed = orm.r;
+    float3 f0 = lerp(float3(.04, .04, .04), seen.rgb, orm.b), colour = seen.rgb * (1 - orm.b);
+    float light = shade(i.place, flat_, i.at.xy);
+    float3 key = sun_light() * light;
+    float nl = lerp(saturate(dot(n, sun)), saturate(dot(n, sun) * .6 + .4), strands);   // light goes round and through a lock
+    float3 everywhere = PI * sky_light(n) * closed;
+    float3 out_ = colour / PI * (key * nl + everywhere * lerp(float3(1, 1, 1), colour, .25)) + key * shine(n, v, sun, rough, f0) * closed * lerp(1, .5, strands);
+    float3 r = reflect(-v, n);
+    float grazing = pow(1 - saturate(dot(n, v)), 5);
+    out_ += lerp(sky(r), sky_light(r), rough) * (f0 + (1 - rough) * .6 * grazing) * closed * (1 - strands);
+    o.color = float4(far_away(out_, i.place), 1);
+    return o;
+}
+
 // ---- the whole picture
 
 struct Whole { float4 at : SV_Position; float2 uv : UV; };

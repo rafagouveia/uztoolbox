@@ -68,10 +68,59 @@ std::vector<MovesRoom::Stamp> MovesRoom::stamps() const {
     return out;
 }
 
+namespace {
+template <class Stamp> std::vector<Stamp> stamps_of_figure(const std::filesystem::path& folder, const std::string& name) {
+    std::vector<Stamp> out;
+    for (const char* end : {".glb", ".json"}) {
+        std::error_code no_time, no_size;
+        auto file = folder / "Play" / (name + end);
+        const auto time = std::filesystem::last_write_time(file, no_time);
+        const auto size = std::filesystem::file_size(file, no_size);
+        if (no_time || no_size) return {};
+        out.push_back({std::move(file), time, size});
+    }
+    return out;
+}
+}  // namespace
+
+bool MovesRoom::watch_figures() {
+    for (const auto& name : game_->asked()) {
+        auto& f = figures_[name];
+        auto seen = stamps_of_figure<Stamp>(folder_, name);
+        if (seen != f.seen) { f.seen = std::move(seen); continue; }   // it may still be written: the next look tells
+        if (seen.empty() || seen == f.tried) continue;
+        f.tried = std::move(seen);
+        read_figure(name);
+        return true;
+    }
+    return false;
+}
+
+void MovesRoom::read_figure(const std::string& name) {
+    reading_ = true;
+    worker_->post([this, file = folder_ / "Play" / (name + ".glb"), name]() -> Worker::Apply {
+        auto got = std::make_shared<FigureFile>();
+        std::string failed;
+        try { *got = load_figure(file); } catch (const std::exception& e) { failed = e.what(); }
+        return [this, got, failed, name] {
+            reading_ = false;
+            std::string why = failed;
+            if (why.empty()) try { take_figure(*got); } catch (const std::exception& e) { why = e.what(); }
+            if (!why.empty()) refused_ = name + " was refused: " + why;
+        };
+    });
+}
+
+void MovesRoom::take_figure(FigureFile& got) {
+    arena_->set_figure(got.model->name, got.mesh, got.model->bones.size());
+    game_->set_figure(got.model);
+}
+
 bool MovesRoom::watch() {
     const auto now = GetTickCount64();
     if (!worker_ || reading_ || now < next_look_) return false;
     next_look_ = now + 500;
+    if (ready() && watch_figures()) return false;
     auto seen = stamps();
     if (seen != seen_) { seen_ = std::move(seen); return false; }   // it may still be written: the next look tells
     if (ready() && seen == read_) return !std::exchange(refused_, {}).empty();
@@ -116,6 +165,7 @@ void MovesRoom::take_over(Loaded& got) {
     if (got.body) {
         arena = std::make_unique<Arena>(*renderer_);
         arena->set_body(next.skeleton, next.body, got.maps);
+        if (arena_) arena->take_figures(*arena_);
     }
     next.body = {};   // it is on the card now
     if (!ready()) {
@@ -157,6 +207,8 @@ void MovesRoom::show_clip(const std::string& id, float seconds, bool on_its_way)
     at_ = seconds * kMotionRate;
     playing_ = false;
 }
+
+constexpr const char* kRiding = "world_riding";   // the ground with the horse, Play/world_riding.lua
 
 void MovesRoom::show_game() { mode_ = Mode::Game; }
 
@@ -341,7 +393,9 @@ void MovesRoom::game_scene(int width, int height) {
     places_ = game_->places();
     root_ = game_->at();
     skin(library_->skeleton, places_, game_->turns(), skin_);
-    picture_ = arena_->draw({eye_, root_, false}, skin_, width, height);
+    std::vector<Arena::Shown> figures;
+    for (auto& [name, figure] : game_->figures()) if (figure.placed()) figures.push_back({name, &figure.matrices()});
+    picture_ = arena_->draw({eye_, root_, false, true, std::move(figures)}, skin_, width, height);
 }
 
 void MovesRoom::overlay(const Eye& eye, ImVec2 lo, ImVec2 hi) {
@@ -433,6 +487,11 @@ void MovesRoom::middle(ImVec2 at, ImVec2 size, float bar) {
     if (!refused_.empty()) say(refused_, lo.y + px(20), kWarn);
     if (mode_ == Mode::Game) {
         if (refused_.empty() && !game_->error().empty()) say(game_->error(), lo.y + px(20), kWarn);
+        if (const auto keys = game_->help(); game_->ground() == kRiding && !keys.empty()) {   // a ride has more keys than one guesses: they stay on the picture
+            const auto wide = ImGui::CalcTextSize(keys.c_str());
+            draw->AddRectFilled({lo.x + px(12), lo.y + px(12)}, {lo.x + px(32) + wide.x, lo.y + px(28) + wide.y}, IM_COL32(20, 20, 22, 190), px(5));
+            draw->AddText({lo.x + px(22), lo.y + px(20)}, kText, keys.c_str());
+        }
         if (!held_ && window_) say("Click to play.  Esc gives the mouse back.", hi.y - px(52), kText);
     }
     draw->PopClipRect();
@@ -445,8 +504,15 @@ void MovesRoom::toolbar(ImVec2 at, float width, float height) {
     column("moves toolbar", at, {width, height}, ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::SetCursorPosY(std::floor((height - ImGui::GetFrameHeight()) / 2));
     GetWindowDrawList()->AddLine({at.x, at.y + height - 1}, {at.x + width, at.y + height - 1}, kLine);
-    static const char* const modes[] = {"clip", "game"};
-    if (const int to = segments("mode", modes, 2, static_cast<int>(mode_)); to >= 0) { mode_ = static_cast<Mode>(to); if (mode_ == Mode::Clip) hold_mouse(false); }
+    static const char* const modes[] = {"clip", "game", "riding"};
+    const int mode = mode_ == Mode::Game && ready() && game_->ground() == kRiding ? 2 : static_cast<int>(mode_);
+    const auto grounds = ready() ? game_->grounds() : std::vector<std::string>{};
+    const bool rides = std::ranges::count(grounds, kRiding) > 0;
+    if (const int to = segments("mode", modes, rides ? 3 : 2, mode); to >= 0) {
+        mode_ = to ? Mode::Game : Mode::Clip;
+        if (mode_ == Mode::Clip) hold_mouse(false);
+        else if (ready() && to != mode && (to == 2 || game_->ground() == kRiding)) game_->set_ground(to == 2 ? kRiding : "world");
+    }
     ImGui::SameLine(0, px(18));
     if (mode_ == Mode::Clip) {
         static const char* const ways[] = {"in place", "root motion"};
@@ -637,6 +703,11 @@ void MovesRoom::data(ImVec2 at, ImVec2 size) {
 Picture MovesRoom::film(const std::string& keys, int count, int width, int height, std::string& report) {
     if (!ready()) throw std::runtime_error(status_);
     show_game();
+    for (const auto& name : std::set<std::string>(game_->asked()))
+        if (!game_->figures().contains(name) && std::filesystem::exists(folder_ / "Play" / (name + ".glb"))) {
+            auto got = load_figure(folder_ / "Play" / (name + ".glb"));
+            take_figure(got);
+        }
     if (!game_->error().empty()) throw std::runtime_error(game_->error());
     struct Part { Input input; float seconds, mouse; };
     std::vector<Part> parts;

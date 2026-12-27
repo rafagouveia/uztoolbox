@@ -476,6 +476,16 @@ void Animator::play(int first, int frames, bool loop, float at, float blend) {
     show();
 }
 
+void Animator::rebase(const Vec3& move, const Quat& turn) {
+    for (auto* p : {&source_, &before_}) { p->hip = turn * p->hip + move; p->turn[0] = turn * p->turn[0]; }
+    off_hip_ = turn * off_hip_;
+    off_hip_speed_ = turn * off_hip_speed_;
+    hip_speed_ = turn * hip_speed_;
+    off_[0] = turn * off_[0] * back(turn);
+    off_speed_[0] = turn * off_speed_[0];
+    show();
+}
+
 void Animator::show() {
     pose_.hip = source_.hip + off_hip_;
     for (int k = 0; k < kMoving; ++k) pose_.turn[k] = unit(off_[k] * source_.turn[k]);

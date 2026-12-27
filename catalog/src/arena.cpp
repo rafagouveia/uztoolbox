@@ -3,12 +3,15 @@
 
 #include "shaders/PSBehind.hpp"
 #include "shaders/PSBody.hpp"
+#include "shaders/PSFigure.hpp"
+#include "shaders/PSFigureShadow.hpp"
 #include "shaders/PSNear.hpp"
 #include "shaders/PSShow.hpp"
 #include "shaders/PSWorld.hpp"
 #include "shaders/VSAll.hpp"
 #include "shaders/VSBody.hpp"
 #include "shaders/VSBodyShadow.hpp"
+#include "shaders/VSFigureShadow.hpp"
 #include "shaders/VSWorld.hpp"
 #include "shaders/VSWorldShadow.hpp"
 
@@ -18,6 +21,8 @@ namespace catalog {
 namespace {
 
 constexpr int kShadow = 2048;
+struct ArenaPart { float tint[4]; float cutoff, strands, metal, rough; float has_normal, has_orm, spare[2]; };
+constexpr float kNearReachWide = 3.6f;   // with a horse in it
 constexpr float kNearReach = 2.6f, kFarReach = 34, kNear = .08f, kFar = 420;
 
 struct ArenaFrame {
@@ -33,6 +38,7 @@ static_assert(sizeof(ArenaFrame) % 16 == 0);
 
 XMVECTOR vec(const Vec3& v) { return XMVectorSet(v.x, v.y, v.z, 0); }
 
+constexpr gpu::Raster kOpen{.cullMode = gpu::RHICullMode::None};
 constexpr gpu::Raster kSolid{}, kCasting{.cullMode = gpu::RHICullMode::None, .depthBias = 40, .slopeScaledDepthBias = 2, .depthClip = false};
 constexpr gpu::Raster kWhole{.frontCounterClockwise = false};   // it goes round the other way than the blocks
 constexpr gpu::Depth kNearest{.depthFunc = gpu::RHICompareFunc::Less}, kLast{.depthWrite = false}, kNone{.depthEnable = false, .depthWrite = false};
@@ -60,6 +66,7 @@ Arena::Arena(Renderer& renderer) : renderer_(&renderer) {
     auto* d = renderer.device();
 #define SHADER(kind, member, name) member = d->shader(shader_##name, uz::RHIShaderStages::kind, #name)
     SHADER(Vertex, vs_world_, VSWorld); SHADER(Vertex, vs_world_shadow_, VSWorldShadow); SHADER(Vertex, vs_body_, VSBody); SHADER(Vertex, vs_body_shadow_, VSBodyShadow); SHADER(Vertex, vs_all_, VSAll);
+    SHADER(Vertex, vs_figure_shadow_, VSFigureShadow); SHADER(Pixel, ps_figure_shadow_, PSFigureShadow); SHADER(Pixel, ps_figure_, PSFigure);
     SHADER(Pixel, ps_world_, PSWorld); SHADER(Pixel, ps_body_, PSBody); SHADER(Pixel, ps_behind_, PSBehind); SHADER(Pixel, ps_near_, PSNear); SHADER(Pixel, ps_show_, PSShow);
 #undef SHADER
     static_assert(sizeof(BodyMesh::Vertex) == 36 && sizeof(Blockout::Vertex) == 36);
@@ -85,6 +92,19 @@ void Arena::set_body(const Skeleton& skeleton, const BodyMesh& body, const std::
     colour_ = renderer_->upload(maps.at("colour"), Texel::Color, true);
     normal_ = renderer_->upload(maps.at("normal"), Texel::Normal, true);
     orm_ = renderer_->upload(maps.at("orm"), Texel::Data, true);
+}
+
+void Arena::set_figure(const std::string& name, const FigureMesh& mesh, std::size_t bones) {
+    auto* d = renderer_->device();
+    OnCard f;
+    f.vertices = d->buffer(mesh.vertices.size() * sizeof(BodyMesh::Vertex), uz::RHIBufferUsage::VertexBuffer, mesh.vertices.data());
+    f.indices = d->buffer(mesh.indices.size() * 4, uz::RHIBufferUsage::IndexBuffer, mesh.indices.data());
+    f.bones = d->written(bones * sizeof(Matrix34), uz::RHIBufferUsage::StructuredBuffer, sizeof(Matrix34));
+    f.bones_view = d->view(f.bones);
+    for (const auto& image : mesh.images) f.maps.push_back(renderer_->upload(image.picture, image.texel, true));
+    f.parts = mesh.parts;
+    if (!part_) part_ = d->constants(sizeof(ArenaPart));
+    figures_[name] = std::move(f);
 }
 
 void Arena::set_world(const Blockout& world) {
@@ -148,7 +168,8 @@ gpu::View* Arena::draw(const Shot& shot, const std::vector<Matrix34>& bones, int
         at.y = std::floor(at.y / texel) * texel;
         return turn * XMMatrixTranslation(-at.x, -at.y, -at.z) * XMMatrixOrthographicRH(reach * 2, reach * 2, -reach * 1.5f - 4, reach * 1.5f + 4);
     };
-    XMStoreFloat4x4(&f.sun_near, light(kNearReach));
+    const float near_reach = shot.figures.empty() ? kNearReach : kNearReachWide;
+    XMStoreFloat4x4(&f.sun_near, light(near_reach));
     XMStoreFloat4x4(&f.sun_far, light(kFarReach));
     f.eye = shot.eye.at;
     f.stage = shot.stage ? 1.f : 0.f;
@@ -157,7 +178,7 @@ gpu::View* Arena::draw(const Shot& shot, const std::vector<Matrix34>& bones, int
     f.up = {b.up.x, b.up.y, b.up.z, tall};
     f.ahead = {b.ahead.x, b.ahead.y, b.ahead.z, 0};
     f.size = {static_cast<float>(width), static_cast<float>(height)};
-    f.near_reach = kNearReach; f.far_reach = kFarReach;
+    f.near_reach = near_reach; f.far_reach = kFarReach;
     f.focus = shot.focus;
     f.near_plane = kNear; f.far_plane = kFar;
     f.normal_way = 1; f.ao_reach = .5f;
@@ -168,6 +189,8 @@ gpu::View* Arena::draw(const Shot& shot, const std::vector<Matrix34>& bones, int
     c->resources(0, {bones_view_});
     c->topology(gpu::Topology::TriangleList);
     constexpr unsigned stride = 36;
+    for (const auto& s : shot.figures)
+        if (const auto it = figures_.find(s.name); it != figures_.end()) c->write(it->second.bones, s.bones->data(), s.bones->size() * sizeof(Matrix34));
     const auto draw_world = [&](gpu::Shader* vs) {
         c->layout(world_layout_);
         c->vertices(world_vertices_, stride);
@@ -183,6 +206,33 @@ gpu::View* Arena::draw(const Shot& shot, const std::vector<Matrix34>& bones, int
         c->vertex_shader(vs);
         c->draw_indexed(body_count_, 1, 0, 0);
     };
+    const auto draw_figures = [&](bool shadow) {   // after it the shaders, the maps and the bones have to be bound again
+        for (const auto& s : shot.figures) {
+            const auto it = figures_.find(s.name);
+            if (it == figures_.end()) continue;
+            const auto& card = it->second;
+            c->layout(body_layout_);
+            c->vertices(card.vertices, stride);
+            c->indices(card.indices);
+            c->resources(0, {card.bones_view});
+            c->constants(1, {part_});
+            c->vertex_shader(shadow ? vs_figure_shadow_ : vs_body_);
+            for (const auto& p : card.parts) {
+                const auto map = [&](int i) -> gpu::View* { return i >= 0 ? static_cast<gpu::View*>(card.maps[i].view) : nullptr; };
+                ArenaPart set{{p.tint[0], p.tint[1], p.tint[2], p.tint[3]}, p.cutoff, p.strands, p.metal, p.rough, p.normal >= 0 ? 1.f : 0.f, p.orm >= 0 ? 1.f : 0.f, {}};
+                c->write(part_, &set, sizeof set);
+                gpu::View* const maps[] = {p.colour >= 0 ? map(p.colour) : static_cast<gpu::View*>(colour_.view), p.normal >= 0 ? map(p.normal) : static_cast<gpu::View*>(normal_.view),
+                                           p.orm >= 0 ? map(p.orm) : static_cast<gpu::View*>(orm_.view)};
+                c->resources(1, maps);
+                c->pixel_shader(shadow ? p.cutoff > 0 ? static_cast<gpu::Shader*>(ps_figure_shadow_) : nullptr : static_cast<gpu::Shader*>(ps_figure_));
+                if (!shadow) c->raster(p.two_sided ? kOpen : kSolid);
+                c->draw_indexed(p.count, 1, p.first, 0);
+            }
+        }
+        if (shot.figures.empty()) return;
+        c->resources(0, {bones_view_});
+        if (shadow) c->pixel_shader(nullptr); else c->raster(kSolid);
+    };
 
     c->viewport(kShadow, kShadow);
     c->raster(kCasting);
@@ -194,6 +244,7 @@ gpu::View* Arena::draw(const Shot& shot, const std::vector<Matrix34>& bones, int
         c->clear_depth(shadow_to_[i]);
         draw_world(vs_world_shadow_);
         draw_body(vs_body_shadow_);
+        draw_figures(true);
     }
 
     renderer_->lap("shadows");
@@ -202,6 +253,8 @@ gpu::View* Arena::draw(const Shot& shot, const std::vector<Matrix34>& bones, int
     c->targets(light_.rtv, depth_to_);
     c->clear_depth(depth_to_);
     gpu::View* const maps[] = {colour_.view, normal_.view, orm_.view, shadow_view_};
+    c->resources(1, maps);
+    draw_figures(false);
     c->resources(1, maps);
     c->pixel_shader(ps_body_);
     draw_body(vs_body_);

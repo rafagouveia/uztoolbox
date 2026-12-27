@@ -193,6 +193,7 @@ std::vector<Seen> views_of(const std::string& list, const Photo& scene);
 std::vector<DirectX::XMFLOAT3> walked_on(const Model& scene);
 std::optional<float> height_at(const std::vector<DirectX::XMFLOAT3>& corners, float x, float z);
 
+void pose_local(const Model& model, int clip, float time, std::vector<Pose>& local);   // each node as it lies in its parent
 // World matrices of the nodes at a clip's time (clip -1: at rest), then the skinning palette as rows of 3x4 matrices.
 void pose_nodes(const Model& model, int clip, float time, std::vector<DirectX::XMFLOAT4X4>& world);
 void palette(const Model& model, const std::vector<DirectX::XMFLOAT4X4>& world, std::vector<DirectX::XMFLOAT3X4>& bones);

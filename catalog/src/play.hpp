@@ -2,6 +2,7 @@
 // camera, when to look for another pose); here is what it calls. A script that is saved takes over at once; one that cannot be read leaves the last good one at work.
 #pragma once
 #include "blockout.hpp"
+#include "figure.hpp"
 #include "motion.hpp"
 
 #include <array>
@@ -46,6 +47,9 @@ public:
     const std::string& ground() const { return ground_; }
     void set_ground(const std::string& name);  // and starts there
     void restart();
+    const std::set<std::string>& asked() const { return asked_; }   // the figures that a script wants: Play/<name>.glb
+    void set_figure(std::shared_ptr<const FigureModel> model);      // here it is, or a new version of it
+    std::map<std::string, Figure>& figures() { return figures_; }
     void tick(const Input& input, float seconds);      // one picture further; a long one in parts
 
     const std::string& error() const { return error_; }
@@ -103,6 +107,10 @@ private:
     std::vector<std::pair<std::string, std::string>> facts_;
     const Input* input_ = nullptr;
     std::set<std::string> down_before_;
+    std::set<std::string> asked_;
+    std::map<std::string, Figure> figures_;
+    struct Ride { Figure* figure = nullptr; int clip = 0, node = 0; float at = 0, hold = 1; } ride_;   // said anew in every picture
+    struct Seat { int clip = -1; float at = 0; Vec3 was, speed, off, off_speed; Quat had; Vec3 turn, turn_speed, spin; } seat_;   // the saddle of the clip, and what is left of the one before
     bool stopped_ = false;                     // by a mistake while it ran, until it is saved again
     double lua_ms_ = 0;
 };

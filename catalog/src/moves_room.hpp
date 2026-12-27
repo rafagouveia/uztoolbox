@@ -52,6 +52,9 @@ private:
     std::vector<Stamp> stamps() const;         // of the clips, the body and its maps
     void read();                               // all of it, on the thread of the files
     void take_over(Loaded& got);
+    bool watch_figures();                      // true: one of them is being read
+    void read_figure(const std::string& name);
+    void take_figure(FigureFile& got);
     enum class Mode { Clip, Game };
     void choose(const ClipInfo& clip);
     void clip_scene(int width, int height);
@@ -73,6 +76,8 @@ private:
     float scale_ = 1;
     std::string status_, wanted_;              // wanted: the clip to play once everything is read
     Worker* worker_ = nullptr;
+    struct Watched { std::vector<Stamp> seen, tried; };
+    std::map<std::string, Watched> figures_;   // of the figures that the scripts asked for
     bool reading_ = false;
     int tries_ = 0;                            // of the same files that were refused
     ULONGLONG next_look_ = 0;
