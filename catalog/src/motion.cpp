@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -75,30 +76,48 @@ void read_body(const std::filesystem::path& file, Skeleton& s, BodyMesh& mesh) {
     for (const auto& v : mesh.vertices) for (const auto bone : v.bones) if (bone >= n) throw std::runtime_error("body.bin: a vertex without its bone");
 }
 
+}  // namespace
+
 void read_moves(const std::filesystem::path& file, Moves& m) {
+    const auto name = file.filename().string();
+    const auto wrong = [&](const std::string& why) { return std::runtime_error(name + ' ' + why); };
     const auto b = bytes_of(file);
-    if (b.size() < 16 || std::memcmp(b.data(), "UZMV", 4) || number<std::uint32_t>(b, 4) != 2) throw std::runtime_error("moves.bin is not a set of animations of version 2");
+    if (b.size() < 16 || std::memcmp(b.data(), "UZMV", 4) || number<std::uint32_t>(b, 4) != 2) throw wrong("is not a set of animations of version 2");
     const auto text = number<std::uint32_t>(b, 8), frames = number<std::uint32_t>(b, 12);
-    if (text > b.size() - 16) throw std::runtime_error("moves.bin ends too early");
-    const auto j = Json::parse(b.begin() + 16, b.begin() + 16 + text);
-    m.frames = static_cast<int>(frames);
-    take_all(b, take_all(b, 16 + text, m.head_, frames), m.turns_, frames);
-    const auto inside = [&](int first, int count) { if (first < 0 || count < 2 || first > m.frames - count) throw std::runtime_error("moves.bin: a clip without its frames"); };
-    for (const auto& c : j.at("clips")) {
-        ClipInfo i;
-        i.id = c.at("id"); i.title = c.at("title"); i.take = c.at("take"); i.source = c.at("source"); i.path = c.at("path").get<std::vector<std::string>>();
-        i.loop = c.at("loop"); i.first = c.at("first"); i.frames = c.at("frames");
-        i.speed = c.at("speed"); i.way = c.at("way"); i.turn = c.at("turn"); i.slip = c.at("slip_cm_s");
-        inside(i.first, i.frames);
-        m.clips.push_back(std::move(i));
-    }
-    for (const auto& s : j.at("matching")) {
-        m.spans.push_back({s.at("group"), s.at("take"), s.at("first"), s.at("frames")});
-        inside(m.spans.back().first, m.spans.back().frames);
-    }
-    m.credit = j.at("credit").get<std::map<std::string, std::string>>();
+    if (text > b.size() - 16) throw wrong("ends too early");
+    const int before = m.frames;
+    std::vector<Moves::Head> heads;
+    std::vector<Moves::Turns> turns;
+    if ((b.size() - 16 - text) / (sizeof(Moves::Head) + sizeof(Moves::Turns)) < frames) throw wrong("ends too early");
+    take_all(b, take_all(b, 16 + text, heads, frames), turns, frames);
+    m.head_.insert(m.head_.end(), heads.begin(), heads.end());
+    m.turns_.insert(m.turns_.end(), turns.begin(), turns.end());
+    m.frames += static_cast<int>(frames);
+    const auto inside = [&](int first, int count) { if (first < before || count < 2 || first > m.frames - count) throw wrong("has a clip without its frames"); };
+    try {
+        const auto j = Json::parse(b.begin() + 16, b.begin() + 16 + text);
+        for (const auto& c : j.at("clips")) {
+            ClipInfo i;
+            i.id = c.at("id"); i.title = c.at("title"); i.take = c.at("take"); i.source = c.at("source"); i.path = c.at("path").get<std::vector<std::string>>();
+            i.loop = c.at("loop"); i.first = before + c.at("first").get<int>(); i.frames = c.at("frames");
+            i.speed = c.at("speed"); i.way = c.at("way"); i.turn = c.at("turn"); i.slip = c.at("slip_cm_s");
+            inside(i.first, i.frames);
+            if (i.id.empty() || i.path.empty()) throw wrong("has a clip without a name or a category");
+            if (m.clip(i.id)) throw wrong("has a second clip called " + i.id);
+            if (i.path.size() == 1) i.path.push_back(i.path[0]);
+            if (const auto marks = c.find("marks"); marks != c.end()) for (const auto& [mark, at] : marks->items()) if (at.is_number()) i.marks.emplace_back(mark, at.get<float>());
+            i.all = c.dump();
+            m.clips.push_back(std::move(i));
+        }
+        for (const auto& s : j.value("matching", Json::array())) {
+            m.spans.push_back({s.at("group"), s.at("take"), before + s.at("first").get<int>(), s.at("frames")});
+            inside(m.spans.back().first, m.spans.back().frames);
+        }
+        m.credit.merge(j.value("credit", std::map<std::string, std::string>{}));
+    } catch (const Json::exception& e) { throw wrong(std::string("cannot be read: ") + e.what()); }
 }
 
+namespace {
 struct Leg { int thigh, calf, foot, ball; };
 constexpr float kReach = .9995f, kSoft = .012f;   // of the length of a leg: as far as it goes, and where it begins to brake
 
@@ -116,10 +135,28 @@ int Skeleton::bone(const std::string& name) const {
     throw std::runtime_error("no bone called " + name);
 }
 
+std::vector<std::filesystem::path> move_files(const std::filesystem::path& folder) {
+    const auto main = folder / "Pack/moves.bin";
+    std::vector<std::filesystem::path> out;
+    std::error_code none;
+    for (std::filesystem::directory_iterator it(folder, none), end; !none && it != end; it.increment(none)) {
+        std::error_code inner;
+        if (!it->is_directory(inner) || it->path().filename() == "Project" || it->path().filename() == "Temp" || it->path().filename() == "Sources") continue;
+        for (std::filesystem::directory_iterator file(it->path(), inner), last; !inner && file != last; file.increment(inner))
+            if (file->path().extension() == ".bin" && file->path().filename() != "body.bin" && file->path() != main) out.push_back(file->path());
+    }
+    std::sort(out.begin(), out.end());
+    out.insert(out.begin(), main);
+    return out;
+}
+
 Library3 load_moves(const std::filesystem::path& folder) {
     Library3 out;
-    read_body(folder / "Pack/body.bin", out.skeleton, out.body);
-    read_moves(folder / "Pack/moves.bin", out.moves);
+    try { read_body(folder / "Pack/body.bin", out.skeleton, out.body); }
+    catch (const Json::exception& e) { throw std::runtime_error(std::string("body.bin cannot be read: ") + e.what()); }
+    for (const char* kind : {"colour", "normal", "orm"}) if (!out.body.maps.contains(kind)) throw std::runtime_error(std::string("body.bin names no map ") + kind);
+    for (const auto& file : move_files(folder)) read_moves(file, out.moves);
+    if (out.moves.clips.empty()) throw std::runtime_error("moves.bin has no clip");
     out.moves.prepare(out.skeleton);
     return out;
 }
@@ -302,6 +339,26 @@ Moves::Found Moves::search(const Wanted& wanted, int current, float stay) const 
 
 // ---- the body in the world
 
+void lay_over(const Skeleton& s, int from, const BodyPose& over, float weight, BodyPose& pose) {
+    const std::size_t n = s.names.size();
+    std::vector<char> below(n, 0);
+    const auto borne = [&](const BodyPose& p) {   // the turn of what the first bone hangs on, seen from the root
+        Quat all{0, 0, 0, 1};
+        for (int b = s.parent[from]; b > 0; b = s.parent[b]) all = (s.moving_at[b] >= 0 ? p.turn[s.moving_at[b]] : s.turn[b]) * all;
+        return all;
+    };
+    const bool of_hips = s.parent[from] >= 0 && s.moving_at[s.parent[from]] == 0;
+    const Quat onto = of_hips ? back(borne(pose)) * borne(over) : Quat{0, 0, 0, 1};
+    for (std::size_t i = static_cast<std::size_t>(from); i < n; ++i) {
+        below[i] = static_cast<int>(i) == from || (s.parent[i] >= 0 && below[s.parent[i]]);
+        const int k = s.moving_at[i];
+        if (!below[i] || k < 0) continue;
+        pose.turn[k] = mix(pose.turn[k], static_cast<int>(i) == from ? onto * over.turn[k] : over.turn[k], weight);
+    }
+    for (int k = 0; k < 2; ++k)
+        if (below[s.bone(k ? "hand_r" : "hand_l")]) pose.curl[k] += (over.curl[k] - pose.curl[k]) * weight;
+}
+
 void stand_body(const Skeleton& s, const Vec3& at, const Quat& look, const BodyPose& pose, Joints& places, Turned& turns) {
     const std::size_t n = s.names.size();
     places.resize(n);
@@ -388,10 +445,11 @@ Root Animator::travelled(float from, float to) const {
 int Animator::frame() const { return frames_ ? first_ + (loop_ ? static_cast<int>(at_ + .5f) % frames_ : std::min(static_cast<int>(at_ + .5f), frames_ - 1)) : -1; }
 
 void Animator::play(int first, int frames, bool loop, float at, float blend) {
-    const bool first_time = !playing();
+    const bool first_time = !std::exchange(shown_, true);
     const BodyPose old = source_, old_before = before_;
     first_ = first; frames_ = frames; loop_ = loop;
     at_ = loop ? std::fmod(std::max(at, 0.f), static_cast<float>(frames)) : std::clamp(at, 0.f, frames - 1.f);
+    from_ = to_ = at_;
     blend_ = blend;
     sample(at_, source_, before_);
     if (!first_time) {   // what was shown minus what comes, in place and in speed
@@ -419,6 +477,9 @@ Root Animator::step(float dt, float rate) {
     if (!playing()) return {};
     const float to = at_ + dt * rate * kMotionRate, end = loop_ ? to : std::min(to, frames_ - 1.f);
     const Root way = travelled(at_, end);
+    from_ = at_;
+    to_ = !loop_ && end >= frames_ - 1.f ? frames_ + 1.f : end;   // the last frame of what ends counts as gone over
+    if (!loop_ && at_ >= frames_ - 1.f) from_ = to_;               // once
     at_ = loop_ ? std::fmod(end, static_cast<float>(frames_)) : end;
     const Vec3 hip = pose_.hip;
     sample(at_, source_, before_);

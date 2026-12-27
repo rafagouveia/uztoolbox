@@ -17,6 +17,10 @@ public:
     MovesRoom(Renderer& renderer, std::filesystem::path folder, HWND window);   // Races/Animations; window null: windowless
     ~MovesRoom();
     void load(Worker& worker);                 // the files, once; until then a line says so
+    bool watch();                              // takes over files that changed since, read beside the running picture; true: there is something new to draw
+    ULONGLONG next_look() const { return next_look_; }
+    const std::string& refused() const { return refused_; }   // why the newest files are not in use
+    static inline std::filesystem::path instead;   // for the checks: this folder in place of Races/Animations
     bool ready() const { return library_ != nullptr; }
     const std::string& status() const { return status_; }
 
@@ -33,6 +37,7 @@ public:
     // ---- for the checks without a window
     void show_clip(const std::string& id, float seconds, bool on_its_way);
     void show_game();
+    void set_ground(const std::string& name);
     void set_value(const std::string& name, double value);   // one of the game; of a choice: its number
     void turn_eye(float yaw, float pitch, float away) { yaw_ = yaw; pitch_ = pitch; away_ = away; }
     void draw_clip(int width, int height) { yaw_ += .01f; clip_scene(width, height); }   // the clip alone, without the controls, from a little further round every time
@@ -43,6 +48,10 @@ public:
 
 private:
     struct Loaded;
+    struct Stamp { std::filesystem::path file; std::filesystem::file_time_type time; std::uintmax_t size = 0; bool operator==(const Stamp&) const = default; };
+    std::vector<Stamp> stamps() const;         // of the clips, the body and its maps
+    void read();                               // all of it, on the thread of the files
+    void take_over(Loaded& got);
     enum class Mode { Clip, Game };
     void choose(const ClipInfo& clip);
     void clip_scene(int width, int height);
@@ -63,7 +72,14 @@ private:
     HWND window_;
     float scale_ = 1;
     std::string status_, wanted_;              // wanted: the clip to play once everything is read
-    bool asked_ = false;
+    Worker* worker_ = nullptr;
+    bool reading_ = false;
+    int tries_ = 0;                            // of the same files that were refused
+    ULONGLONG next_look_ = 0;
+    std::vector<Stamp> read_, seen_, not_taken_;   // in use; at the last look; refused
+    std::vector<std::string> maps_;            // the files of the body's maps
+    std::string refused_;
+    std::set<std::string> fresh_;              // the clips that came with the last change
     std::unique_ptr<Library3> library_;
     std::unique_ptr<Arena> arena_;
     std::unique_ptr<Game> game_;

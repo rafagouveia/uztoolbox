@@ -13,6 +13,8 @@
 //   UzCatalog --screenshot out.png --moves CLIP [--time S] [--root-motion] [--skeleton] [--eye yaw,pitch,metres] [--size]    the animations of the players: the program with that clip
 //   UzCatalog --screenshot out.png --moves game [--keys "w 1.5, w+d 1 90, - 1"] [--set stay=.1,looks=1] [--film N] [--size of one picture]   the game plays these keys (seconds; degrees a second of
 //                                                        the mouse): N pictures side by side, and what was measured; without --film the program as it looks at the end
+//             [--ground NAME: the game on Play/NAME.lua] [--animations FOLDER: in place of Races/Animations]
+//             [--live N: N pictures out-1.png ... two seconds apart, while files of that folder are swapped; with it what the program took over and refused]
 //   UzCatalog --screenshot out.png --effect FILE.uzvc [--effect-at x,y,z] [--effect-time s] [--model FILE] [--film N --every s]    no window: an effect of UzVFX, alone or on the model
 //   UzCatalog --screenshot out.png --ui [--click x,y [--soon N]] [--effect-time s] [--blocks list|work,below[=HEIGHT],details]    no window: the interface, after a click there (N frames after it, not waiting for what is read), with the effect that is open at that moment
 //             --blocks: only these blocks are open ("none": the model alone); [--at-work N] so many jobs are pretended; [--words "WORDS|NOTE"] as Pipeline/panel/show.py says them
@@ -67,7 +69,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"at-work", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut"},
+    static const std::set<std::string> valued{"at-work", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -132,6 +134,30 @@ double opened_ms = 0;   // from the order to open a model until its first pictur
 
 int bench_of(App& app, const Arguments& a, int width, int height, bool clocked, const std::function<void(int)>& draw);
 
+// The room as it runs in the window, for so many pictures, one every two seconds: files that change meanwhile are taken over. Prints the longest wait for a picture.
+int moves_live(App& app, MovesRoom& room, const Arguments& a, int width, int height) {
+    const auto out = std::filesystem::path(wide(a.get("screenshot")));
+    auto last = ticks();
+    double longest = 0;
+    const int count = std::stoi(a.get("live"));
+    for (int i = 1; i <= count; ++i) {
+        for (const auto from = ticks(); milliseconds(from) < 2000;) {
+            const double passed = milliseconds(last);
+            last = ticks();
+            app.poll();
+            room.advance(static_cast<float>(passed / 1000));
+            picture_of(app, width, height, 1);   // as the window draws: without waiting for what is still being read
+            longest = std::max(longest, milliseconds(last));
+        }
+        write_png(out.parent_path() / (out.stem().wstring() + L"-" + std::to_wstring(i) + L".png"), picture_of(app, width, height, 1));
+        std::printf("picture %d: %zu clips, longest %.0f ms%s%s\n", i, room.clips(), longest, room.refused().empty() ? "" : ", ", room.refused().c_str());
+        std::fflush(stdout);
+        longest = 0;
+        last = ticks();
+    }
+    return 0;
+}
+
 int moves_picture(App& app, const Arguments& a, int width, int height) {
     app.show_area(kAreas[1]);
     app.show_moves(true);
@@ -139,6 +165,12 @@ int moves_picture(App& app, const Arguments& a, int width, int height) {
     auto& room = app.moves();
     if (!room.ready()) throw std::runtime_error(room.status());
     room.show_bones(a.has("skeleton"));
+    if (a.has("ground")) room.set_ground(a.get("ground"));
+    if (a.has("live")) {
+        if (a.get("moves") == "game") room.show_game();
+        else room.start_with(a.get("moves"));
+        return moves_live(app, room, a, width, height);
+    }
     if (a.get("moves") == "game") {
         std::string report;
         std::istringstream values(a.get("set"));
@@ -181,6 +213,7 @@ int screenshot(App& app, const Arguments& a) {
     int width = 1200, height = 900;
     if (std::sscanf(a.get("size", "1200x900").c_str(), "%dx%d", &width, &height) != 2 || width < 16 || height < 16 || width > 8192 || height > 8192)
         throw std::runtime_error("--size is WIDTHxHEIGHT");
+    if (a.has("animations")) MovesRoom::instead = wide(a.get("animations"));
     if (a.has("moves")) return moves_picture(app, a, width, height);
     const auto begun = ticks();
     if (a.has("model") || !a.has("effect")) app.open(a.get("model"));

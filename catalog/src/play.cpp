@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -14,7 +15,6 @@
 namespace catalog {
 namespace {
 
-constexpr const char* kFiles[] = {"world.lua", "player.lua"};
 constexpr int kLongest = 20'000'000;   // steps of Lua in one call: more is a loop without an end
 
 double number_in(lua_State* L, int table, const char* name, double otherwise) {
@@ -38,6 +38,29 @@ float f(lua_State* L, int at) { return static_cast<float>(luaL_checknumber(L, at
 float f(lua_State* L, int at, double otherwise) { return static_cast<float>(luaL_optnumber(L, at, otherwise)); }
 
 std::string narrow(const std::filesystem::path& p) { const auto s = p.filename().u8string(); return {s.begin(), s.end()}; }
+
+void push_json(lua_State* L, const nlohmann::json& j) {   // lists count from 1
+    luaL_checkstack(L, 4, "too deep");
+    if (j.is_object()) {
+        lua_newtable(L);
+        for (const auto& [name, v] : j.items()) { push_json(L, v); lua_setfield(L, -2, name.c_str()); }
+    } else if (j.is_array()) {
+        lua_newtable(L);
+        lua_Integer i = 0;
+        for (const auto& v : j) { push_json(L, v); lua_rawseti(L, -2, ++i); }
+    } else if (j.is_string()) lua_pushstring(L, j.get_ref<const std::string&>().c_str());
+    else if (j.is_boolean()) lua_pushboolean(L, j.get<bool>());
+    else if (j.is_number_integer()) lua_pushinteger(L, j.get<lua_Integer>());
+    else if (j.is_number()) lua_pushnumber(L, j.get<double>());
+    else lua_pushnil(L);
+}
+
+std::string text_in(lua_State* L, int table, const char* name) {   // "" when it is not there
+    lua_getfield(L, table, name);
+    const std::string s = lua_isnil(L, -1) ? "" : luaL_checkstring(L, -1);
+    lua_pop(L, 1);
+    return s;
+}
 
 int explained(lua_State* L) {   // where it happened, in the words of Lua
     luaL_traceback(L, L, lua_tostring(L, 1), 1);
@@ -168,13 +191,74 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
     static int wrap(lua_State* L) { lua_pushnumber(L, wrapped(f(L, 1))); return 1; }
 
     // ---- the animation
-    static int play(lua_State* L) {   // anim.play("idle", {at = 0, blend = .1})
+    static const ClipInfo& clip_at(lua_State* L, int at) {
+        const auto* clip = of(L).moves_->clip(luaL_checkstring(L, at));
+        if (!clip) luaL_error(L, "no clip called '%s'", lua_tostring(L, at));
+        return *clip;
+    }
+    // anim.play("idle", {at = 0, blend = .1, speed = 1, part = "upper"}): without a part on the whole body, else on that bone and all below it, over what
+    // the body does; "upper" is from the waist up. On a part it goes on by itself and ends by itself when it is over.
+    static int play(lua_State* L) {
         auto& g = of(L);
-        const auto* clip = g.moves_->clip(luaL_checkstring(L, 1));
-        if (!clip) return luaL_error(L, "no clip called '%s'", lua_tostring(L, 1));
-        const bool more = lua_istable(L, 2);
-        g.animator_->play(clip->first, clip->frames, clip->loop, more ? static_cast<float>(number_in(L, 2, "at", 0)) * kMotionRate : 0, more ? static_cast<float>(number_in(L, 2, "blend", .1)) : .1f);
+        const auto& clip = clip_at(L, 1);
+        float at = 0, blend = .1f, speed = 1;
+        std::string part;
+        if (lua_istable(L, 2)) {
+            at = static_cast<float>(number_in(L, 2, "at", 0)) * kMotionRate;
+            blend = static_cast<float>(number_in(L, 2, "blend", .1));
+            speed = static_cast<float>(number_in(L, 2, "speed", 1));
+            part = text_in(L, 2, "part");
+        }
+        if (part.empty()) {
+            g.animator_->play(clip.first, clip.frames, clip.loop, at, blend);
+            g.rate_ = speed;
+            return 0;
+        }
+        const int bone = g.part(part);
+        if (bone < 0) return luaL_error(L, "no part of the body called '%s'", part.c_str());
+        auto it = std::find_if(g.layers_.begin(), g.layers_.end(), [&](const Game::Layer& l) { return l.bone == bone; });
+        if (it == g.layers_.end()) it = g.layers_.insert(it, Game::Layer{bone, Animator(*g.moves_)});
+        it->animator.play(clip.first, clip.frames, clip.loop, at, blend);
+        it->clip = clip.id;
+        it->goal = 1;
+        it->fade = std::max(blend, .001f);
+        it->rate = speed;
         return 0;
+    }
+    static int stop(lua_State* L) {   // anim.stop("upper", .2): the part does again what the body does; without a part: all of them
+        auto& g = of(L);
+        const std::string name = luaL_optstring(L, 1, "");
+        const int bone = name.empty() ? -1 : g.part(name);
+        for (auto& l : g.layers_) if (name.empty() || l.bone == bone) { l.goal = 0; l.fade = std::max(f(L, 2, .15), .001f); }
+        return 0;
+    }
+    static int has(lua_State* L) { lua_pushboolean(L, of(L).moves_->clip(luaL_checkstring(L, 1)) != nullptr); return 1; }
+    static int clips(lua_State* L) {   // the names of all clips
+        lua_newtable(L);
+        lua_Integer i = 0;
+        for (const auto& c : of(L).moves_->clips) { lua_pushstring(L, c.id.c_str()); lua_rawseti(L, -2, ++i); }
+        return 1;
+    }
+    static int info(lua_State* L) {   // all that is written about a clip, and its seconds
+        const auto& clip = clip_at(L, 1);
+        push_json(L, clip.all.empty() ? nlohmann::json::object() : nlohmann::json::parse(clip.all));
+        lua_pushnumber(L, clip.seconds());
+        lua_setfield(L, -2, "seconds");
+        return 1;
+    }
+    static int passed(lua_State* L) {   // anim.passed("hit"), anim.passed("hit", "upper"), anim.passed(.35): did the last step go over it
+        auto& g = of(L);
+        const auto* a = g.animator_of(luaL_optstring(L, 2, ""));
+        bool yes = false;
+        if (a && lua_type(L, 1) == LUA_TNUMBER) yes = a->passed(f(L, 1) * kMotionRate);
+        else if (a) {
+            const std::string mark = luaL_checkstring(L, 1);
+            for (const auto& c : g.moves_->clips)
+                if (c.first == a->span_first() && c.frames == a->span_frames())
+                    for (const auto& [name, at] : c.marks) yes = yes || (name == mark && a->passed(at * kMotionRate));
+        }
+        lua_pushboolean(L, yes);
+        return 1;
     }
     static int match(lua_State* L) {   // changed, cost = anim.match{way = {x, z, x, z, x, z}, look = {...}, weight = {...}, groups = {...}, stay = , blend = }
         auto& g = of(L);
@@ -212,27 +296,32 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
         if (changed) {
             const auto& s = g.moves_->spans[found.span];
             g.animator_->play(s.first, s.frames, false, static_cast<float>(found.frame - s.first), static_cast<float>(number_in(L, 1, "blend", .1)));
+            g.rate_ = 1;
         }
         lua_pushboolean(L, changed);
         lua_pushnumber(L, found.cost);
         return 2;
     }
     static int step(lua_State* L) {   // x, z, look = anim.step(dt, rate): the way of the root, seen from it
-        const Root r = of(L).animator_->step(f(L, 1), f(L, 2, 1));
+        const Root r = of(L).animator_->step(f(L, 1), f(L, 2, 1) * of(L).rate_);
         for (const float x : {r.x, r.z, r.look}) lua_pushnumber(L, x);
         return 3;
     }
-    static int now(lua_State* L) {
-        const auto& g = of(L);
-        const int frame = g.animator_->frame();
+    static int now(lua_State* L) {   // anim.now(), anim.now("upper"): what plays there; an empty table when nothing does
+        auto& g = of(L);
+        const std::string part = luaL_optstring(L, 1, "");
+        const auto* animator = g.animator_of(part);
+        const int frame = animator ? animator->frame() : -1;
         lua_newtable(L);
         if (frame < 0) return 1;
         const auto put = [&](const char* name, const std::string& text) { lua_pushstring(L, text.c_str()); lua_setfield(L, -2, name); };
         for (const auto& c : g.moves_->clips) if (frame >= c.first && frame < c.first + c.frames) { put("clip", c.id); put("take", c.id); }
         if (const int span = g.moves_->span_of(frame); span >= 0) { put("group", g.moves_->spans[span].group); put("take", g.moves_->spans[span].take); }
-        lua_pushnumber(L, g.animator_->at() / kMotionRate); lua_setfield(L, -2, "at");
-        lua_pushnumber(L, g.animator_->left()); lua_setfield(L, -2, "left");
-        for (int k = 0; k < 2; ++k) { lua_pushboolean(L, g.animator_->carries(k)); lua_setfield(L, -2, k ? "right" : "left_foot"); }
+        lua_pushnumber(L, animator->at() / kMotionRate); lua_setfield(L, -2, "at");
+        lua_pushnumber(L, animator->left()); lua_setfield(L, -2, "left");
+        lua_pushnumber(L, animator->span_frames() / kMotionRate); lua_setfield(L, -2, "seconds");
+        if (!part.empty()) for (const auto& l : g.layers_) if (&l.animator == animator) { lua_pushnumber(L, l.weight); lua_setfield(L, -2, "weight"); }
+        for (int k = 0; k < 2; ++k) { lua_pushboolean(L, animator->carries(k)); lua_setfield(L, -2, k ? "right" : "left_foot"); }
         return 1;
     }
 
@@ -245,10 +334,64 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
         lua_getfield(L, 1, "lock");
         if (!lua_isnil(L, -1)) t.lock = lua_toboolean(L, -1);
         lua_pop(L, 1);
+        lua_getfield(L, 1, "on");
+        if (!lua_isnil(L, -1)) of(L).feet_on_ = lua_toboolean(L, -1);
+        lua_pop(L, 1);
         t.radius = static_cast<float>(number_in(L, 1, "radius", t.radius));
         t.halflife = static_cast<float>(number_in(L, 1, "halflife", t.halflife));
         return 0;
     }
+    static int bone(lua_State* L) {   // x, y, z, qx, qy, qz, qw = body.bone("hand_r"): where it was in the last picture
+        const auto& g = of(L);
+        const char* name = luaL_checkstring(L, 1);
+        const auto it = std::find(g.skeleton_->names.begin(), g.skeleton_->names.end(), name);
+        if (it == g.skeleton_->names.end()) return luaL_error(L, "no bone called '%s'", name);
+        const auto i = static_cast<std::size_t>(it - g.skeleton_->names.begin());
+        const Vec3 p = i < g.places_.size() ? g.places_[i] : g.at_;
+        const Quat q = i < g.turns_.size() ? g.turns_[i] : Quat{0, 0, 0, 1};
+        for (const float x : {p.x, p.y, p.z, q.x, q.y, q.z, q.w}) lua_pushnumber(L, x);
+        return 7;
+    }
+
+    // ---- other files
+    static bool plain(const std::filesystem::path& p) {   // inside its folder
+        return p.is_relative() && !p.has_root_name() && std::none_of(p.begin(), p.end(), [](const auto& part) { return part == ".."; });
+    }
+    static int use(lua_State* L) {   // use("riding"): runs Play/riding.lua here, and gives what it returns
+        auto& g = of(L);
+        const std::string name = luaL_checkstring(L, 1);
+        const std::filesystem::path file = name + ".lua";
+        luaL_argcheck(L, plain(file), 1, "a file of the folder Play, without .lua");
+        bool good = false;
+        {
+            std::ifstream in(g.scripts_ / file, std::ios::binary);
+            const std::string text{std::istreambuf_iterator<char>(in), {}};
+            if (!in) lua_pushfstring(L, "%s.lua cannot be read", name.c_str());
+            else good = luaL_loadbufferx(L, text.data(), text.size(), ("@" + name + ".lua").c_str(), "t") == LUA_OK;
+        }
+        if (!good) return lua_error(L);
+        lua_call(L, 0, 1);
+        return 1;
+    }
+    static int data(lua_State* L) {   // data("Riding/riding.json"): a table; nil when the file is not there. A newer one starts the scripts again
+        auto& g = of(L);
+        const std::filesystem::path file = luaL_checkstring(L, 1);
+        luaL_argcheck(L, plain(file) && file.extension() == ".json", 1, "a .json below Races/Animations");
+        g.data_.insert(file);
+        std::string wrong;
+        {
+            std::ifstream in(g.scripts_.parent_path() / file, std::ios::binary);
+            if (!in) { lua_pushnil(L); return 1; }
+            const auto j = nlohmann::json::parse(in, nullptr, false);
+            if (j.is_discarded()) wrong = narrow(file) + " is broken";
+            else push_json(L, j);
+        }
+        if (wrong.empty()) return 1;
+        lua_pushstring(L, wrong.c_str());
+        std::string().swap(wrong);
+        return lua_error(L);
+    }
+
     static int move(lua_State* L) {   // x, z, blocked = world.move(x, y, z, dx, dz, radius, height, step)
         const auto m = of(L).world_.move({f(L, 1), f(L, 2), f(L, 3)}, {f(L, 4), 0, f(L, 5)}, f(L, 6, .32), f(L, 7, 1.8), f(L, 8, .35));
         lua_pushnumber(L, m.at.x);
@@ -309,15 +452,17 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
         lua_setglobal(L, "T");
         for (const auto& [name, function] : {std::pair<const char*, lua_CFunction>{"tune", tune}, {"choose", choose}, {"set", set}, {"help", help}, {"fact", fact}, {"key", key}, {"pressed", pressed},
                                              {"mouse", mouse}, {"stick", stick}, {"spring_speed", spring_speed}, {"spring_to", spring_to}, {"spring_look", spring_look}, {"wrap", wrap},
-                                             {"camera", camera}, {"edge", edge}, {"feet", feet}})
+                                             {"camera", camera}, {"edge", edge}, {"feet", feet}, {"use", use}, {"data", data}})
             lua_register(L, name, function);
         const auto table = [&](const char* name, std::initializer_list<luaL_Reg> all) {
             lua_newtable(L);
             for (const auto& r : all) { lua_pushcfunction(L, r.func); lua_setfield(L, -2, r.name); }
             lua_setglobal(L, name);
         };
-        table("anim", {{"play", play}, {"match", match}, {"step", step}, {"now", now}});
-        table("body", {{"place", place}, {"put_down", put_down}});
+        lua_pushstring(L, g.ground_.c_str());
+        lua_setglobal(L, "GROUND");
+        table("anim", {{"play", play}, {"match", match}, {"step", step}, {"now", now}, {"stop", stop}, {"has", has}, {"clips", clips}, {"info", info}, {"passed", passed}});
+        table("body", {{"place", place}, {"put_down", put_down}, {"bone", bone}});
         table("world", {{"move", move}, {"ground", ground}});
         for (const auto& [name, kind] : {std::pair{"box", Block::Kind::Box}, {"ramp", Block::Kind::Ramp}, {"post", Block::Kind::Post}}) {
             lua_pushinteger(L, static_cast<lua_Integer>(kind));
@@ -364,11 +509,84 @@ Game::~Game() { if (lua_) lua_close(lua_); }
 
 std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> Game::stamps() const {
     std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> out;
-    for (const auto* name : kFiles) {
-        std::error_code none;
-        out.emplace_back(scripts_ / name, std::filesystem::last_write_time(scripts_ / name, none));
+    std::error_code none;
+    std::set<std::filesystem::path> all{scripts_ / (ground_ + ".lua"), scripts_ / "player.lua"};
+    for (std::filesystem::directory_iterator it(scripts_, none), end; !none && it != end; it.increment(none)) if (it->path().extension() == ".lua") all.insert(it->path());
+    for (const auto& file : data_) all.insert(scripts_.parent_path() / file);
+    for (const auto& file : all) {
+        std::error_code missing;
+        out.emplace_back(file, std::filesystem::last_write_time(file, missing));
     }
     return out;
+}
+
+std::vector<std::string> Game::grounds() const {
+    std::vector<std::string> out;
+    std::error_code none;
+    for (std::filesystem::directory_iterator it(scripts_, none), end; !none && it != end; it.increment(none))
+        if (const auto name = narrow(it->path()); name.starts_with("world") && name.ends_with(".lua")) out.push_back(name.substr(0, name.size() - 4));
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+void Game::set_ground(const std::string& name) {
+    if (name == ground_) return;
+    const auto before = std::exchange(ground_, name);
+    at_ = {};
+    look_ = 0;
+    if (load(true)) return;
+    ground_ = before;     // the last good one is at work again; the line says what was wrong
+    read_ = stamps();
+}
+
+int Game::part(const std::string& name) const {
+    const auto it = std::find(skeleton_->names.begin(), skeleton_->names.end(), name == "upper" ? "spine_01" : name);
+    return it == skeleton_->names.end() ? -1 : static_cast<int>(it - skeleton_->names.begin());
+}
+
+Animator* Game::animator_of(const std::string& name) {
+    if (name.empty()) return animator_.get();
+    const int bone = part(name);
+    for (auto& l : layers_) if (l.bone == bone) return &l.animator;
+    return nullptr;
+}
+
+void Game::adopt(const Skeleton& skeleton, const Moves& moves) {
+    const auto lead_on = [&](Animator& a) {   // false: that clip is gone
+        const int first = a.span_first(), frames = a.span_frames();
+        const float at = a.at();
+        const ClipInfo* clip = nullptr;
+        const Span* span = nullptr;
+        for (const auto& c : moves_->clips) if (c.first == first && c.frames == frames) clip = moves.clip(c.id);
+        if (!clip) {   // a stretch of a take, found by anim.match: the same place in the same take
+            int nth = 0;
+            for (const auto& s : moves_->spans) {
+                if (s.first == first && s.frames == frames) {
+                    for (const auto& n : moves.spans) if (n.group == s.group && n.take == s.take && nth-- == 0) span = &n;
+                    break;
+                }
+            }
+            if (!span) for (const auto& s : moves_->spans) if (s.first == first && s.frames == frames) for (const auto& n : moves.spans) if (!span && n.group == s.group && n.take == s.take && at < n.frames) span = &n;
+        }
+        const bool loops = a.loops();
+        a.turn_to(moves);
+        if (clip) a.play(clip->first, clip->frames, clip->loop, at, .1f);
+        else if (span) a.play(span->first, span->frames, loops, at, .1f);
+        return clip || span;
+    };
+    const bool played = animator_->playing();
+    if (!lead_on(*animator_) && played) {
+        const auto* idle = moves.clip("idle");
+        if (!idle) idle = &moves.clips.front();
+        animator_->play(idle->first, idle->frames, idle->loop, 0, .2f);
+    }
+    std::erase_if(layers_, [&](Layer& l) { return !lead_on(l.animator); });
+    for (auto& l : layers_) l.bone = [&] { const auto it = std::find(skeleton.names.begin(), skeleton.names.end(), skeleton_->names[l.bone]); return static_cast<int>(it - skeleton.names.begin()); }();
+    std::erase_if(layers_, [&](const Layer& l) { return l.bone >= static_cast<int>(skeleton.names.size()); });
+    skeleton_ = &skeleton;
+    moves_ = &moves;
+    if (stopped_ || !error_.empty()) load(false);   // it may have waited for these
+    else place_body(0);
 }
 
 bool Game::refresh() { return stamps() != read_ && load(false); }
@@ -380,7 +598,7 @@ void Game::restart() {
 }
 
 bool Game::load(bool first) {
-    read_ = stamps();
+    data_.clear();
     const auto old_tunables = std::move(tunables_);
     const auto old_world = std::move(world_);
     const auto old_help = help_;
@@ -389,8 +607,9 @@ bool Game::load(bool first) {
     world_ = {};
     std::string error;
     lua_ = Bridge::state(*this);
+    const auto first_stamps = stamps();
     const auto run = [&] {
-        for (const auto& [file, time] : read_) {
+        for (const auto& file : {scripts_ / (ground_ + ".lua"), scripts_ / "player.lua"}) {
             std::ifstream in(file, std::ios::binary);
             const std::string text{std::istreambuf_iterator<char>(in), {}};
             if (!in) { error = narrow(file) + " cannot be read"; return false; }
@@ -411,6 +630,9 @@ bool Game::load(bool first) {
         return Bridge::call(lua_, 4, error);
     };
     const bool good = run();
+    read_ = stamps();
+    for (auto& [file, time] : read_)   // saved while it was read: once more
+        for (const auto& [was, then] : first_stamps) if (was == file) time = then;
     error_ = error;
     if (!good && old) {   // the last good one goes on
         lua_close(lua_);
@@ -452,9 +674,19 @@ void Game::tick(const Input& input, float seconds) {
 }
 
 void Game::place_body(float dt) {
-    if (moved_far_) { feet_.forget(); moved_far_ = false; }
+    if (moved_far_ || !feet_on_) { feet_.forget(); moved_far_ = false; }
     if (!animator_->playing()) animator_->play(0, 2, true, 0, .1f);
-    stand_body(*skeleton_, at_, looking(look_), animator_->pose(), places_, turns_);
+    BodyPose pose = animator_->pose();
+    for (auto& l : layers_) {
+        l.animator.step(dt, l.rate);
+        if (!l.animator.loops() && l.animator.left() <= l.fade) l.goal = 0;
+        l.weight = std::clamp(l.weight + (l.goal > l.weight ? dt : -dt) / l.fade, std::min(l.weight, l.goal), std::max(l.weight, l.goal));
+        const float eased = l.weight * l.weight * (3 - 2 * l.weight);
+        lay_over(*skeleton_, l.bone, l.animator.pose(), eased, pose);
+    }
+    std::erase_if(layers_, [](const Layer& l) { return l.goal == 0 && l.weight == 0; });
+    stand_body(*skeleton_, at_, looking(look_), pose, places_, turns_);
+    if (!feet_on_) return;
     const bool carries[] = {animator_->carries(0), animator_->carries(1)};
     feet_.set(*skeleton_, [&](float x, float z, float from) { Feet::Ground g; g.height = world_.ground(x, z, from, &g.normal); return g; }, at_.y, carries, dt, places_, turns_);
 }

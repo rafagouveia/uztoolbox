@@ -50,6 +50,8 @@ struct ClipInfo {
     bool loop = false;
     int first = 0, frames = 0;
     float speed = 0, way = 0, turn = 0, slip = 0;
+    std::vector<std::pair<std::string, float>> marks;   // what happens in it and when, in seconds: "hit", "hands on the ledge"
+    std::string all;                     // everything its maker wrote about it, as JSON: a script reads it (anim.info)
     float seconds() const { return frames / kMotionRate; }
 };
 struct Span { std::string group, take; int first = 0, frames = 0; };
@@ -63,7 +65,7 @@ struct Moves {
     std::vector<ClipInfo> clips;
     std::vector<Span> spans;
     std::map<std::string, std::string> credit;
-    int frames = 0;
+    int frames = 0;                          // of all files together
 
     Root root(int frame) const { return {head_[frame].x, head_[frame].z, head_[frame].look}; }
     bool carries(int frame, int foot) const { return static_cast<int>(head_[frame].feet) >> foot & 1; }   // 0: the left one
@@ -94,11 +96,14 @@ private:
 };
 
 struct Library3 { Skeleton skeleton; BodyMesh body; Moves moves; };
+std::vector<std::filesystem::path> move_files(const std::filesystem::path& folder);   // Pack/moves.bin, then every other .bin in the folders beside it: a set of clips can have a file of its own
+void read_moves(const std::filesystem::path& file, Moves& moves);   // one more file of clips, behind those that are there
 Library3 load_moves(const std::filesystem::path& folder);   // Races/Animations
 
 using Joints = std::vector<Vec3>;
 using Turned = std::vector<Quat>;
 void stand_body(const Skeleton& s, const Vec3& at, const Quat& look, const BodyPose& pose, Joints& places, Turned& turns);   // all bones in the world
+void lay_over(const Skeleton& s, int from, const BodyPose& over, float weight, BodyPose& pose);   // the bone `from` and all below it as in `over`; a spine keeps its own bearing over hips that turn
 void dress(const Skeleton& s, Joints& places, Turned& turns);          // twist and IK bones after the limbs were changed
 void bend_leg(const Skeleton& s, int side, const Vec3& ankle, const Quat& foot, Joints& places, Turned& turns);
 struct Matrix34 { float m[3][4]; };
@@ -109,6 +114,7 @@ class Animator {
 public:
     explicit Animator(const Moves& moves) : moves_(&moves) {}
     void play(int first, int frames, bool loop, float at, float blend);   // at: frames from `first`
+    void turn_to(const Moves& moves) { moves_ = &moves; first_ = frames_ = 0; }   // other animations, with the old ones gone: what is shown stays until play() leads on from it
     Root step(float dt, float rate);           // the way of the root in this time, seen from the root before it
     const BodyPose& pose() const { return pose_; }
     int frame() const;                         // the stored frame that is nearest
@@ -117,6 +123,8 @@ public:
     float at() const { return at_; }
     float left() const { return loop_ ? 1e9f : (frames_ - 1 - at_) / kMotionRate; }   // seconds until the end
     bool playing() const { return frames_ > 0; }
+    bool loops() const { return loop_; }
+    bool passed(float place) const { return place >= from_ && place < to_ || (loop_ && to_ > frames_ && place < to_ - frames_); }   // frames from the start: gone over by the last step
     bool carries(int foot) const { return moves_->carries(frame(), foot); }
     Vec3 hip_speed() const { return hip_speed_; }
 
@@ -128,6 +136,8 @@ private:
     int first_ = 0, frames_ = 0;
     bool loop_ = false;
     float at_ = 0, blend_ = .1f;
+    float from_ = 0, to_ = 0;                  // the last step, in frames
+    bool shown_ = false;                       // there is something to lead on from
     BodyPose pose_, source_, before_;              // shown; as stored now, and one frame earlier
     Vec3 hip_speed_;
     Vec3 off_hip_, off_hip_speed_;

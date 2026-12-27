@@ -34,7 +34,7 @@ const std::pair<const char*, WORD> kPad[] = {{"pad a", XINPUT_GAMEPAD_A}, {"pad 
 
 }  // namespace
 
-struct MovesRoom::Loaded { Library3 library; std::map<std::string, Picture> maps; };
+struct MovesRoom::Loaded { std::unique_ptr<Library3> library; std::map<std::string, Picture> maps; bool body = true; std::vector<Stamp> stamps; };
 
 MovesRoom::MovesRoom(Renderer& renderer, std::filesystem::path folder, HWND window) : renderer_(&renderer), folder_(std::move(folder)), window_(window) {
     for (int i = -2; i <= 2; ++i) {   // a wall behind the stage, in five pieces: something to see the height against
@@ -47,29 +47,95 @@ MovesRoom::MovesRoom(Renderer& renderer, std::filesystem::path folder, HWND wind
 MovesRoom::~MovesRoom() { hold_mouse(false); }
 
 void MovesRoom::load(Worker& worker) {
-    if (asked_) return;
-    asked_ = true;
+    if (worker_) return;
+    worker_ = &worker;
     status_ = "The animations are being read.";
-    worker.post([this, folder = folder_]() -> Worker::Apply {
+    seen_ = stamps();
+    read();
+}
+
+std::vector<MovesRoom::Stamp> MovesRoom::stamps() const {
+    std::vector<std::filesystem::path> files = move_files(folder_);
+    files.push_back(folder_ / "Pack/body.bin");
+    for (const auto& map : maps_) files.push_back(folder_ / map);
+    std::vector<Stamp> out;
+    for (auto& file : files) {
+        std::error_code no_time, no_size;
+        const auto time = std::filesystem::last_write_time(file, no_time);
+        const auto size = std::filesystem::file_size(file, no_size);
+        out.push_back({std::move(file), no_time ? std::filesystem::file_time_type{} : time, no_size ? 0 : size});
+    }
+    return out;
+}
+
+bool MovesRoom::watch() {
+    const auto now = GetTickCount64();
+    if (!worker_ || reading_ || now < next_look_) return false;
+    next_look_ = now + 500;
+    auto seen = stamps();
+    if (seen != seen_) { seen_ = std::move(seen); return false; }   // it may still be written: the next look tells
+    if (ready() && seen == read_) return !std::exchange(refused_, {}).empty();
+    if (seen == not_taken_ && tries_ >= 3) return false;
+    read();
+    return false;
+}
+
+void MovesRoom::read() {
+    reading_ = true;
+    const auto same = [&](const Stamp& s) { return std::find(read_.begin(), read_.end(), s) != read_.end(); };
+    const auto clips = move_files(folder_).size();
+    const bool body = !ready() || !std::all_of(seen_.begin() + std::min(clips, seen_.size()), seen_.end(), same);
+    worker_->post([this, folder = folder_, stamps = seen_, body]() -> Worker::Apply {
         auto got = std::make_shared<Loaded>();
+        got->body = body;
+        got->stamps = stamps;
         std::string failed;
         try {
-            got->library = load_moves(folder);
-            for (const auto& [kind, file] : got->library.body.maps) got->maps[kind] = read_picture(folder / file);
+            got->library = std::make_unique<Library3>(load_moves(folder));
+            if (body) for (const auto& [kind, file] : got->library->body.maps) got->maps[kind] = read_picture(folder / file);
         } catch (const std::exception& e) { failed = e.what(); }
         return [this, got, failed] {
-            status_ = failed;
-            if (!failed.empty()) return;
-            try {
-                library_ = std::make_unique<Library3>(std::move(got->library));
-                arena_ = std::make_unique<Arena>(*renderer_);
-                arena_->set_body(library_->skeleton, library_->body, got->maps);
-                library_->body = {};   // it is on the card now
-                game_ = std::make_unique<Game>(library_->skeleton, library_->moves, folder_ / "Play", folder_ / "Play/tuning.json");
-            } catch (const std::exception& e) { library_.reset(); status_ = e.what(); return; }
-            if (const auto* clip = library_->moves.clip(wanted_)) choose(*clip);
+            reading_ = false;
+            std::string why = failed;
+            if (why.empty()) try { take_over(*got); } catch (const std::exception& e) { why = e.what(); }
+            if (why.empty()) { refused_.clear(); status_.clear(); not_taken_.clear(); tries_ = 0; return; }
+            tries_ = got->stamps == not_taken_ ? tries_ + 1 : 1;
+            not_taken_ = got->stamps;
+            next_look_ = GetTickCount64() + 1500;   // somebody else may have had it open
+            if (ready()) refused_ = "The new animations were refused: " + why + ". The last good ones play on.";
+            else status_ = why;
         };
     });
+}
+
+void MovesRoom::take_over(Loaded& got) {
+    auto& next = *got.library;
+    std::vector<std::string> maps;
+    for (const auto& [kind, file] : next.body.maps) maps.push_back(file);
+    std::unique_ptr<Arena> arena;
+    if (got.body) {
+        arena = std::make_unique<Arena>(*renderer_);
+        arena->set_body(next.skeleton, next.body, got.maps);
+    }
+    next.body = {};   // it is on the card now
+    if (!ready()) {
+        game_ = std::make_unique<Game>(next.skeleton, next.moves, folder_ / "Play", folder_ / "Play/tuning.json");
+    } else {
+        std::set<std::string> added;
+        for (const auto& c : next.moves.clips) if (!library_->moves.clip(c.id)) added.insert(c.id);
+        if (!added.empty()) fresh_ = std::move(added);
+        const std::string shown = library_->moves.clips[clip_].id;
+        game_->adopt(next.skeleton, next.moves);
+        const auto* clip = next.moves.clip(shown);
+        clip_ = clip ? static_cast<int>(clip - next.moves.clips.data()) : 0;
+        if (!clip) at_ = rest_ = 0;
+        else if (!clip->loop) at_ = std::min(at_, clip->frames - 1.f);
+    }
+    if (arena) { arena_ = std::move(arena); world_shown_ = -1; picture_ = nullptr; }
+    library_ = std::move(got.library);
+    if (maps != maps_) { maps_ = maps; got.stamps = seen_ = stamps(); }   // the maps are looked at from now on
+    read_ = got.stamps;
+    if (const auto* clip = library_->moves.clip(wanted_)) { choose(*clip); wanted_.clear(); }
 }
 
 // ---- time
@@ -93,6 +159,12 @@ void MovesRoom::show_clip(const std::string& id, float seconds, bool on_its_way)
 }
 
 void MovesRoom::show_game() { mode_ = Mode::Game; }
+
+void MovesRoom::set_ground(const std::string& name) {
+    if (!ready()) throw std::runtime_error(status_);
+    game_->set_ground(name);
+    if (game_->ground() != name) throw std::runtime_error(game_->error());
+}
 
 void MovesRoom::start_with(const std::string& id) {
     if (id == "game") show_game();
@@ -184,7 +256,7 @@ void MovesRoom::list(float width) {
     ImGui::BeginChild("clips");
     auto* draw = GetWindowDrawList();   // of the list itself: cut off at its edges
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, px(1)});
-    const auto title = [&](const std::string& key, const std::string& name, int count, float indent, bool strong) {   // false: closed
+    const auto title = [&](const std::string& key, const std::string& name, int count, std::ptrdiff_t fresh, float indent, bool strong) {   // false: closed
         const auto at = ImGui::GetCursorScreenPos();
         const float high = ImGui::GetTextLineHeight() + px(strong ? 12.f : 8.f), wide = ImGui::GetContentRegionAvail().x;
         ImGui::PushID(key.c_str());
@@ -197,38 +269,48 @@ void MovesRoom::list(float width) {
         draw->AddText({x + px(18), y}, strong ? kAccent : over ? kText : kDim, name.c_str());
         ImGui::PopFont();
         ImGui::PushFont(nullptr, little);
-        const auto number = std::to_string(count);
-        draw->AddText({at.x + wide - ImGui::CalcTextSize(number.c_str()).x - px(8), y + px(2)}, kDim, number.c_str());
+        const auto number = (fresh > 0 ? "new  " : "") + std::to_string(count);
+        draw->AddText({at.x + wide - ImGui::CalcTextSize(number.c_str()).x - px(8), y + px(2)}, fresh > 0 ? kAccent : kDim, number.c_str());
         ImGui::PopFont();
         return open;
     };
+    const auto row = [&](const ClipInfo& c, bool place) {   // place: the list may be moved to it
+        const auto at = ImGui::GetCursorScreenPos();
+        const float high = ImGui::GetTextLineHeight() + px(7), wide = ImGui::GetContentRegionAvail().x;
+        ImGui::PushID(c.id.c_str());
+        const bool on = mode_ == Mode::Clip && &c == &clips[clip_];
+        if (ImGui::InvisibleButton("clip", {wide, high})) choose(c);
+        const bool over = ImGui::IsItemHovered();
+        if (on && place && reveal_) { ImGui::SetScrollHereY(); reveal_ = false; }
+        ImGui::PopID();
+        if (on || over) draw->AddRectFilled(at, {at.x + wide, at.y + high}, on ? kSelected : kRaised, px(4));
+        const float y = at.y + (high - ImGui::GetTextLineHeight()) / 2;
+        const bool fresh_one = fresh_.contains(c.id);
+        const auto tail = (fresh_one ? "new  " : "") + (c.speed > .1f ? text_of("%.1f m/s", c.speed) : text_of("%.1f s", c.seconds()));
+        ImGui::PushFont(nullptr, little);
+        const float tail_wide = ImGui::CalcTextSize(tail.c_str()).x;
+        draw->AddText({at.x + wide - tail_wide - px(8), y + px(2)}, fresh_one ? kAccent : kDim, tail.c_str());
+        ImGui::PopFont();
+        draw->AddText({at.x + px(30), y}, on ? kAccent : kText, clipped(c.title, wide - px(46) - tail_wide).c_str());
+    };
+    if (!fresh_.empty() && title("/new", "New", static_cast<int>(fresh_.size()), 0, 0, true)) {   // what the last change of the files brought, on top of all
+        ImGui::PushID("new");
+        for (const auto& c : clips) if (fresh_.contains(c.id)) row(c, false);
+        ImGui::PopID();
+    }
     std::vector<std::string> tops;
     for (const auto& c : clips) if (std::find(tops.begin(), tops.end(), c.path[0]) == tops.end()) tops.push_back(c.path[0]);
     for (const auto& top : tops) {
         const auto within = [&](const ClipInfo& c, const std::string& sub) { return c.path[0] == top && (sub.empty() || (c.path.size() > 1 && c.path[1] == sub)); };
-        if (!title(top, top, static_cast<int>(std::count_if(clips.begin(), clips.end(), [&](const ClipInfo& c) { return within(c, ""); })), 0, true)) continue;
+        const auto fresh = [&](const std::string& sub) { return std::count_if(clips.begin(), clips.end(), [&](const ClipInfo& c) { return within(c, sub) && fresh_.contains(c.id); }); };
+        if (!title(top, top, static_cast<int>(std::count_if(clips.begin(), clips.end(), [&](const ClipInfo& c) { return within(c, ""); })), fresh(""), 0, true)) continue;
         std::vector<std::string> subs;
         for (const auto& c : clips) if (within(c, "") && c.path.size() > 1 && std::find(subs.begin(), subs.end(), c.path[1]) == subs.end()) subs.push_back(c.path[1]);
         for (const auto& sub : subs) {
-            if (!title(top + '/' + sub, sub, static_cast<int>(std::count_if(clips.begin(), clips.end(), [&](const ClipInfo& c) { return within(c, sub); })), px(12), false)) continue;
+            if (!title(top + '/' + sub, sub, static_cast<int>(std::count_if(clips.begin(), clips.end(), [&](const ClipInfo& c) { return within(c, sub); })), fresh(sub), px(12), false)) continue;
             for (const auto& c : clips) {
                 if (!within(c, sub)) continue;
-                const auto at = ImGui::GetCursorScreenPos();
-                const float high = ImGui::GetTextLineHeight() + px(7), wide = ImGui::GetContentRegionAvail().x;
-                ImGui::PushID(c.id.c_str());
-                const bool on = mode_ == Mode::Clip && &c == &clips[clip_];
-                if (ImGui::InvisibleButton("clip", {wide, high})) choose(c);
-                const bool over = ImGui::IsItemHovered();
-                if (on && reveal_) { ImGui::SetScrollHereY(); reveal_ = false; }
-                ImGui::PopID();
-                if (on || over) draw->AddRectFilled(at, {at.x + wide, at.y + high}, on ? kSelected : kRaised, px(4));
-                const float y = at.y + (high - ImGui::GetTextLineHeight()) / 2;
-                const auto tail = c.speed > .1f ? text_of("%.1f m/s", c.speed) : text_of("%.1f s", c.seconds());
-                ImGui::PushFont(nullptr, little);
-                const float tail_wide = ImGui::CalcTextSize(tail.c_str()).x;
-                draw->AddText({at.x + wide - tail_wide - px(8), y + px(2)}, kDim, tail.c_str());
-                ImGui::PopFont();
-                draw->AddText({at.x + px(30), y}, on ? kAccent : kText, clipped(c.title, wide - px(46) - tail_wide).c_str());
+                row(c, true);
             }
         }
     }
@@ -341,15 +423,16 @@ void MovesRoom::middle(ImVec2 at, ImVec2 size, float bar) {
     draw->AddImage(reinterpret_cast<ImTextureID>(picture_), lo, hi);
     draw->PushClipRect(lo, hi, true);
     overlay(eye_, lo, hi);
+    const auto say = [&](const std::string& text, float y, ImU32 colour) {
+        const float wrap = (hi.x - lo.x) * .8f;
+        const auto wide = ImGui::CalcTextSize(text.c_str(), nullptr, false, wrap);
+        const ImVec2 to{(lo.x + hi.x - wide.x) / 2, y};
+        draw->AddRectFilled({to.x - px(12), to.y - px(8)}, {to.x + wide.x + px(12), to.y + wide.y + px(8)}, IM_COL32(20, 20, 22, 215), px(5));
+        draw->AddText(nullptr, 0, to, colour, text.c_str(), nullptr, wrap);
+    };
+    if (!refused_.empty()) say(refused_, lo.y + px(20), kWarn);
     if (mode_ == Mode::Game) {
-        const auto say = [&](const std::string& text, float y, ImU32 colour) {
-            const float wrap = (hi.x - lo.x) * .8f;
-            const auto wide = ImGui::CalcTextSize(text.c_str(), nullptr, false, wrap);
-            const ImVec2 to{(lo.x + hi.x - wide.x) / 2, y};
-            draw->AddRectFilled({to.x - px(12), to.y - px(8)}, {to.x + wide.x + px(12), to.y + wide.y + px(8)}, IM_COL32(20, 20, 22, 215), px(5));
-            draw->AddText(nullptr, 0, to, colour, text.c_str(), nullptr, wrap);
-        };
-        if (!game_->error().empty()) say(game_->error(), lo.y + px(20), kWarn);
+        if (refused_.empty() && !game_->error().empty()) say(game_->error(), lo.y + px(20), kWarn);
         if (!held_ && window_) say("Click to play.  Esc gives the mouse back.", hi.y - px(52), kText);
     }
     draw->PopClipRect();
@@ -483,6 +566,13 @@ void MovesRoom::game_data() {
     if (ImGui::Button("open the script")) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + (folder_ / "Play/player.lua").wstring() + L"\"").c_str(), nullptr, SW_SHOW);
     ImGui::SameLine();
     if (ImGui::Button("start again")) g.restart();
+    if (const auto grounds = g.grounds(); grounds.size() > 1) {
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##ground", ("ground: " + g.ground()).c_str())) {
+            for (const auto& name : grounds) if (ImGui::Selectable(name.c_str(), name == g.ground())) g.set_ground(name);
+            ImGui::EndCombo();
+        }
+    }
     ImGui::Spacing();
     const bool changed = g.changed();
     ImGui::BeginDisabled(!changed);

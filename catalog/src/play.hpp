@@ -41,6 +41,10 @@ public:
     Game& operator=(const Game&) = delete;
 
     bool refresh();                            // reads scripts that were saved since; true: something new runs
+    void adopt(const Skeleton& skeleton, const Moves& moves);   // other animations while it plays: what is shown leads on in the clip of the same name. The old ones have to be there until this returns
+    std::vector<std::string> grounds() const;  // the names of Play/world*.lua
+    const std::string& ground() const { return ground_; }
+    void set_ground(const std::string& name);  // and starts there
     void restart();
     void tick(const Input& input, float seconds);      // one picture further; a long one in parts
 
@@ -67,18 +71,26 @@ private:
     friend struct Bridge;                      // what Lua sees (play.cpp)
     bool load(bool first);
     void place_body(float dt);
-    std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> stamps() const;
+    std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> stamps() const;   // of every script, and of what they read
+    struct Layer { int bone = 0; Animator animator; std::string clip; float weight = 0, goal = 1, fade = .1f, rate = 1; };   // a clip on one part of the body, over the other
+    Animator* animator_of(const std::string& part);     // "": the whole body; null: nothing plays there
+    int part(const std::string& name) const;   // its first bone
 
     const Skeleton* skeleton_;
     const Moves* moves_;
     std::filesystem::path scripts_, tuning_;
+    std::string ground_ = "world";
+    std::set<std::filesystem::path> data_;     // what the scripts read besides
     lua_State* lua_ = nullptr;
     std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> read_;
     std::string error_, help_;
     std::map<std::string, double> kept_;
     std::vector<Tunable> tunables_;
     std::unique_ptr<Animator> animator_;
+    float rate_ = 1;                           // of the clip that anim.play began
+    std::vector<Layer> layers_;
     Feet feet_;
+    bool feet_on_ = true;                      // false: the body is as the clip says, whatever lies under it
     Blockout world_;
     int world_version_ = 0;
     Vec3 at_;

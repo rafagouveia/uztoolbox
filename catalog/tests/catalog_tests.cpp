@@ -3458,6 +3458,21 @@ Moves small_moves(const Skeleton& s) {
     return m;
 }
 
+// A file of clips as the pack has them, every clip 20 frames long.
+void write_pack(const fs::path& file, const std::vector<std::string>& ids, std::size_t cut = 0) {
+    json clips = json::array();
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        clips.push_back({{"id", ids[i]}, {"title", ids[i]}, {"take", "t"}, {"source", "own"}, {"path", {"Riding"}}, {"loop", true}, {"first", i * 20}, {"frames", 20},
+                         {"speed", 0}, {"way", 0}, {"turn", 0}, {"slip_cm_s", 0}, {"marks", {{"hit", .1}}}});
+    const auto text = json{{"clips", clips}}.dump();
+    const auto frames = static_cast<std::uint32_t>(ids.size() * 20);
+    const std::uint32_t head[3] = {2, static_cast<std::uint32_t>(text.size()), frames};
+    std::string b = "UZMV" + std::string(reinterpret_cast<const char*>(head), 12) + text;
+    b.resize(b.size() + frames * (sizeof(Moves::Head) + sizeof(Moves::Turns)));
+    b.resize(b.size() - cut);
+    write(file, b);
+}
+
 void test_moves(const fs::path& work) {
     // springs and turns
     float x = 0, v = 0;
@@ -3600,6 +3615,84 @@ end)";
     g.tick(keys, 1 / 60.f);
     save("player.lua", script);
     CHECK(g.refresh() && g.error().empty());
+
+    // a script of new actions: a clip on the whole body with its marks, one from the waist up, files of its own and another ground
+    save("sword.lua", "swing = {clip = 'walk', at = .5}");
+    save("world_field.lua", "edge(40) box{x = 5, z = 5, w = 1, d = 1, h = 1}");
+    save("player.lua", R"(
+use("sword")
+local pairs_of = data("pairs.json")
+local hits, over, clock = 0, 0, 0
+function start(a, b, c, d) anim.play("idle") end
+function update(dt)
+  clock = clock + dt
+  if pressed "f" then anim.play(swing.clip, {blend = .1, speed = 2}) end
+  if pressed "u" then anim.play("walk", {part = "upper"}) end
+  if pressed "v" then anim.stop("upper", .1) end
+  anim.step(dt)
+  if anim.passed("hit") then hits = hits + 1 end
+  if anim.now("upper").clip then over = over + 1 end
+  body.place(0, 0, 0, 0)
+  camera(0, 1, -3, 0, 1, 0)
+  fact("hits", hits) fact("over", over) fact("ground", GROUND) fact("data", pairs_of and pairs_of.pairs[1].horse or "none") fact("clip", anim.now().clip) fact("has", tostring(anim.has("roll")))
+end)");
+    CHECK(g.refresh() && g.error().empty());
+    const auto fact = [&](const char* name) { for (const auto& [k, v] : g.facts()) if (k == name) return v; return std::string("?"); };
+    auto more = small_moves(s);                      // the same with one clip more, which stands first
+    more.clips[1].marks = {{"hit", .5f}};
+    more.clips.insert(more.clips.begin(), more.clips[1]);
+    more.clips.front().id = "roll"; more.clips.front().first = 250; more.clips.front().frames = 50;
+    keys.down = {};
+    g.tick(keys, 1 / 60.f);
+    CHECK(fact("has") == "false" && fact("data") == "none" && fact("ground") == "world" && fact("clip") == "idle");
+    keys.down = {"f"};
+    g.tick(keys, 1 / 60.f);
+    g.adopt(s, more);                                // while the walk plays
+    CHECK(g.error().empty());
+    for (int i = 0; i < 40; ++i) g.tick(keys, 1 / 60.f);
+    CHECK(fact("has") == "true" && fact("clip") == "walk" && fact("hits") == "1");   // twice as fast: past .5 s once
+    keys.down = {"u"};
+    for (int i = 0; i < 20; ++i) g.tick(keys, 1 / 60.f);
+    CHECK(std::stof(fact("over")) >= 19 && fact("clip") == "walk");
+    keys.down = {"v"};
+    for (int i = 0; i < 20; ++i) g.tick(keys, 1 / 60.f);
+    const auto over = fact("over");
+    g.tick(keys, 1 / 60.f);
+    CHECK(fact("over") == over);                     // it went out
+    CHECK(g.grounds().size() == 2 && g.ground() == "world");
+    write(work / "pairs.json", R"({"pairs": [{"horse": "trot"}]})");
+    CHECK(g.refresh());
+    g.set_ground("world_field");
+    g.tick(keys, 1 / 60.f);
+    CHECK(g.ground() == "world_field" && g.world().blocks[0].at.x == 5 && fact("ground") == "world_field" && fact("data") == "trot");
+    write(work / "pairs.json", "{ half");
+    CHECK(!g.refresh() && !g.error().empty());
+    g.set_ground("world");
+    CHECK(g.ground() == "world_field" && !g.error().empty() && !g.refresh() && !g.error().empty());
+    fs::remove(work / "pairs.json");
+    save("player.lua", script);
+    CHECK(g.refresh() && g.error().empty());
+
+    // the files of clips: one after the other, a new one beside the pack comes in by itself; a broken one says why
+    const auto packs = work / "packs";
+    write_pack(packs / "Pack/moves.bin", {"idle", "walk"});
+    write_pack(packs / "Riding/riding.bin", {"mount"});
+    write_pack(packs / "Temp/half.bin", {"idle"});
+    write(packs / "Pack/body.bin", "UZBD");
+    const auto files = move_files(packs);
+    CHECK(files.size() == 2 && files[0].filename() == "moves.bin" && files[1].filename() == "riding.bin");
+    Moves read;
+    for (const auto& file : files) read_moves(file, read);
+    CHECK(read.clips.size() == 3 && read.frames == 60 && read.clip("mount")->first == 40 && read.head_.size() == 60 && read.turns_.size() == 60);
+    CHECK(read.clip("walk")->marks.size() == 1 && read.clip("walk")->path.size() == 2);
+    const auto refused = [&](std::size_t cut, const std::vector<std::string>& ids) {
+        write_pack(packs / "Riding/riding.bin", ids, cut);
+        Moves all;
+        try { for (const auto& file : files) read_moves(file, all); } catch (const std::exception& e) { return std::string(e.what()).find("riding.bin") != std::string::npos; }
+        return false;
+    };
+    CHECK(refused(100, {"mount"}) && refused(0, {"mount", "walk"}) && refused(3000, {"mount"}) && !refused(0, {"mount"}));
+
     CHECK(Game(s, m, work / "no such folder", play / "none.json").error().find("cannot be read") != std::string::npos);
 }
 

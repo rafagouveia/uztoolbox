@@ -241,7 +241,7 @@ void App::show_area(const std::string& area) {
 }
 
 MovesRoom& App::moves() {
-    if (!moves_) moves_ = std::make_unique<MovesRoom>(renderer_, root_ / "Races/Animations", window_);
+    if (!moves_) moves_ = std::make_unique<MovesRoom>(renderer_, MovesRoom::instead.empty() ? root_ / "Races/Animations" : MovesRoom::instead, window_);
     moves_->set_scale(scale_);
     moves_->load(*loads_);
     return *moves_;
@@ -986,7 +986,7 @@ DWORD App::next_deadline() const {
     ULONGLONG at = look_at_;
     if (refresh_at_ && !lister_.running()) at = at ? std::min(at, refresh_at_) : refresh_at_;
     if (build_after_ && !builder_.running()) at = at ? std::min(at, build_after_) : build_after_;
-    for (const auto due : {work_.resume, work_.turn}) if (due) at = at ? std::min(at, due) : due;
+    for (const auto due : {work_.resume, work_.turn, in_moves() && moves_ ? moves_->next_look() : 0}) if (due) at = at ? std::min(at, due) : due;
     if (!at) return INFINITE;
     const auto now = GetTickCount64();
     return at > now ? static_cast<DWORD>(at - now) : 0;
@@ -998,6 +998,7 @@ void App::poll() {
     {
         const Tempo::In loads(tempo_, Tempo::Loads);
         if (loads_->run_finished() | pictures_->run_finished(kRoom)) wake();
+        if (in_moves() && moves_ && moves_->watch()) wake();
         notes_->run_finished();   // what comes of it wakes the drawing where there is something new
     }
     if (GetTickCount64() >= look_at_) look_for_work(true);
