@@ -28,7 +28,7 @@ xatlas                 MIT. Copyright (c) 2018-2020 Jonathan Young.
                        Derived from thekla_atlas: MIT. Copyright (c) 2013
                        Thekla, Inc; NVIDIA Corporation.
 ufbx 0.14.3            MIT (or public domain). Copyright (c) 2020 Samuli Raivio.
-Zstandard 1.5.7        BSD-3-Clause, the decoder alone. Copyright (c) Meta
+zstd (Zstandard) 1.5.7   BSD-3-Clause, the decoder alone. Copyright (c) Meta
                        Platforms, Inc. and affiliates.
 
 ------------------------------------------------------------------------------
