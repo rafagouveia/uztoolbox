@@ -241,7 +241,7 @@ void App::show_area(const std::string& area) {
 }
 
 MovesRoom& App::moves() {
-    if (!moves_) moves_ = std::make_unique<MovesRoom>(renderer_, MovesRoom::instead.empty() ? root_ / "Races/Animations" : MovesRoom::instead, window_);
+    if (!moves_) moves_ = std::make_unique<MovesRoom>(renderer_, MovesRoom::instead.empty() ? root_ / "Races/Animations" : MovesRoom::instead, window_), moves_->ride_with(ride_), moves_->tiles = [this](ImVec2 at, ImVec2 size) { ride_tiles(at, size); };
     moves_->set_scale(scale_);
     moves_->load(*loads_);
     return *moves_;
@@ -272,7 +272,8 @@ void App::show_sides(bool list, bool panel) {
 
 void App::keep() const {
     if (kept_.empty()) return;
-    nlohmann::json all{{"folded", folded_}, {"list", sides_.list}, {"panel", sides_.panel}, {"below", sides_.below}, {"list wide", sides_.list_wide}, {"panel wide", sides_.panel_wide}, {"below high", sides_.below_high}, {"work", side_ == Beside::Work}, {"to see", side_ == Beside::ToSee}, {"worn", worn_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"mode", kModes[static_cast<int>(view_.mode == Mode::Cinematic ? Mode::Cinematic : Mode::Textured)]}};   // the others are for a look in between
+    const auto& ride = moves_ ? moves_->ride() : ride_;
+    nlohmann::json all{{"folded", folded_}, {"list", sides_.list}, {"panel", sides_.panel}, {"below", sides_.below}, {"list wide", sides_.list_wide}, {"panel wide", sides_.panel_wide}, {"below high", sides_.below_high}, {"work", side_ == Beside::Work}, {"to see", side_ == Beside::ToSee}, {"worn", worn_}, {"ride", {{"mount", ride.mount}, {"coat", ride.coat}, {"worn", ride.worn}}}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"mode", kModes[static_cast<int>(view_.mode == Mode::Cinematic ? Mode::Cinematic : Mode::Textured)]}};   // the others are for a look in between
     if (IsWindowVisible(window_)) {
         const auto [frame, maximised] = stand();
         all["window"] = {{"frame", {frame.left, frame.top, frame.right, frame.bottom}}, {"maximised", maximised}};
@@ -382,6 +383,7 @@ void App::remember(const std::filesystem::path& file, bool keep) {
                   std::clamp(kept.value("panel wide", sides_.panel_wide), kNarrowest, kWidest), std::clamp(kept.value("below high", sides_.below_high), 0.f, kHighest)};
         side_ = kept.value("to see", false) ? Beside::ToSee : kept.value("work", false) ? Beside::Work : Beside::Area;
         worn_ = kept.value("worn", worn_);
+        if (const auto ride = kept.value("ride", nlohmann::json::object()); ride.is_object()) ride_ = {ride.value("mount", ""), ride.value("coat", ""), ride.value("worn", ride_.worn)};
         set_volume(kept.value("volume", sounds_.volume()));
         work_.on = kept.value("follow", work_.on);
         if (kept.value("mode", kept.value("portrait", false) ? "cinematic" : "") == std::string("cinematic")) view_.mode = Mode::Cinematic;   // "portrait": the switch it was until 2026-12-26

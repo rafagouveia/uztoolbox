@@ -186,14 +186,32 @@ void App::wear_tiles(ImVec2 at, ImVec2 size) {
     tile_at_.clear();
     tiles_high_ = 0;
     if (wardrobe_.empty() || in_render() || in_effect() || in_scene() || !renderer_.model()) return;
-    const float beside = px(kGrip + 6), foot = px(full_ ? 48 : 10), side = px(80), gap = px(6), line = ImGui::GetTextLineHeight(), strip = line + px(4);
-    const float head = wardrobe_.size() > 1 ? line + px(4) : 0;   // the word of the choice, where there are several
+    std::vector<TileRow> rows;
+    for (const auto& c : wardrobe_) rows.push_back({c.name, &c.options, worn(c.name), true, locked(*renderer_.model(), c.name, worn_here())});
+    if (const auto taken = tile_rows(rows, at, size, px(full_ ? 48 : 10))) wear(wardrobe_[taken->first].name, taken->second);
+}
+
+// In the riding ground: the mount, its colour and its saddle.
+void App::ride_tiles(ImVec2 at, ImVec2 size) {
+    tile_at_.clear();
+    tiles_high_ = 0;
+    const auto rows = moves_->rows();
+    if (rows.empty()) return;
+    if (const auto taken = tile_rows(rows, at, size, px(10))) {
+        moves_->pick(rows[taken->first].name, taken->second);
+        keep();
+    }
+}
+
+std::optional<std::pair<std::size_t, std::string>> App::tile_rows(const std::vector<TileRow>& rows, ImVec2 at, ImVec2 size, float foot) {
+    const float beside = px(kGrip + 6), side = px(80), gap = px(6), line = ImGui::GetTextLineHeight(), strip = line + px(4);
+    const float head = rows.size() > 1 ? line + px(4) : 0;   // the word of the choice, where there are several
     const int most = static_cast<int>((size.x - beside * 2 + gap) / (side + gap));
-    if (most < 1 || size.y < side + foot + px(60)) return;
+    if (most < 1 || size.y < side + foot + px(60)) return {};
     int across = 1;
     float all = 0;
-    for (const auto& c : wardrobe_) {
-        const int n = static_cast<int>(c.options.size()) + 1;
+    for (const auto& c : rows) {
+        const int n = static_cast<int>(c.options->size()) + c.none;
         across = std::max(across, std::min(n, most));
         all += head + static_cast<float>((n + most - 1) / most) * (side + gap);
     }
@@ -207,26 +225,26 @@ void App::wear_tiles(ImVec2 at, ImVec2 size) {
     ImGui::BeginChild("tiles", {static_cast<float>(across) * (side + gap) - gap + (high < all ? ImGui::GetStyle().ScrollbarSize : 0.f), high});
     auto* draw = GetWindowDrawList();
     const auto origin = ImGui::GetCursorScreenPos();
-    const auto* chosen = static_cast<const WornOne*>(nullptr);
-    std::string taken;
+    std::optional<std::pair<std::size_t, std::string>> taken;
     float y = 0;
-    for (const auto& c : wardrobe_) {
+    for (std::size_t row = 0; row < rows.size(); ++row) {
+        const auto& c = rows[row];
         if (head > 0) draw->AddText({origin.x, origin.y + y}, kDim, c.name.c_str());
         y += head;
-        const auto now = worn(c.name);
-        const int n = static_cast<int>(c.options.size()) + 1;
+        const int n = static_cast<int>(c.options->size()) + c.none;
         ImGui::PushID(c.name.c_str());
+        if (c.locked) ImGui::BeginDisabled();
         for (int i = 0; i < n; ++i) {
-            const bool none = i + 1 == n;
-            const std::string label = none ? std::string() : c.options[i].label;
+            const bool none = i == static_cast<int>(c.options->size());
+            const std::string label = none ? std::string() : (*c.options)[i].label;
             const ImVec2 lo{origin.x + static_cast<float>(i % most) * (side + gap), origin.y + y + static_cast<float>(i / most) * (side + gap)}, hi{lo.x + side, lo.y + side};
             ImGui::SetCursorScreenPos(lo);
             ImGui::PushID(i);
-            if (ImGui::InvisibleButton("tile", {side, side}) && label != now) chosen = &c, taken = label;
+            if (ImGui::InvisibleButton("tile", {side, side}) && label != c.now) taken.emplace(row, label);
             ImGui::PopID();
-            const bool over = ImGui::IsItemHovered(), on = label == now;
+            const bool over = ImGui::IsItemHovered(), on = !c.locked && label == c.now;
             draw->AddRectFilled(lo, hi, over ? kHover : kRaised, px(4));
-            const auto* t = none || c.options[i].picture.empty() ? nullptr : thumbnail(Shot{.name = label, .path = c.options[i].picture}, 256);
+            const auto* t = none || (*c.options)[i].picture.empty() ? nullptr : thumbnail(Shot{.name = label, .path = (*c.options)[i].picture}, 256);
             if (t && t->texture.picture) picture(draw, t->texture, lo, hi, {0, 0}, {1, 1}, {1, 1, 1, 1});
             else if (none) {
                 const ImVec2 middle{(lo.x + hi.x) / 2, (lo.y + hi.y - strip) / 2};
@@ -238,8 +256,10 @@ void App::wear_tiles(ImVec2 at, ImVec2 size) {
             const auto name = clipped(none ? "No " + c.name : label, side - px(6));
             draw->AddText({std::floor((lo.x + hi.x - ImGui::CalcTextSize(name.c_str()).x) / 2), std::floor(hi.y - strip + px(2))}, on ? kAccent : over ? kText : kDim, name.c_str());
             draw->AddRect(lo, hi, on ? kAccent : over ? kDim : kLine, px(4), on ? px(2) : 1.f);
+            if (c.locked) draw->AddRectFilled(lo, hi, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 170), px(4));
             tile_at_.push_back({lo, hi});
         }
+        if (c.locked) ImGui::EndDisabled();
         ImGui::PopID();
         y += static_cast<float>((n + most - 1) / most) * (side + gap);
     }
@@ -248,7 +268,7 @@ void App::wear_tiles(ImVec2 at, ImVec2 size) {
     ImGui::PopStyleColor();
     ImGui::SetCursorScreenPos(back);
     tiles_high_ = high + foot;
-    if (chosen) wear(chosen->name, taken);
+    return taken;
 }
 
 }  // namespace catalog

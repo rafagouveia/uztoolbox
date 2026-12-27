@@ -475,8 +475,9 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
     }
     static int data(lua_State* L) {   // data("Riding/riding.json"): a table; nil when the file is not there. A newer one starts the scripts again
         auto& g = of(L);
-        const std::filesystem::path file = luaL_checkstring(L, 1);
+        std::filesystem::path file = luaL_checkstring(L, 1);
         luaL_argcheck(L, plain(file) && file.extension() == ".json", 1, "a .json below Races/Animations");
+        if (const auto other = g.instead_.find(file); other != g.instead_.end()) file = other->second;
         g.data_.insert(file);
         std::string wrong;
         {
@@ -580,6 +581,18 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
     }
 
     // Calls what lies on the stack with so many values; false: `error` says why.
+    static std::vector<double> kept(lua_State* L) {   // the numbers that the script wants back in start(), after the place: the camera
+        std::vector<double> out;
+        if (!L) return out;
+        const int before = lua_gettop(L);
+        if (global(L, "kept")) {
+            lua_sethook(L, too_long, LUA_MASKCOUNT, kLongest);
+            if (lua_pcall(L, 0, LUA_MULTRET, 0) == LUA_OK)
+                for (int i = before + 1; i <= std::min(lua_gettop(L), before + 16); ++i) out.push_back(lua_tonumber(L, i));
+        }
+        lua_settop(L, before);
+        return out;
+    }
     static bool call(lua_State* L, int given, std::string& error) {
         const int at = lua_gettop(L) - given;
         lua_pushcfunction(L, explained);
@@ -631,12 +644,25 @@ std::vector<std::string> Game::grounds() const {
 
 void Game::set_ground(const std::string& name) {
     if (name == ground_) return;
+    const Left here{at_, look_, Bridge::kept(lua_)};
     const auto before = std::exchange(ground_, name);
-    at_ = {};
-    look_ = 0;
-    if (load(true)) return;
-    ground_ = before;     // the last good one is at work again; the line says what was wrong
-    read_ = stamps();
+    const bool feet = std::exchange(feet_on_, true);
+    const auto it = left_.find(name);
+    const Left there = it == left_.end() ? Left{} : it->second;
+    at_ = there.at;
+    look_ = there.look;
+    if (!load(true, there.more)) {
+        ground_ = before;     // the last good one is at work again; the line says what was wrong
+        at_ = here.at;
+        look_ = here.look;
+        feet_on_ = feet;
+        read_ = stamps();
+        return;
+    }
+    left_[before] = here;
+    if (it == left_.end() || !world_.move(there.at, {}, .25f, 1.8f, .35f).blocked) return;
+    for (const auto& figure : asked_) if (const auto f = figures_.find(figure); f != figures_.end()) f->second.leave();
+    restart();                // something was built there meanwhile
 }
 
 int Game::part(const std::string& name) const {
@@ -697,7 +723,9 @@ void Game::restart() {
     load(true);
 }
 
-bool Game::load(bool first) {
+bool Game::load(bool first, std::vector<double> more) {
+    if (!first) more = Bridge::kept(lua_);
+    const auto old_asked = std::exchange(asked_, {});
     data_.clear();
     const auto old_tunables = std::move(tunables_);
     const auto old_world = std::move(world_);
@@ -727,7 +755,8 @@ bool Game::load(bool first) {
         Bridge::hand_over(*this);
         Bridge::global(lua_, "start");
         for (const float x : {at_.x, at_.y, at_.z, look_}) lua_pushnumber(lua_, x);
-        return Bridge::call(lua_, 4, error);
+        for (const double x : more) lua_pushnumber(lua_, x);
+        return Bridge::call(lua_, 4 + static_cast<int>(more.size()), error);
     };
     const bool good = run();
     read_ = stamps();
@@ -740,6 +769,7 @@ bool Game::load(bool first) {
         tunables_ = old_tunables;
         world_ = old_world;
         help_ = old_help;
+        asked_ = old_asked;
         return false;
     }
     if (old) lua_close(old);
@@ -771,6 +801,13 @@ void Game::tick(const Input& input, float seconds) {
         place_body(dt);
     }
     lua_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+void Game::read_instead(const std::filesystem::path& asked, const std::filesystem::path& file) {
+    const auto it = instead_.find(asked);
+    if (it == instead_.end() ? file.empty() : it->second == file) return;
+    if (file.empty()) instead_.erase(it); else instead_[asked] = file;
+    load(false);
 }
 
 void Game::set_figure(std::shared_ptr<const FigureModel> model) {

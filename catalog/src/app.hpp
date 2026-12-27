@@ -345,6 +345,8 @@ private:
     void pieces_switch();
     void piece_list(ImVec2 at, ImVec2 size);
     void wear_tiles(ImVec2 at, ImVec2 size);
+    void ride_tiles(ImVec2 at, ImVec2 size);
+    std::optional<std::pair<std::size_t, std::string>> tile_rows(const std::vector<TileRow>& rows, ImVec2 at, ImVec2 size, float foot);   // which one was clicked, in which row
     Worn worn_here() const;
     void count_pieces(std::string& triangles, std::string& vertices) const;   // while one is hidden
     void counts(ImVec2 at, float width);         // over the model: its triangles and vertices, the pace, the levels of detail
@@ -413,6 +415,7 @@ private:
     PieceChoice before_click_;
     std::string clicked_;
     std::vector<ImVec2> piece_at_;
+    Ride ride_;                                    // the mount of the riding ground as it was kept; the room holds it once it is there
     std::vector<WornOne> wardrobe_;
     std::map<std::string, std::string> worn_;      // by entry and choice, kept: all coats of a horse wear the same saddle
     std::vector<std::pair<ImVec2, ImVec2>> tile_at_;

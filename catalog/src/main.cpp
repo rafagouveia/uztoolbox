@@ -69,7 +69,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"wear", "at-work", "to-see", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live"},
+    static const std::set<std::string> valued{"wear", "at-work", "to-see", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live", "mount"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -135,13 +135,25 @@ double opened_ms = 0;   // from the order to open a model until its first pictur
 int bench_of(App& app, const Arguments& a, int width, int height, bool clocked, const std::function<void(int)>& draw);
 
 // The room as it runs in the window, for so many pictures, one every two seconds: files that change meanwhile are taken over. Prints the longest wait for a picture.
+Ride ride_of(const std::string& text) {   // Destrier/Raven/Pack: the mount, its colour, its saddle
+    std::istringstream in(text);
+    std::string mount, coat, saddle;
+    std::getline(in, mount, '/'), std::getline(in, coat, '/'), std::getline(in, saddle, '/');
+    Ride out{mount, coat, {}};
+    if (!saddle.empty()) out.worn["saddle"] = saddle;
+    return out;
+}
 int moves_live(App& app, MovesRoom& room, const Arguments& a, int width, int height) {
     const auto out = std::filesystem::path(wide(a.get("screenshot")));
     auto last = ticks();
     double longest = 0;
     const int count = std::stoi(a.get("live"));
+    std::istringstream mounts(a.get("mount"));   // several with commas: another one before each picture
     for (int i = 1; i <= count; ++i) {
-        for (const auto from = ticks(); milliseconds(from) < 2000;) {
+        if (std::string one; std::getline(mounts, one, ',')) room.ride_with(ride_of(one));
+        double change = 0;
+        for (const auto from = ticks(); milliseconds(from) < 2000 || (room.changing() && milliseconds(from) < 60000);) {
+            if (room.changing()) change = milliseconds(from);
             const double passed = milliseconds(last);
             last = ticks();
             app.poll();
@@ -150,7 +162,7 @@ int moves_live(App& app, MovesRoom& room, const Arguments& a, int width, int hei
             longest = std::max(longest, milliseconds(last));
         }
         write_png(out.parent_path() / (out.stem().wstring() + L"-" + std::to_wstring(i) + L".png"), picture_of(app, width, height, 1));
-        std::printf("picture %d: %zu clips, longest %.0f ms%s%s\n", i, room.clips(), longest, room.refused().empty() ? "" : ", ", room.refused().c_str());
+        std::printf("picture %d: %zu clips, longest %.0f ms, changed after %.0f ms%s%s\n", i, room.clips(), longest, change, room.refused().empty() ? "" : ", ", room.refused().c_str());
         std::fflush(stdout);
         longest = 0;
         last = ticks();
@@ -165,6 +177,7 @@ int moves_picture(App& app, const Arguments& a, int width, int height) {
     auto& room = app.moves();
     if (!room.ready()) throw std::runtime_error(room.status());
     room.show_bones(a.has("skeleton"));
+    if (a.has("mount")) room.ride_with(ride_of(a.get("mount").substr(0, a.get("mount").find(','))));
     if (a.has("ground")) room.set_ground(a.get("ground"));
     if (a.has("live")) {
         if (a.get("moves") == "game") room.show_game();

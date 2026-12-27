@@ -6,6 +6,7 @@
 #include "play.hpp"
 #include "renderer.hpp"
 
+#include <array>
 #include <map>
 #include <string>
 
@@ -17,6 +18,8 @@ public:
     void set_body(const Skeleton& skeleton, const BodyMesh& body, const std::map<std::string, Picture>& maps);
     void set_world(const Blockout& world);
     void set_figure(const std::string& name, const FigureMesh& mesh, std::size_t bones);   // throws what the card says
+    void wear(const std::string& name, const std::map<std::string, std::string>& worn);   // "saddle" -> "Pack"; what the figure does not have stays with its own
+    void paint(const std::string& name, const std::map<std::string, std::array<int, 3>>& coat, std::vector<Texture> maps);   // by material: which of `maps` are its colour, normal and orm, -1 as in the file; the maps before are let go
     void take_figures(Arena& other) { figures_ = std::move(other.figures_); }
     struct Shown { std::string name; const std::vector<Matrix34>* bones = nullptr; };
     struct Shot { Eye eye; Vec3 focus; bool stage = false; bool body = true; std::vector<Shown> figures; };   // focus: where the body stands, for its shadows
@@ -36,7 +39,13 @@ private:
         gpu::Ref<gpu::View> bones_view;
         std::vector<Texture> maps;
         std::vector<FigureMesh::Part> parts;
+        std::map<std::string, std::string> worn;
+        std::map<std::string, std::array<int, 3>> coat;
+        std::vector<Texture> coat_maps;
+        struct Drawn { std::size_t part = 0; gpu::View* maps[3] = {}; };
+        std::vector<Drawn> drawn;              // what is worn, with its maps
     };
+    void dress(OnCard& card);
     std::map<std::string, OnCard> figures_;
     gpu::Ref<gpu::Buffer> part_;
     gpu::Ref<gpu::Layout> world_layout_, body_layout_;

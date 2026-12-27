@@ -4238,6 +4238,237 @@ void test_cloth(const fs::path& work) {
     CHECK(!app.wants_frame());
 }
 
+// A folder like Races/Animations: a small body, two clips and the scripts of two grounds with a horse in one of them.
+const char* const kRider = R"(
+local horse = HORSE and figure("horse")
+local x, y, z, look, yaw, sat = 0, 0, 0, 0, 0, false
+function kept() return yaw end
+function start(a, b, c, d, e)
+  x, y, z, look, yaw = a, b, c, d, e or .5
+  sat = false
+  if horse then
+    local hx, _, hz, hl = horse.where()
+    if not hx then horse.place(HORSE.x, 0, HORSE.z, 0)
+    elseif (hx - x) ^ 2 + (hz - z) ^ 2 < .01 then sat = true end
+  end
+  anim.play("idle", {blend = .1})
+end
+function update(dt)
+  if pressed "e" and horse then x, _, z, look = horse.where() sat = true end
+  if key "w" then z = z + 3 * dt end
+  if key "d" then x = x + 3 * dt end
+  if key "a" then look = look + dt; yaw = yaw + dt end
+  if sat then horse.place(x, 0, z, look) end
+  body.place(x, 0, z, look)
+  camera(0, 1.5, -6, 0, 1, 0)
+  fact("sat", tostring(sat))
+  fact("yaw", string.format("%.3f", yaw))
+end)";
+
+void write_body(const fs::path& folder) {
+    const auto s = small_body();
+    json j{{"bones", s.names}, {"parent", s.parent}, {"animated", s.moving}, {"twist", json::array()}, {"follow", json::array()}, {"fingers", json::array()},
+           {"maps", {{"colour", "Body/grey.png"}, {"normal", "Body/grey.png"}, {"orm", "Body/grey.png"}}}};
+    for (const auto& p : s.place) j["place"].push_back({p.x, p.y, p.z}), j["turn"].push_back({0, 0, 0, 1});
+    const auto text = j.dump();
+    const std::uint32_t head[7] = {2, static_cast<std::uint32_t>(text.size()), 3, 3, 0, 0, 0};
+    BodyMesh::Vertex v[3]{};
+    for (int i = 0; i < 3; ++i) { v[i].place[0] = i == 1 ? .1f : 0; v[i].place[1] = i == 2 ? .1f : 0; v[i].normal[2] = 32767; v[i].weights[0] = 255; }
+    const std::uint32_t corners[3] = {0, 1, 2};
+    write(folder / "Pack/body.bin", "UZBD" + std::string(reinterpret_cast<const char*>(head), 28) + text + std::string(reinterpret_cast<const char*>(v), sizeof v) + std::string(reinterpret_cast<const char*>(corners), 12));
+    Picture grey{8, 8, std::vector<std::uint8_t>(8 * 8 * 4, 128)};
+    fs::create_directories(folder / "Body");
+    write_png(folder / "Body/grey.png", grey);
+    write_pack(folder / "Pack/moves.bin", {"idle", "walk"});
+}
+
+void test_mounts(const fs::path& work) {   // the mount of the riding ground: which, its colour, its saddle; and every ground as it was left
+    const auto root = work / "mounts", animations = root / "Races/Animations", play = animations / "Play";
+    auto saved = fs::file_time_type::clock::now();
+    const auto save = [&](const fs::path& file, const std::string& text) { write(file, text); fs::last_write_time(file, saved += std::chrono::seconds(2)); };
+    const auto beast = [&](const std::string& name, double size) {
+        write_changed(work / "red.glb", play / (name + ".glb"), [&](json& doc) {
+            auto part = doc["meshes"][0]["primitives"][0];
+            doc["materials"][0]["name"] = "Body";
+            const auto put = [&](const char* label, double r, double g, double b, bool first) {
+                doc["materials"].push_back({{"name", label}, {"pbrMetallicRoughness", {{"baseColorFactor", {r, g, b, 1.}}, {"metallicFactor", 0}, {"roughnessFactor", .8}}}});
+                part["material"] = doc["materials"].size() - 1;
+                doc["meshes"].push_back({{"primitives", json::array({part})}});
+                doc["scenes"][0]["nodes"].push_back(doc["nodes"].size());
+                doc["nodes"].push_back({{"name", label}, {"mesh", doc["meshes"].size() - 1}, {"translation", {2, 0, 0}}, {"scale", {size, size, size}},
+                                        {"extras", {{"choice", "saddle"}, {"label", label}, {"default", first}}}});
+            };
+            put("War", 0, 0, 1, true);
+            put("Pack", 0, 1, 0, false);
+            if (name != "ox") return;
+            put("Armour", 0, 1, 0, false);   // a full skin that brings its own saddle
+            doc["nodes"].back()["extras"] = {{"choice", "skin"}, {"label", "Armour"}, {"locks", json::array({"saddle"})}};
+        });
+        write(play / (name + ".json"), R"({"format": "uz.figure/1", "clips": {}})");
+    };
+    fs::create_directories(play / "mounts");
+    beast("horse", .6);
+    beast("ox", .9);
+    write_body(animations);
+    save(play / "player.lua", kRider);
+    save(play / "world.lua", "edge(60)");
+    save(play / "world_riding.lua", "edge(60)\nHORSE = {x = 0, z = 4}");
+    for (const auto& [name, r, g, b] : {std::tuple{"green", 10, 200, 10}, {"blue", 10, 10, 200}}) {
+        Picture flat{8, 8, {}};
+        for (int i = 0; i < 64; ++i) flat.rgba.insert(flat.rgba.end(), {std::uint8_t(r), std::uint8_t(g), std::uint8_t(b), 255});
+        write_png(play / "mounts" / (std::string(name) + ".png"), flat);
+    }
+
+    // ---- to the other ground and back, twice: each as it was left, he sits where he sat
+    {
+        const auto s = small_body();
+        const auto m = small_moves(s);
+        Game g(s, m, play, play / "tuning.json");
+        const auto horse = load_figure(play / "horse.glb").model;
+        horse->name = "horse";
+        const auto run = [&](std::set<std::string> down, float seconds) {
+            Input keys;
+            keys.down = std::move(down);
+            for (int i = 0; i < static_cast<int>(seconds * 60); ++i) g.tick(keys, 1 / 60.f);
+        };
+        const auto fact = [&](const char* name) { for (const auto& [a, b] : g.facts()) if (a == name) return b; return std::string("none"); };
+        g.set_ground("world_riding");
+        g.set_figure(horse);
+        g.set_ground("world");
+        g.set_ground("world_riding");   // the figure came late: the script starts with it
+        run({}, .1f);
+        CHECK(g.error().empty() && fact("sat") == "false");
+        run({"e"}, .05f);
+        run({"w", "a"}, 1);
+        run({"d"}, 1);
+        const auto rides = g.at();
+        const float looks = g.look();
+        const auto eye = fact("yaw");
+        const auto stands = g.figures().at("horse").at();
+        CHECK(fact("sat") == "true" && about(rides.z, 7, .1f) && about(rides.x, 3, .1f) && about(looks, 1, .05f) && about(stands.x, rides.x, .01f) && about(stands.z, rides.z, .01f));
+        Vec3 walked{};
+        for (int time = 0; time < 2; ++time) {
+            g.set_ground("world");
+            run({}, .1f);
+            CHECK(g.error().empty() && fact("sat") == "false" && !g.asked().contains("horse"));
+            if (time) CHECK(about(g.at().x, walked.x, .01f) && about(g.at().z, walked.z, .01f));
+            else CHECK(about(g.at().x, 0, .01f) && about(g.at().z, 0, .01f));   // nobody was moved by the ride
+            run({"d"}, 1);
+            walked = g.at();
+            g.set_ground("world_riding");
+            run({}, .5f);   // no key: he sits and stands still
+            CHECK(g.error().empty() && fact("sat") == "true" && fact("yaw") == eye);
+            CHECK(about(g.at().x, rides.x, .001f) && about(g.at().z, rides.z, .001f) && about(g.look(), looks, .001f));
+            const auto now = g.figures().at("horse").at();
+            CHECK(about(now.x, stands.x, .001f) && about(now.z, stands.z, .001f));
+        }
+        // meanwhile something was built where he was: he starts anew
+        g.set_ground("world");
+        save(play / "world_riding.lua", "edge(60)\nHORSE = {x = 0, z = 4}\nbox{x = 3, z = 7, w = 4, d = 4, h = 5}");
+        g.set_ground("world_riding");
+        run({}, .1f);
+        CHECK(g.error().empty() && fact("sat") == "false" && about(g.at().x, 0, .01f) && about(g.at().z, 0, .01f));
+        save(play / "world_riding.lua", "edge(60)\nHORSE = {x = 0, z = 4}");
+    }
+
+    // ---- the tiles
+    const json full{{"name", "Green"}, {"maps", {{"Body", {{"colour", "mounts/green.png"}}}}}}, brown{{"name", "Red"}}, blue{{"name", "Skin"}, {"saddle", "Pack"}, {"maps", {{"Body", {{"colour", "mounts/blue.png"}}}}}};
+    const auto table = [&](bool ox) {
+        json all{{"format", "uz.mounts/1"}, {"mounts", {{{"name", "Horse"}, {"figure", "horse"}, {"coats", {brown, full, blue}}}}}};
+        if (ox) all["mounts"].push_back({{"name", "Ox"}, {"figure", "ox"}, {"coats", {brown}}});
+        save(play / "mounts.json", all.dump());
+    };
+    table(false);
+    fs::create_directories(root / "Pipeline/panel/cache/glb");
+    fs::copy_file(work / "red.glb", root / "Pipeline/panel/cache/glb/one.glb", fs::copy_options::overwrite_existing);
+    write(root / "Pipeline/panel/cache/catalog.json", index_of({entry("Creatures/Demons/First", "First", 50, {listed("00-Body", "Pipeline/panel/cache/glb/one.glb", 60, 2)})}));
+    const auto open = [&](App& app, Hand& hand) {
+        app.show_area("Players");
+        app.show_moves(true);
+        app.moves().start_with("game");
+        for (int i = 0; i < 600 && !app.moves().ready(); ++i) { app.poll(); hand.frame(1 / 60.f); Sleep(10); }
+        if (!app.moves().ready()) throw std::runtime_error("the room is not read: " + app.moves().status());
+        app.moves().set_ground("world_riding");
+    };
+    const auto until = [](App& app, Hand& hand, const std::function<bool()>& there) {
+        for (int i = 0; i < 1000 && !there(); ++i) { app.poll(); hand.frame(1 / 60.f); Sleep(10); }
+        for (int i = 0; i < 10; ++i) hand.frame();
+        return there();
+    };
+    {
+    App app(root, nullptr, 1);
+    app.remember(root / "view.json", true);
+    app.read_index();
+    Hand hand(app);
+    hand.settle();
+    open(app, hand);
+    auto& room = app.moves();
+    const auto count = [&](int channel) {
+        hand.frame();
+        const auto p = hand.raw_read();
+        int n = 0;
+        for (int i = 0; i < p.width * p.height; ++i) { const auto* c = &p.rgba[std::size_t(i) * 4]; n += c[channel] > 60 && c[channel] > 2 * c[(channel + 1) % 3] && c[channel] > 2 * c[(channel + 2) % 3]; }
+        return n;
+    };
+    const auto press = [&](std::size_t i) { const auto [lo, hi] = app.tiles().at(i); hand.raw_move((lo.x + hi.x) / 2, (lo.y + hi.y) / 2); hand.button(0, true); hand.button(0, false); hand.frame(); };
+    const auto told = [&] { std::string s; for (const auto& row : room.rows()) { s += row.name + "=" + row.now + "("; for (const auto& o : *row.options) s += o.label + " "; s += ") "; } return s; };
+    CHECK(until(app, hand, [&] { return room.rows().size() == 3 && !room.changing(); }));
+    std::printf("%s\n", told().c_str());
+    CHECK(told() == "Mount=Horse(Horse ) Colour=Red(Red Green Skin ) saddle=War(War Pack ) " || told() == "Mount=Horse(Horse ) Colour=Red(Red Green Skin ) Saddle=War(War Pack ) ");
+    CHECK(app.tiles().size() == 6);
+    if (app.tiles().size() != 6) throw std::runtime_error("there are " + std::to_string(app.tiles().size()) + " tiles");
+    CHECK(app.tiles()[0].first.x == app.tiles()[1].first.x && app.tiles()[0].first.y < app.tiles()[1].first.y);   // one row for each choice
+    int red = count(0), green = count(1), blues = count(2);
+    std::printf("red with the blue saddle: %d %d %d\n", red, green, blues);
+    CHECK(red > 500 && blues > 200 && green < 50);
+    press(5);   // the saddle for the pack
+    CHECK(until(app, hand, [&] { return !room.changing(); }) && room.ride().worn.at("saddle") == "Pack");
+    red = count(0), green = count(1), blues = count(2);
+    std::printf("red with the green saddle: %d %d %d\n", red, green, blues);
+    CHECK(red > 500 && green > 200 && blues < 50);
+    press(4);
+    press(2);   // the green coat: no red is left, the saddle stays
+    CHECK(until(app, hand, [&] { return !room.changing(); }) && room.ride().coat == "Green" && room.ride().worn.at("saddle") == "War");
+    red = count(0), green = count(1), blues = count(2);
+    std::printf("green with the blue saddle: %d %d %d\n", red, green, blues);
+    CHECK(red < 50 && green > 500 && blues > 200);
+    press(3);   // a full skin with a saddle of its own: there is no other to choose
+    CHECK(until(app, hand, [&] { return !room.changing(); }) && app.tiles().size() == 5 && room.rows()[2].now == "Pack");
+    red = count(0), green = count(1), blues = count(2);
+    std::printf("the full skin: %d %d %d\n", red, green, blues);
+    CHECK(red < 50 && green > 200 && blues > 500);
+    press(2);
+    CHECK(until(app, hand, [&] { return !room.changing(); }) && app.tiles().size() == 6 && room.rows()[2].now == "War");   // and the own choice is back
+
+    table(true);   // a new mount is ready: it is there without a start
+    CHECK(until(app, hand, [&] { return room.rows().size() == 3 && room.rows()[0].options->size() == 2; }) && app.tiles().size() == 7);
+    press(1);
+    CHECK(until(app, hand, [&] { return !room.changing() && room.rows()[1].options->size() == 1; }) && room.ride().mount == "Ox" && room.rows()[1].now == "Red" && count(0) > 500);
+    CHECK(room.rows().size() == 4 && app.tiles().size() == 7 && !room.rows()[2].locked && room.rows()[3].now.empty() && count(1) < 50 && count(2) > 200);
+    press(5);   // the skin is worn: no saddle beside it, and none can be chosen
+    CHECK(room.rows()[3].now == "Armour" && room.rows()[2].locked && room.rows()[2].now.empty() && app.tiles().size() == 7 && count(1) > 200 && count(2) < 50);
+    press(4);
+    CHECK(room.rows()[2].now.empty() && count(2) < 50);
+    press(6);   // without the skin the saddle from before is back
+    CHECK(!room.rows()[2].locked && room.rows()[2].now == "War" && count(1) < 50 && count(2) > 200);
+    save(play / "mounts.json", "{ half");   // a broken table: the last good one goes on
+    const auto later = GetTickCount64() + 2500;
+    until(app, hand, [&] { return GetTickCount64() > later; });
+    CHECK(room.rows().size() == 4 && room.rows()[0].options->size() == 2);
+    table(true);
+    room.set_ground("world");
+    hand.frame();
+    CHECK(room.rows().empty() && app.tiles().empty() && count(0) < 50);   // no horse and no tiles on the other ground
+    }
+    App again(root, nullptr, 1);   // it is kept
+    again.remember(root / "view.json", true);
+    again.read_index();
+    Hand hand(again);
+    hand.settle();
+    open(again, hand);
+    CHECK(until(again, hand, [&] { return again.moves().rows().size() == 4 && !again.moves().changing(); }) && again.moves().ride().mount == "Ox" && again.moves().rows()[0].now == "Ox");
+}
+
 }  // namespace
 
 // ---- falling, in a process of its own
@@ -4432,7 +4663,7 @@ int main(int count, char** list) {
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
     const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
-                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"choices", test_choices}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"to-see", test_to_see}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
+                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"choices", test_choices}, {"mounts", test_mounts}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"to-see", test_to_see}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;
         const int before = failures;

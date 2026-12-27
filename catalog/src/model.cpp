@@ -469,12 +469,20 @@ std::size_t Mesh::triangles() const {
     return n;
 }
 
-std::string worn_of(const Mesh& mesh, const std::string& choice, const Worn& worn) {
+static std::string wanted_of(const Mesh& mesh, const std::string& choice, const Worn& worn) {
     const auto wanted = worn.find(choice);
     if (wanted != worn.end() && (wanted->second.empty() || std::any_of(mesh.objects.begin(), mesh.objects.end(), [&](const Object& o) { return o.choice == choice && o.label == wanted->second; }))) return wanted->second;
     const auto marked = std::find_if(mesh.objects.begin(), mesh.objects.end(), [&](const Object& o) { return o.choice == choice && o.by_default; });
     return marked == mesh.objects.end() ? std::string() : marked->label;
 }
+
+bool locked(const Mesh& mesh, const std::string& choice, const Worn& worn) {
+    return std::any_of(mesh.objects.begin(), mesh.objects.end(), [&](const Object& o) {
+        return o.choice != choice && std::find(o.locks.begin(), o.locks.end(), choice) != o.locks.end() && wanted_of(mesh, o.choice, worn) == o.label;
+    });
+}
+
+std::string worn_of(const Mesh& mesh, const std::string& choice, const Worn& worn) { return locked(mesh, choice, worn) ? std::string() : wanted_of(mesh, choice, worn); }
 
 std::vector<char> unworn_of(const Mesh& mesh, const Worn& worn) {
     if (std::all_of(mesh.objects.begin(), mesh.objects.end(), [](const Object& o) { return o.choice.empty(); })) return {};
@@ -811,6 +819,8 @@ Model load_glb(const std::filesystem::path& file, const std::function<bool()>& s
                 for (const auto& [key, to] : {std::pair{"state", &o.state}, {"note", &o.note}, {"time", &o.time}, {"choice", &o.choice}, {"label", &o.label}, {"picture", &o.picture}})
                     if (told.contains(key) && told[key].is_string()) *to = told[key].get<std::string>();
                 o.by_default = told.contains("default") && told["default"] == true;
+                if (const auto locks = told.find("locks"); locks != told.end() && locks->is_array())
+                    for (const auto& one : *locks) if (one.is_string()) o.locks.push_back(one.get<std::string>());
             }
             if (o.label.empty()) o.label = o.name;
         }

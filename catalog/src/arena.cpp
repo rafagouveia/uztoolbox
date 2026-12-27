@@ -104,7 +104,41 @@ void Arena::set_figure(const std::string& name, const FigureMesh& mesh, std::siz
     for (const auto& image : mesh.images) f.maps.push_back(renderer_->upload(image.picture, image.texel, true));
     f.parts = mesh.parts;
     if (!part_) part_ = d->constants(sizeof(ArenaPart));
+    dress(f);
     figures_[name] = std::move(f);
+}
+
+void Arena::wear(const std::string& name, const std::map<std::string, std::string>& worn) {
+    if (const auto it = figures_.find(name); it != figures_.end()) it->second.worn = worn, dress(it->second);
+}
+
+void Arena::paint(const std::string& name, const std::map<std::string, std::array<int, 3>>& coat, std::vector<Texture> maps) {
+    const auto it = figures_.find(name);
+    if (it == figures_.end()) return;
+    it->second.coat = coat;
+    it->second.coat_maps = std::move(maps);
+    dress(it->second);
+}
+
+void Arena::dress(OnCard& card) {
+    card.drawn.clear();
+    for (std::size_t i = 0; i < card.parts.size(); ++i) {
+        const auto& p = card.parts[i];
+        if (!p.choice.empty()) {
+            const auto worn = card.worn.find(p.choice);
+            const bool there = worn != card.worn.end() && (worn->second.empty() || std::any_of(card.parts.begin(), card.parts.end(), [&](const auto& q) { return q.choice == p.choice && q.label == worn->second; }));
+            if (there ? p.label != worn->second : !p.by_default) continue;
+        }
+        OnCard::Drawn d{.part = i};
+        const int own[] = {p.colour, p.normal, p.orm};
+        gpu::View* const none[] = {static_cast<gpu::View*>(colour_.view), static_cast<gpu::View*>(normal_.view), static_cast<gpu::View*>(orm_.view)};
+        const auto coat = card.coat.find(p.material);
+        for (int k = 0; k < 3; ++k) {
+            const int other = coat == card.coat.end() ? -1 : coat->second[k];
+            d.maps[k] = other >= 0 ? static_cast<gpu::View*>(card.coat_maps[other].view) : own[k] >= 0 ? static_cast<gpu::View*>(card.maps[own[k]].view) : none[k];
+        }
+        card.drawn.push_back(d);
+    }
 }
 
 void Arena::set_world(const Blockout& world) {
@@ -217,13 +251,11 @@ gpu::View* Arena::draw(const Shot& shot, const std::vector<Matrix34>& bones, int
             c->resources(0, {card.bones_view});
             c->constants(1, {part_});
             c->vertex_shader(shadow ? vs_figure_shadow_ : vs_body_);
-            for (const auto& p : card.parts) {
-                const auto map = [&](int i) -> gpu::View* { return i >= 0 ? static_cast<gpu::View*>(card.maps[i].view) : nullptr; };
+            for (const auto& d : card.drawn) {
+                const auto& p = card.parts[d.part];
                 ArenaPart set{{p.tint[0], p.tint[1], p.tint[2], p.tint[3]}, p.cutoff, p.strands, p.metal, p.rough, p.normal >= 0 ? 1.f : 0.f, p.orm >= 0 ? 1.f : 0.f, {}};
                 c->write(part_, &set, sizeof set);
-                gpu::View* const maps[] = {p.colour >= 0 ? map(p.colour) : static_cast<gpu::View*>(colour_.view), p.normal >= 0 ? map(p.normal) : static_cast<gpu::View*>(normal_.view),
-                                           p.orm >= 0 ? map(p.orm) : static_cast<gpu::View*>(orm_.view)};
-                c->resources(1, maps);
+                c->resources(1, d.maps);
                 c->pixel_shader(shadow ? p.cutoff > 0 ? static_cast<gpu::Shader*>(ps_figure_shadow_) : nullptr : static_cast<gpu::Shader*>(ps_figure_));
                 if (!shadow) c->raster(p.two_sided ? kOpen : kSolid);
                 c->draw_indexed(p.count, 1, p.first, 0);

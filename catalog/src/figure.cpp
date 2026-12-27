@@ -43,10 +43,10 @@ FigureFile load_figure(const std::filesystem::path& glb) {
         for (std::size_t j = 0; j < m.skins[s].joints.size(); ++j) f.bones.push_back({m.skins[s].joints[j], m.skins[s].inverse_bind[j]});
     }
     auto& mesh = out.mesh;
-    const auto unworn = unworn_of(m);   // of several saddles, the first
+    const auto unworn = unworn_of(m);
     for (std::size_t k = 0; k < m.draws.size(); ++k) {
         const auto& d = m.draws[k];
-        if (d.placed || (k < unworn.size() && unworn[k])) continue;
+        if (d.placed) continue;
         unsigned first = 0;
         if (d.skin >= 0) first = base[d.skin];
         else {
@@ -56,6 +56,9 @@ FigureFile load_figure(const std::filesystem::path& glb) {
         }
         const auto& look = m.materials[d.material];
         FigureMesh::Part part;
+        part.material = look.name;
+        if (d.object >= 0 && static_cast<std::size_t>(d.object) < m.objects.size()) part.choice = m.objects[d.object].choice, part.label = m.objects[d.object].label;
+        part.by_default = k >= unworn.size() || !unworn[k];
         part.first = static_cast<unsigned>(mesh.indices.size());
         part.count = d.index_count;
         part.colour = look.base; part.normal = look.normal; part.orm = look.orm;

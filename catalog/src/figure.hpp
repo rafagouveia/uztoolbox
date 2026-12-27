@@ -25,7 +25,8 @@ struct FigureModel {   // what moves; shared by the game and whoever shows it
     int node(const std::string& name) const;
 };
 struct FigureMesh {   // what goes to the card
-    struct Part { unsigned first = 0, count = 0; int colour = -1, normal = -1, orm = -1; float tint[4] = {1, 1, 1, 1}; float cutoff = 0, strands = 0, metal = 1, rough = 1; bool two_sided = false; };
+    struct Part { unsigned first = 0, count = 0; int colour = -1, normal = -1, orm = -1; float tint[4] = {1, 1, 1, 1}; float cutoff = 0, strands = 0, metal = 1, rough = 1; bool two_sided = false;
+        std::string material, choice, label; bool by_default = true; };   // of several saddles one is worn, the first or the one that the file names
     std::vector<BodyMesh::Vertex> vertices;
     std::vector<std::uint32_t> indices;
     std::vector<Part> parts;
@@ -46,6 +47,7 @@ public:
     Step step(float dt, float rate);
     void place(const Vec3& at, const Quat& look);
     bool placed() const { return placed_; }
+    void leave() { placed_ = false; }          // it stands nowhere, as at first
     const Vec3& at() const { return at_; }
     const Quat& look() const { return look_; }
     int clip() const { return clip_; }

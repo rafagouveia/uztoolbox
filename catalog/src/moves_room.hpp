@@ -2,10 +2,14 @@
 #pragma once
 #include "arena.hpp"
 #include "background.hpp"
+#include "mounts.hpp"
+#include "pieces.hpp"
 #include "play.hpp"
 
 #include <imgui.h>
 
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -32,6 +36,13 @@ public:
     void list(float width);                    // inside the left column
     void middle(ImVec2 at, ImVec2 size, float bar);
     void data(ImVec2 at, ImVec2 size);
+    // ---- the mount of the riding ground, its colour and what it wears
+    std::vector<TileRow> rows() const;         // what can be chosen now: nothing outside of the riding ground and while one rides
+    void pick(const std::string& row, const std::string& label);
+    const Ride& ride() const { return ride_; }
+    void ride_with(Ride next);                 // also before anything is read
+    bool changing() const { return laying_ || reading_; }
+    std::function<void(ImVec2 at, ImVec2 size)> tiles;   // draws the rows over the picture
     std::size_t clips() const { return library_ ? library_->moves.clips.size() : 0; }
 
     // ---- for the checks without a window
@@ -40,7 +51,7 @@ public:
     void set_ground(const std::string& name);
     void set_value(const std::string& name, double value);   // one of the game; of a choice: its number
     void turn_eye(float yaw, float pitch, float away) { yaw_ = yaw; pitch_ = pitch; away_ = away; }
-    void draw_clip(int width, int height) { yaw_ += .01f; clip_scene(width, height); }   // the clip alone, without the controls, from a little further round every time
+    void draw_clip(int width, int height) { yaw_ += .01f; mode_ == Mode::Game ? game_scene(width, height) : clip_scene(width, height); }   // the clip or the game alone, without the controls, from a little further round every time
     void show_bones(bool on) { bones_ = on; }
     // Plays the game by itself: "w 1.5, w+d 1, - 1" are keys and seconds; `mouse x`: the look turns so many degrees a second.
     // Gives `count` pictures side by side and what was measured.
@@ -55,6 +66,16 @@ private:
     bool watch_figures();                      // true: one of them is being read
     void read_figure(const std::string& name);
     void take_figure(FigureFile& got);
+    struct Coat;
+    bool watch_mounts();                       // true: the table is another one
+    const Mount* mount() const;                // the chosen one, or the first; null: there is no table
+    const Mount::Coat* coat() const;
+    std::string file_of(const std::string& figure) const;   // Play/<this>.glb
+    std::map<std::string, std::string> worn() const;
+    void know_mount();                         // the tiles and the pairs of the rider follow the choice
+    void change_mount();
+    static Coat maps_of(const std::filesystem::path& folder, const Mount::Coat* coat);
+    void lay_coat(bool at_once = false);
     enum class Mode { Clip, Game };
     void choose(const ClipInfo& clip);
     void clip_scene(int width, int height);
@@ -84,6 +105,16 @@ private:
     std::vector<Stamp> read_, seen_, not_taken_;   // in use; at the last look; refused
     std::vector<std::string> maps_;            // the files of the body's maps
     std::string refused_;
+    std::string game_ground_ = "world";        // where "game" leads back to from the riding
+    std::vector<Mount> mounts_;
+    std::vector<Stamp> mounts_seen_, mounts_read_;
+    bool mounts_known_ = false, laying_ = false;
+    std::string mounts_wrong_;                 // why the newest table or the coat is not in use
+    Ride ride_;
+    std::vector<Option> mount_tiles_, coat_tiles_, only_;   // only: the saddle of a full skin
+    std::vector<WornOne> gear_;                // of the figure that is there
+    std::shared_ptr<const FigureModel> mounted_;   // the mount that is there: which of its pieces lock others
+    std::shared_ptr<std::atomic<unsigned>> coats_ = std::make_shared<std::atomic<unsigned>>(0);   // counts the changes: an older one stops
     std::set<std::string> fresh_;              // the clips that came with the last change
     std::unique_ptr<Library3> library_;
     std::unique_ptr<Arena> arena_;

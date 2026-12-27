@@ -22,6 +22,10 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
   and a button that takes further pictures. The scene can be changed there: pieces, the pose of the creature and every lamp.
   An effect of UzVFX in the list plays at a click, moving, on both backends (`vfx/uzvfx-live.dll` beside the program); `--effect` draws one without a window.
   The list "Para ver" holds what became ready and was not seen yet, laid from outside as small files, with "aceito" and "refazer" on each item.
+  In the riding ground the mount, its colour and its saddle are chosen on the same tiles as the saddles of a model: every mount of
+  `Play/mounts.json` is there without a restart, a colour is a change of maps and the choice is kept (`--mount "NAME/COLOUR/SADDLE"`).
+  A piece one wears can lock other choices: extras `"locks": ["saddle"]` beside `choice` dims those tiles while it is worn, in the model view and in the riding ground.
+  Every ground of the game stays as it was left while the program runs: place, look, camera, and who rode sits again.
   `--tab` also opens a window on that tab. The sounds of a creature (`Audios/sounds.json`) are played in time with its clips, with volume and mute.
 - **Delivery:** `delivery.consolidate` joins the pieces of a creature into one skinned mesh with material atlases,
   sockets, collision boxes and LODs. `delivery.cook_uzengine` writes the UzEngine files of a delivery.

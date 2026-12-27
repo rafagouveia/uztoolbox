@@ -117,6 +117,7 @@ struct Object {   // what is chosen in a scene: a node with a mesh, or the node 
     std::size_t triangles = 0;
     std::string state, note, time;   // of a part of a live assembly: the extras of its node
     std::string choice, label, picture;   // extras too: of the objects with the same "choice" (a saddle) one is worn at a time; its short name, and its picture as seen from the project
+    std::vector<std::string> locks;       // the choices that this one brings itself while it is worn (a full skin with its own saddle): nothing of them is worn then
     bool by_default = false;
     std::size_t points = 0;          // as Mesh::points(), only in a file with a choice
 };
@@ -199,6 +200,7 @@ void pose_nodes(const Model& model, int clip, float time, std::vector<DirectX::X
 void palette(const Model& model, const std::vector<DirectX::XMFLOAT4X4>& world, std::vector<DirectX::XMFLOAT3X4>& bones);
 using Worn = std::map<std::string, std::string>;        // {"saddle": "War"}; "" is none of them. What the file does not have counts as not chosen: then it is the one the file marks
 std::string worn_of(const Mesh& mesh, const std::string& choice, const Worn& worn);
+bool locked(const Mesh& mesh, const std::string& choice, const Worn& worn);   // by the worn one of another choice
 std::vector<char> unworn_of(const Mesh& mesh, const Worn& worn = {});
 // The bounds of the skinned mesh in a pose (clip -1: at rest), along the axes of the turned model; without what is not worn.
 Box XM_CALLCONV pose_box(const Model& model, int clip, float time, DirectX::FXMMATRIX turn = DirectX::XMMatrixIdentity(), int only = -1);   // only: of one object
