@@ -39,5 +39,8 @@ miniz 11.0.2
 
 ufbx 0.14.3
 @UFBX_NOTICE@
+
+Zstandard 1.5.7 (decoder)
+@ZSTD_NOTICE@
 )UZASSET_NOTICE";
 }

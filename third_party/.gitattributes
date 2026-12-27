@@ -9,3 +9,4 @@ cgltf.h -text
 meshoptimizer/** -text
 xatlas/** -text
 ufbx/** -text
+zstd/** -text

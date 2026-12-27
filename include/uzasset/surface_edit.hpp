@@ -67,4 +67,8 @@ double signed_volume(const fbx::Mesh& mesh);
 std::size_t count_turned_faces(const fbx::Mesh& before, const fbx::Mesh& after);
 std::vector<fbx::Double3> smooth_normals(const fbx::Mesh& mesh, const JoinedPlaces& skin);  // per place, by the angle at the point
 
+// Normals and tangents of the document, where it has them, turn as the smooth normal of their place turns.
+// `old_normals`: smooth_normals of the mesh before its points moved.
+void turn_normals(fbx::Mesh& mesh, const JoinedPlaces& skin, const std::vector<fbx::Double3>& old_normals);
+
 } // namespace uzasset

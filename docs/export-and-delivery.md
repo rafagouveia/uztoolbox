@@ -98,6 +98,8 @@ every clip goes into `A_<name without SKM_/SK_/SM_>_<clip>.fbx`, the skeleton al
 linked pictures, skeleton, weights and clips as actions. Hair, cloth simulation, cameras, lights and blend shapes are not written.
 Parameters, what is kept and what is not: [blend-export.md](blend-export.md).
 
+`import.blend` (source `input`, a `.blend` of Blender 5) reads the other way, without Blender: [blend-import.md](blend-import.md).
+
 `import.fbx` (source `input`, an `.fbx` file; no parameters; writes outputs) reads an FBX with the pinned ufbx into
 `<first mesh object>.uzsource`; a file without a mesh gives a document under its own name.
 

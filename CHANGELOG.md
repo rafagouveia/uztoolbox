@@ -34,6 +34,8 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
 - **FBX:** `export.fbx` writes binary FBX (meshes, material slots, skeleton, weights, clips) from a `.uzsource` document,
   without the Autodesk SDK and without Blender. Every file is read back with ufbx before it is published.
   `import.fbx` reads an FBX of any right-handed axes and unit into such a document and names what it could not take.
+- **Read a .blend:** `import.blend` reads a `.blend` of Blender 5 (meshes, UV, colours, normals, materials, skeleton, weights, clips; sockets and
+  objects in the report) into a `.uzsource` document, without Blender. What it does not compute it refuses by name.
 - **Measures on a mesh:** `geometry.thickness` (way to the next surface behind and in front of every polygon) and
   `geometry.distance` (every vertex to the surface of another mesh), from and to `.uzsource` documents.
 - **Two pieces:** `geometry.distance --signed` says how much of a piece lies behind the surface of another one: how many

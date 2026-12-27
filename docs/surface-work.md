@@ -36,3 +36,27 @@ It is a picture to judge form, pose, fit and paint: nothing is mirrored in anyth
 
 Beside Blender (Cycles), a creature with maps in three frames of a run and at rest, two cameras with a lens and two parallel: 99.88 to
 99.94 % of the pixels on the same side of the outline, its box at most one pixel off; a lens 2 % longer is off by 9.
+
+## `geometry.lay_on` (`src/surface_lay.cpp`)
+
+One mesh laid on another, as the shrinkwrap modifier does: cloth out of the body, a low on its high. Sources `input` and `target` (documents)
+and `how` (JSON); result `laid.uzsource`, the same points and faces in new places, normals and tangents turned with them.
+
+| Key of `how` | Meaning |
+|---|---|
+| `mesh`, `target` | names, needed where a document has more than one mesh |
+| `way` | `nearest` place (default), along the point's own `normal`, or along `axis` |
+| `axis`, `back` | the direction; also backwards, whichever is nearer (true) |
+| `side`, `distance` | `on` (default): at the distance, on the side where the point is. `outside`: only what is nearer than the distance, or inside, goes out to it. `above`: over the place, along the smooth normal of the target |
+| `limit` | a point with farther to go keeps its place; 0: none |
+| `region` | a `uzasset.region/1` as in `geometry.smooth`; a share between 0 and 1 goes that part of the way; share 0 stays bit for bit |
+| `smooth` | rounds in which the net is evened and laid again |
+| `settle` | with a distance: a point that came out too near to another part goes on, at most so often (8); 1 is one step, as Blender does |
+
+Exit code 2: a point of the whole region is more than 0.05 mm from where it was asked to be (`off`: there is no room, as between two
+thighs), a face turned over, or the region is empty; the file is written all the same. Points are laid, not faces: a coarse net may still
+cut through a finer target.
+
+Beside Blender (cloth of 11,112 points on a body of 214,048 faces): on the surface with a mask, outside at 6 mm and along an axis the same
+to 0.0005 mm for 99 % of the points; the few others lie midway between two places equally near. `above` differs (up to 0.7 mm at 7 mm):
+Blender took the normal of the flat face there, this one the smooth normal, so no steps show.

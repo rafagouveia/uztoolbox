@@ -1,12 +1,15 @@
 // Work on surfaces of a source document that an editor did before.
 // geometry.picture: a figure in a pose, from a camera with a lens, in clay or painted, on the processor and without a window.
+// geometry.lay_on: one surface laid on another, with a region and a limit.
 #include "uzasset/cook_preview.hpp"
 #include "uzasset/figure_picture.hpp"
 #include "uzasset/operation_families.hpp"
 #include "uzasset/source_ops.hpp"
+#include "uzasset/surface_lay.hpp"
 
 #include <cmath>
 #include <numbers>
+#include <optional>
 #include <set>
 
 namespace uzasset::ops {
@@ -251,7 +254,77 @@ Result run_picture(const Json& p, const std::map<std::string, fs::path>& sources
     return {std::move(report), std::move(written), pass};
 }
 
-Result run_surface_work(const std::string&, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+const fbx::Mesh& named_mesh(const fbx::Scene& scene, const std::string& name, const std::string& role) {
+    if (name.empty() && scene.meshes.size() == 1) return scene.meshes.front();
+    for (const fbx::Mesh& m : scene.meshes)
+        if (m.name == name) return m;
+    throw std::invalid_argument(name.empty() ? role + " has more than one mesh: name one" : role + " has no mesh " + name);
+}
+
+Result run_lay_on(const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+    require_new_folder("geometry.lay_on", out);
+    Json source_files = Json::array();
+    fbx::Scene scene = read_scene(sources.at("input"), "input", source_files);
+    const fbx::Scene on = read_scene(sources.at("target"), "target", source_files);
+    const Ordered file = Ordered::parse(read_source(sources.at("how"), "how", source_files));
+    if (!file.is_object()) throw std::invalid_argument("how must be an object");
+    Reader r{file, "how"};
+    LayOptions o;
+    const auto metres = [&](const char* name) {
+        const double v = r.number(name, 0);
+        if (v < 0) r.refuse(name, "must be 0 or more");
+        return v;
+    };
+    const auto rounds = [&](const char* name, double fallback, double least) {
+        const double v = r.number(name, fallback);
+        if (v < least || v > 1000 || v != std::floor(v)) r.refuse(name, "must be a whole number up to 1000");
+        return static_cast<std::uint32_t>(v);
+    };
+    const std::string way = r.text("way", "nearest"), side = r.text("side", "on"), name = r.text("mesh", "");
+    if (way == "normal") o.way = LayOptions::Way::normal;
+    else if (way == "axis") o.way = LayOptions::Way::axis;
+    else if (way != "nearest") r.refuse("way", "must be nearest, normal or axis");
+    if (side == "outside") o.side = LayOptions::Side::outside;
+    else if (side == "above") o.side = LayOptions::Side::above;
+    else if (side != "on") r.refuse("side", "must be on, outside or above");
+    if (r.has("axis") != (way == "axis")) r.refuse("axis", "belongs to the way axis, and only to it");
+    if (way == "axis") o.axis = r.numbers<3>("axis");
+    o.distance = metres("distance"), o.limit = metres("limit");
+    o.smooth = rounds("smooth", 0, 0), o.settle = rounds("settle", 8, 1);
+    if (r.has("back")) {
+        if (!file.at("back").is_boolean()) r.refuse("back", "must be true or false");
+        o.back = file.at("back").get<bool>();
+    }
+    const fbx::Mesh& target = named_mesh(on, r.text("target", ""), "target");
+    std::optional<Region> region;
+    if (r.has("region")) region = parse_region(Json::parse(file.at("region").dump()));
+    r.end();
+    const std::string which = !name.empty() ? name : region ? region->mesh : name;
+    if (region && !region->mesh.empty() && region->mesh != which) r.refuse("region", "names another mesh");
+    fbx::Mesh& mesh = scene.meshes[static_cast<std::size_t>(&named_mesh(scene, which, "input") - scene.meshes.data())];
+    const JoinedPlaces places = join_places(mesh);
+    const std::vector<double> shares = region ? region_shares(mesh, places, *region) : std::vector<double>(places.size(), 1);
+    const LayReport done = lay_on(mesh, places, shares, target, o);
+    const bool pass = done.in_region && !done.off && !done.turned_faces;
+    const auto millimetres = [](std::vector<double> v) {
+        for (double& x : v) x *= 1000;
+        return v;
+    };
+    const std::string bytes = fbx::serialize_scene(scene);
+    fs::create_directories(out);
+    write_file(out / "laid.uzsource", bytes.data(), bytes.size());
+    Json report = header("geometry.lay_on", std::move(source_files), p);
+    report["diagnostics_pass"] = pass;
+    report["summary"] = {{"mesh", mesh.name}, {"target", target.name}, {"vertices", mesh.positions.size()}, {"in_region", done.in_region}, {"moved", done.moved}, {"out_of_reach", done.out_of_reach},
+                         {"way_mm", spread(millimetres(done.way))}, {"off_mm", done.error.empty() ? Json() : spread(millimetres(done.error))}, {"off", done.off}, {"faces_turned_over", done.turned_faces}};
+    report["files"] = {"laid.uzsource"};
+    report["limitations"] = {"off_mm is measured where the way says how far from the target a point has to be: the nearest way, or a distance of 0; not for the side `above`.",
+                             "Points are laid, not faces: between two points a coarse mesh may still cut through a finer target."};
+    return {std::move(report), {out / "laid.uzsource"}, pass};
+}
+
+Result run_surface_work(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+    if (operation == "geometry.lay_on") return run_lay_on(p, sources, out);
     return run_picture(p, sources, out);
 }
 
@@ -271,7 +344,11 @@ Family surface_work_family() {
               notes, true,
               "Pictures of a figure at rest, in a frame of a clip or in a given pose, from cameras with a lens or parallel ones, in clay or painted: one PNG for each camera, on the processor and without a window. "
               "cameras: JSON, for each name a camera (docs/geometry.md) or a view as in geometry.clay. A camera that sees nothing is a defect (exit code 2)",
-              {"uzsource", "json"}}},
+              {"uzsource", "json"}},
+             {"geometry.lay_on", 1, {"input", "target", "how"}, {}, notes, true,
+              "Lays one mesh on another: to the nearest place, along the normals or along an axis; on it, only out of it or above it, at a distance, as far as a region and a limit let it. "
+              "how: JSON (docs/surface-work.md). Points and faces stay the same ones. A point that is not where it was asked to be, a face that turned over and an empty region are defects (exit code 2)",
+              {"uzsource", "uzsource", "json"}}},
             &run_surface_work};
 }
 

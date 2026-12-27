@@ -37,7 +37,7 @@ application API, not a browser UI or a remotely exposed service.
   source the registry declares `json` (`source_kinds`): a `.json` file of the same
   size bound, snapshotted as `<name>.json` and checked as strict UTF-8 JSON
   (nesting at most 32), and a source it declares `uzsource` (`export.fbx`, `export.blend`, `geometry.thickness`, `geometry.distance`, `geometry.clay`, `geometry.compare`, `geometry.smooth`, `geometry.carry`, `geometry.picture`, `geometry.crossings`, `geometry.visible`, `uv.audit`) or `fbx`
-  (`import.fbx`): a `.uzsource` or `.fbx` file of the same size bound, whose content the
+  (`import.fbx`) or `blend` (`import.blend`): a `.uzsource`, `.fbx` or `.blend` file of the same size bound, whose content the
   operation itself checks in the worker. Direct inspection still supports glTF. Inputs must remain inside the configured
   root and outside the store; reparse paths and external resources are rejected.
 - Tree snapshots (phase17 1.2): an operation whose source references other files

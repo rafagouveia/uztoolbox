@@ -85,6 +85,42 @@ try {
         Check ((Picture 'f' $bar $bad[0] @()) -eq 1 -and $said -match $bad[1]) "refused with a name ($($bad[1])): $said"
     }
     Check (-not (Test-Path -LiteralPath (Join-Path $work 'f'))) 'a refused call writes nothing'
+
+    # geometry.lay_on: a net of four points over a floor of 2 x 2 m, two of them 100 mm over it and two 20 mm under it.
+    function Positions([string]$Out) {
+        [byte[]]$bytes = [IO.File]::ReadAllBytes((Join-Path $work $Out 'laid.uzsource'))
+        $length = [int][BitConverter]::ToUInt64($bytes, 8)
+        $where = ([Text.Encoding]::UTF8.GetString($bytes, 16, $length) | ConvertFrom-Json -AsHashtable -Depth 32).meshes[0].positions
+        return @(0..($where.count - 1) | ForEach-Object { [BitConverter]::ToDouble($bytes, 16 + $length + $where.offset + 8 * $_) })
+    }
+    function Sheet([string]$Name, [double[]]$Points, [double[]]$Corners) {
+        return Save-Document "$Name.uzsource" ([ordered]@{ schema = 'uzasset.source/2'; units = 'metres'; frame = 'z_up'; name = $Name; materials = @(); bones = @(); clips = @()
+                meshes = @(@{ name = $Name; positions = (Block 'f64' $Points); face_sizes = (Block 'u32' (@(4) * ($Corners.Count / 4))); corners = (Block 'u32' $Corners); materials = @(); colors = @(); uv = @() }) })
+    }
+    function Lay([string]$Out, [string]$Mesh, [string]$Target, [string]$How) {
+        return Op @('geometry.lay_on', '--source', "input=$Mesh", '--source', "target=$Target", '--source', "how=$(Text "$Out.json" $How)", '--output-dir', (Join-Path $work $Out))
+    }
+    function Heights([string]$Out) { $p = Positions $Out; return (@($p[2], $p[5], $p[8], $p[11]) | ForEach-Object { "$([Math]::Round($_, 9))" }) -join ' ' }
+    $floor = Sheet 'Floor' @(-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0) @(0, 1, 2, 3)
+    $net = Sheet 'Net' @(-0.5, -0.5, 0.1, 0.5, -0.5, 0.1, 0.5, 0.5, -0.02, -0.5, 0.5, -0.02) @(0, 1, 2, 3)
+    foreach ($case in @(@('on', '{}', '0 0 0 0'), @('gap', '{"distance": 0.05}', '0.05 0.05 -0.05 -0.05'), @('out', '{"side": "outside", "distance": 0.05}', '0.1 0.1 0.05 0.05'),
+            @('above', '{"side": "above", "distance": 0.05}', '0.05 0.05 0.05 0.05'), @('axis', '{"way": "axis", "axis": [0, 0, -3]}', '0 0 0 0'),
+            @('ahead', '{"way": "axis", "axis": [0, 0, -1], "back": false}', '0 0 -0.02 -0.02'), @('reach', '{"limit": 0.05}', '0.1 0.1 0 0'),
+            @('part', '{"region": {"schema": "uzasset.region/1", "places": [{"box": [[-1, -1, -1], [0, 1, 1]]}]}}', '0 0.1 -0.02 0'))) {
+        Check ((Lay $case[0] $net $floor $case[1]) -eq 0) "$($case[0]): $said"
+        Check ((Heights $case[0]) -eq $case[2]) "$($case[0]): $(Heights $case[0])"
+    }
+    $said = (Report 'reach').summary
+    Check ($said.out_of_reach -eq 2 -and $said.moved -eq 2 -and $said.off -eq 0) "the limit holds two points: $($said | ConvertTo-Json)"
+    # Between two walls 6 mm apart, facing each other, no point is 5 mm from both.
+    $walls = Sheet 'Walls' @(-0.003, -1, -1, -0.003, 1, -1, -0.003, 1, 1, -0.003, -1, 1, 0.003, -1, -1, 0.003, -1, 1, 0.003, 1, 1, 0.003, 1, -1) @(0, 1, 2, 3, 4, 5, 6, 7)
+    $between = Sheet 'Between' @(0.001, -0.1, 0, 0.001, 0.1, 0, 0.001, 0.1, 0.1, 0.001, -0.1, 0.1) @(0, 1, 2, 3)
+    Check ((Lay 'narrow' $between $walls '{"side": "outside", "distance": 0.005}') -eq 2 -and (Report 'narrow').summary.off -eq 4) "no room is a defect: $said"
+    Check ((Lay 'none' $net $floor '{"region": {"schema": "uzasset.region/1", "places": [{"box": [[5, 5, 5], [6, 6, 6]]}]}}') -eq 2) 'an empty region is a defect'
+    foreach ($bad in @(@('{"way": "axis"}', 'axis'), @('{"axis": [0, 0, 1]}', 'axis'), @('{"distance": -1}', 'distance'), @('{"smooth": 1.5}', 'smooth'), @('{"offset": 1}', 'offset'), @('{"target": "Hat"}', 'Hat'), @('{"way": "axis", "axis": [0, 0, 0]}', 'axis|direction'))) {
+        Check ((Lay 'refused' $net $floor $bad[0]) -eq 1 -and $said -match $bad[1]) "refused with a name ($($bad[1])): $said"
+    }
+    Check (-not (Test-Path -LiteralPath (Join-Path $work 'refused'))) 'a refused lay writes nothing'
     "surface_work_tests: $count checks passed"
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

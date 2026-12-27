@@ -67,7 +67,7 @@ UzToolbox is at version **0.1.0**, in development — see [`CHANGELOG.md`](CHANG
 | **References and assembly** | `references.readiness`, `assembly.measure`, `assembly.apply`, `assembly.evidence` | Rigid placement only ([details](docs/assembly.md)) |
 | **Hair** | `hair.atlas`, `hair.cards`, `hair.lod`, `hair.cards_glb`, `hair.cards_skinned_glb`, `hair.motion`, `hair.contracts` | Cards only; groom export is refused as not implemented ([details](docs/hair.md)) |
 | **Rig** | `rig.validate_skeleton`, `rig.weights`, `rig.weights_masked`, `rig.weights_transfer`, `rig.rom`, `rig.rom_evidence` | Linear blend skinning; no physics ([details](docs/rig.md)) |
-| **Export and delivery** | `export.skinned_glb`, `export.textured_glb`, `export.skinned_textured_glb`, `export.fbx`, `import.fbx`, `export.blend`, `delivery.consolidate`, `delivery.cook_uzengine` | GLB, UzEngine files and FBX of meshes, skeletons and clips, written and read; `.blend` written without Blender; no blend shapes ([details](docs/export-and-delivery.md), [.blend](docs/blend-export.md), [source document](docs/source-document.md)) |
+| **Export and delivery** | `export.skinned_glb`, `export.textured_glb`, `export.skinned_textured_glb`, `export.fbx`, `import.fbx`, `export.blend`, `import.blend`, `delivery.consolidate`, `delivery.cook_uzengine` | GLB, UzEngine files and FBX of meshes, skeletons and clips, written and read; `.blend` written without Blender; no blend shapes ([details](docs/export-and-delivery.md), [.blend](docs/blend-export.md), [source document](docs/source-document.md)) |
 | **Production log** | `production.inspect` | Read-only replay of an Assets3D log ([details](docs/production.md)) |
 
 An operation report is a measurement, not the approval of an asset.

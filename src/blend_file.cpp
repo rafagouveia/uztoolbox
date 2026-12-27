@@ -1,9 +1,11 @@
 #include "uzasset/blend_file.hpp"
 
 #include <miniz.h>
+#include <zstd.h>
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -242,8 +244,14 @@ Dna::Place Dna::place(int structure, std::string_view path) const {
 
 File::File(std::string bytes) : bytes_(std::move(bytes)) {
     if (bytes_.starts_with("\x1f\x8b")) bytes_ = gunzip(bytes_);
-    if (bytes_.starts_with("\x28\xb5\x2f\xfd")) bad("the file is packed with Zstandard, which is not read here");
-    if (!bytes_.starts_with("BLENDER17-01v")) bad("not a .blend of the format of Blender 5");
+    if (bytes_.starts_with("\x28\xb5\x2f\xfd")) bytes_ = unzstd(bytes_);
+    if (bytes_.starts_with("BLENDER-v") || bytes_.starts_with("BLENDER_v"))
+        bad("saved by Blender " + bytes_.substr(9, 1) + "." + bytes_.substr(10, 2) + ", before the format of Blender 5; open and save it there once");
+    if (!bytes_.starts_with("BLENDER17-01v")) bad("not a .blend");
+    for (std::size_t i = 13; i < 17; ++i) {
+        if (bytes_.size() < 17 || bytes_[i] < '0' || bytes_[i] > '9') bad("not a .blend");
+        version_ = version_ * 10 + (bytes_[i] - '0');
+    }
     std::size_t at = 17;
     bool ended = false, described = false;
     while (!ended) {
@@ -269,6 +277,14 @@ File::File(std::string bytes) : bytes_(std::move(bytes)) {
     }
     if (!described) bad("the file has no DNA1");
     if (at != bytes_.size()) bad("bytes after ENDB");
+    addresses_.reserve(blocks_.size());
+    owner_.reserve(blocks_.size());
+    for (std::size_t i = 0, owner = 0; i < blocks_.size(); ++i) {
+        if (blocks_[i].code != "DATA") owner = i;
+        owner_.push_back(owner);
+        addresses_.emplace_back(blocks_[i].old, i);
+    }
+    std::sort(addresses_.begin(), addresses_.end());
 }
 
 std::vector<const Block*> File::with_code(std::string_view code) const {
@@ -281,6 +297,17 @@ std::vector<const Block*> File::with_code(std::string_view code) const {
 const Block* File::find(std::uint64_t old) const {
     auto found = by_old_.find(old);
     return !old || found == by_old_.end() ? nullptr : &blocks_[found->second];
+}
+
+const Block* File::meant(const Block& from, std::uint64_t old) const {
+    if (!old) return nullptr;
+    const std::size_t owner = owner_[static_cast<std::size_t>(&from - blocks_.data())];
+    const Block* other = nullptr;
+    for (auto at = std::lower_bound(addresses_.begin(), addresses_.end(), std::pair{old, owner}); at != addresses_.end() && at->first == old; ++at)
+        if (owner_[at->second] == owner) return &blocks_[at->second];
+    for (auto at = std::lower_bound(addresses_.begin(), addresses_.end(), std::pair{old, std::size_t{0}}); at != addresses_.end() && at->first == old; ++at)
+        if (blocks_[at->second].code != "DATA" && !other) other = &blocks_[at->second];
+    return other;
 }
 
 double File::number(const Block& block, std::string_view path, std::size_t row, std::size_t element) const {
@@ -406,6 +433,27 @@ std::string gzip(std::string_view bytes) {
     mz_deflateEnd(&stream);
     put(out, static_cast<std::uint32_t>(crc));
     put(out, static_cast<std::uint32_t>(bytes.size()));
+    return out;
+}
+
+std::string unzstd(std::string_view bytes) {
+    struct Close {
+        void operator()(ZSTD_DStream* s) const { ZSTD_freeDStream(s); }
+    };
+    std::unique_ptr<ZSTD_DStream, Close> stream(ZSTD_createDStream());
+    if (!stream) bad("no memory to unpack the file");
+    std::string out;
+    std::vector<char> part(ZSTD_DStreamOutSize());
+    ZSTD_inBuffer in{bytes.data(), bytes.size(), 0};
+    std::size_t left = 0;
+    for (bool full = false; in.pos < in.size || full;) {
+        ZSTD_outBuffer to{part.data(), part.size(), 0};
+        left = ZSTD_decompressStream(stream.get(), &to, &in);
+        if (ZSTD_isError(left)) bad(std::string("the file does not unpack: ") + ZSTD_getErrorName(left));
+        out.append(part.data(), to.pos);
+        full = to.pos == to.size;
+    }
+    if (left) bad("the file ends too early");
     return out;
 }
 
