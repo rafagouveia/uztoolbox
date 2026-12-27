@@ -219,6 +219,11 @@ public:
     bool shows_piece(const Piece& piece) const;
     std::string hide_pieces(const std::vector<std::string>& names, const std::string& only = {});   // these and no others; empty: every name was found
     ImVec2 piece_at(std::size_t i) const { return i < piece_at_.size() ? piece_at_[i] : all_at_; }    // where its row lies, else the one that shows all
+    // What is worn one at a time (the saddles of a horse): tiles with their pictures at the foot of the view, on the left.
+    const std::vector<WornOne>& wardrobe() const { return wardrobe_; }
+    std::string worn(const std::string& choice) const;                                     // its label; empty: none of them
+    std::string wear(const std::string& choice, const std::string& label);                 // the empty label takes it off. Nothing is loaded; empty: it is there and it is worn
+    const std::vector<std::pair<ImVec2, ImVec2>>& tiles() const { return tile_at_; }       // the corners of each, choice after choice, the one for none after the others
     void pretend(std::vector<Job> jobs) { pretended_ = std::move(jobs); look_at_ = 0; }   // these are at work, whatever the notes say: to measure it
 
 private:
@@ -329,6 +334,8 @@ private:
     void press_piece(const std::string& name, bool twice, bool alone);
     void pieces_switch();
     void piece_list(ImVec2 at, ImVec2 size);
+    void wear_tiles(ImVec2 at, ImVec2 size);
+    Worn worn_here() const;
     void count_pieces(std::string& triangles, std::string& vertices) const;   // while one is hidden
     void counts(ImVec2 at, float width);         // over the model: its triangles and vertices, the pace, the levels of detail
     void texture_window();
@@ -396,6 +403,10 @@ private:
     PieceChoice before_click_;
     std::string clicked_;
     std::vector<ImVec2> piece_at_;
+    std::vector<WornOne> wardrobe_;
+    std::map<std::string, std::string> worn_;      // by entry and choice, kept: all coats of a horse wear the same saddle
+    std::vector<std::pair<ImVec2, ImVec2>> tile_at_;
+    float tiles_high_ = 0;                         // what they take of the view: the list of the pieces ends above them
     ImVec2 all_at_{};
     bool pieces_open_ = true;
     View view_, drawn_view_;

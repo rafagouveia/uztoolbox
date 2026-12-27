@@ -69,7 +69,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 Arguments parse() {
-    static const std::set<std::string> valued{"at-work", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live"},
+    static const std::set<std::string> valued{"wear", "at-work", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -281,6 +281,12 @@ int screenshot(App& app, const Arguments& a) {
             settle(app);
             if (!app.look() || app.look()->name != (a.get("look") == "Render" || a.get("look") == "Cinematic" ? "Painted" : a.get("look")) || !app.on_own_file()) throw std::runtime_error(app.status().empty() ? "this piece has no such look, or its file was not made yet (Pipeline/panel/piece_look.py)" : app.status());
         }
+    }
+    if (a.has("wear")) {   // --wear "saddle=Pack", --wear "saddle=": as a click on its tile
+        const auto told = a.get("wear");
+        const auto cut = told.find('=');
+        if (cut == std::string::npos) throw std::runtime_error("--wear wants choice=label, as in saddle=War.");
+        if (const auto wrong = app.wear(told.substr(0, cut), told.substr(cut + 1)); !wrong.empty()) throw std::runtime_error(wrong);
     }
     if (a.has("hide") || a.has("only")) {   // --hide "Saddle,Coat", --only "Body": as the eyes of the list do it
         std::vector<std::string> names;

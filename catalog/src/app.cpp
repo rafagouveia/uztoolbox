@@ -272,7 +272,7 @@ void App::show_sides(bool list, bool panel) {
 
 void App::keep() const {
     if (kept_.empty()) return;
-    nlohmann::json all{{"folded", folded_}, {"list", sides_.list}, {"panel", sides_.panel}, {"below", sides_.below}, {"list wide", sides_.list_wide}, {"panel wide", sides_.panel_wide}, {"below high", sides_.below_high}, {"work", work_side_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"mode", kModes[static_cast<int>(view_.mode == Mode::Cinematic ? Mode::Cinematic : Mode::Textured)]}};   // the others are for a look in between
+    nlohmann::json all{{"folded", folded_}, {"list", sides_.list}, {"panel", sides_.panel}, {"below", sides_.below}, {"list wide", sides_.list_wide}, {"panel wide", sides_.panel_wide}, {"below high", sides_.below_high}, {"work", work_side_}, {"worn", worn_}, {"upscale", kUpscales[upscale_].name}, {"volume", sounds_.volume()}, {"follow", work_.on}, {"mode", kModes[static_cast<int>(view_.mode == Mode::Cinematic ? Mode::Cinematic : Mode::Textured)]}};   // the others are for a look in between
     if (IsWindowVisible(window_)) {
         const auto [frame, maximised] = stand();
         all["window"] = {{"frame", {frame.left, frame.top, frame.right, frame.bottom}}, {"maximised", maximised}};
@@ -381,6 +381,7 @@ void App::remember(const std::filesystem::path& file, bool keep) {
         sides_ = {kept.value("list", sides_.list), kept.value("below", sides_.below), kept.value("panel", sides_.panel), std::clamp(kept.value("list wide", sides_.list_wide), kNarrowest, kWidest),
                   std::clamp(kept.value("panel wide", sides_.panel_wide), kNarrowest, kWidest), std::clamp(kept.value("below high", sides_.below_high), 0.f, kHighest)};
         work_side_ = kept.value("work", work_side_);
+        worn_ = kept.value("worn", worn_);
         set_volume(kept.value("volume", sounds_.volume()));
         work_.on = kept.value("follow", work_.on);
         if (kept.value("mode", kept.value("portrait", false) ? "cinematic" : "") == std::string("cinematic")) view_.mode = Mode::Cinematic;   // "portrait": the switch it was until 2026-12-26

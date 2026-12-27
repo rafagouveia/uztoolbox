@@ -62,6 +62,7 @@ std::vector<Piece> pieces_of(const Model& model, const PieceTable& table) {
     std::vector<Piece> out;
     for (std::size_t i = 0; i < model.draws.size() && i < Hidden().size(); ++i) {
         const auto& d = model.draws[i];
+        if (!model.objects[d.object].choice.empty()) continue;
         const auto& node = model.objects[d.object].name;
         const auto& paint = model.materials[d.material].name;
         std::string name = bodies.contains(d.object) ? "Body" : piece_name(node);
@@ -72,6 +73,20 @@ std::vector<Piece> pieces_of(const Model& model, const PieceTable& table) {
         at->draws.push_back(i);
         at->triangles += std::size_t{d.index_count / 3} * d.instances;
         at->always = at->always || is_garment(name) || is_garment(bare(node)) || is_garment(bare(paint)) || std::any_of(table.always.begin(), table.always.end(), [&](const std::string& a) { return same_piece(a, name) || same_piece(a, node); });
+    }
+    return out;
+}
+
+std::vector<WornOne> choices_of(const Mesh& mesh) {
+    std::vector<WornOne> out;
+    for (const auto& o : mesh.objects) {
+        if (o.choice.empty()) continue;
+        auto to = std::find_if(out.begin(), out.end(), [&](const WornOne& c) { return c.name == o.choice; });
+        if (to == out.end()) to = out.insert(out.end(), WornOne{.name = o.choice});
+        auto at = std::find_if(to->options.begin(), to->options.end(), [&](const Option& p) { return p.label == o.label; });
+        if (at == to->options.end()) at = to->options.insert(to->options.end(), Option{.label = o.label});
+        if (at->picture.empty()) at->picture = o.picture;
+        at->triangles += o.triangles;
     }
     return out;
 }

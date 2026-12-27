@@ -215,7 +215,7 @@ std::shared_ptr<Live> Live::read(const json& j, const std::vector<std::uint8_t>&
         b.model = l.get();
         for (std::size_t d = 0; d < b.model.draws.size(); ++d) {
             const auto& from = b.model.draws[d];
-            if (b.model.materials[from.material].blended) continue;   // it has no way of drawing it: a shade would be a solid shell
+            if (b.model.materials[from.material].blended || !b.model.worn(d)) continue;   // it has no way of drawing it: a shade would be a solid shell
             Skinned o{static_cast<int>(d), 0, static_cast<std::uint32_t>(s.indices.size())};
             for (std::uint32_t k = 0; k < from.index_count; ++k) { const auto i = b.model.indices[from.first_index + k]; s.indices.push_back(i); o.corners = std::max(o.corners, i + 1); }
             b.skinned.push_back(o);

@@ -23,6 +23,32 @@ void App::list_pieces() {
     if (renderer_.model() && !in_scene()) pieces_ = pieces_of(*renderer_.model(), entry_id_.empty() ? PieceTable{} : read_pieces(root_ / wide(entry_id_) / "Docs" / "pieces.json"));
     view_.hidden = {};
     for (const auto& p : pieces_) if (!shows_piece(p)) for (const auto d : p.draws) view_.hidden.set(d);
+    wardrobe_.clear();
+    if (!renderer_.model()) return;
+    wardrobe_ = choices_of(*renderer_.model());
+    if (renderer_.wear(worn_here())) ++view_.worn;
+}
+
+Worn App::worn_here() const {
+    Worn out;
+    for (const auto& c : wardrobe_) if (const auto at = worn_.find(entry_id_ + "/" + c.name); at != worn_.end()) out[c.name] = at->second;
+    return out;
+}
+
+std::string App::worn(const std::string& choice) const { return renderer_.model() ? worn_of(*renderer_.model(), choice, worn_here()) : std::string(); }
+
+std::string App::wear(const std::string& choice, const std::string& label) {
+    if (model_changed_) list_pieces();
+    const auto at = std::find_if(wardrobe_.begin(), wardrobe_.end(), [&](const WornOne& c) { return same_piece(c.name, choice); });
+    if (at == wardrobe_.end()) return "There is no choice of " + choice + " here.";
+    std::string all;
+    const auto found = std::find_if(at->options.begin(), at->options.end(), [&](const Option& o) { all += o.label + ", "; return same_piece(o.label, label); });
+    if (!label.empty() && found == at->options.end()) return "There is no " + choice + " " + label + " here. There is: " + all + "none.";
+    worn_[entry_id_ + "/" + at->name] = label.empty() ? std::string() : found->label;
+    if (renderer_.wear(worn_here())) ++view_.worn;   // another picture of the same model: neither the camera nor the clip hears of it
+    keep();
+    wake();
+    return {};
 }
 
 void App::choose_pieces(PieceChoice choice) {
@@ -80,6 +106,7 @@ void App::count_pieces(std::string& triangles, std::string& vertices) const {
     if (view_.hidden.none()) return;
     std::size_t seen = 0, gone = 0;
     for (const auto& p : pieces_) shows_piece(p) ? seen += p.triangles : ++gone;
+    for (const auto& c : wardrobe_) for (const auto& o : c.options) if (o.label == worn(c.name)) seen += o.triangles;
     triangles = thousands(static_cast<std::int64_t>(seen)) + " of " + thousands(static_cast<std::int64_t>(renderer_.model()->triangles())) + " triangles";
     vertices = std::to_string(gone) + " of " + std::to_string(pieces_.size()) + " pieces hidden";
 }
@@ -92,7 +119,7 @@ void App::piece_list(ImVec2 at, ImVec2 size) {
         name = std::max(name, ImGui::CalcTextSize(p.name.c_str()).x);
         count = std::max(count, ImGui::CalcTextSize(shortened(static_cast<std::int64_t>(p.triangles)).c_str()).x);
     }
-    const float width = std::min(pad * 2 + eye + px(8) + name + px(16) + count, size.x * .5f), high = std::min(head + row * pieces_.size() + pad, size.y - edge * 2 - px(90));
+    const float width = std::min(pad * 2 + eye + px(8) + name + px(16) + count, size.x * .5f), high = std::min(head + row * pieces_.size() + pad, size.y - edge * 2 - std::max(px(90), tiles_high_));
     if (width < px(90) || high < head + row) return;
     const ImVec2 back = ImGui::GetCursorScreenPos();
     ImGui::SetCursorScreenPos({at.x + beside, at.y + edge});
@@ -152,6 +179,76 @@ void App::piece_list(ImVec2 at, ImVec2 size) {
         press_piece(pressed, twice, ImGui::GetIO().KeyAlt);
         clicked_ = twice ? std::string() : pressed;   // a third click is a first one again
     }
+}
+
+// One tile for each, with its picture and its short name, and one for none of them; the worn one is framed.
+void App::wear_tiles(ImVec2 at, ImVec2 size) {
+    tile_at_.clear();
+    tiles_high_ = 0;
+    if (wardrobe_.empty() || in_render() || in_effect() || in_scene() || !renderer_.model()) return;
+    const float beside = px(kGrip + 6), foot = px(full_ ? 48 : 10), side = px(80), gap = px(6), line = ImGui::GetTextLineHeight(), strip = line + px(4);
+    const float head = wardrobe_.size() > 1 ? line + px(4) : 0;   // the word of the choice, where there are several
+    const int most = static_cast<int>((size.x - beside * 2 + gap) / (side + gap));
+    if (most < 1 || size.y < side + foot + px(60)) return;
+    int across = 1;
+    float all = 0;
+    for (const auto& c : wardrobe_) {
+        const int n = static_cast<int>(c.options.size()) + 1;
+        across = std::max(across, std::min(n, most));
+        all += head + static_cast<float>((n + most - 1) / most) * (side + gap);
+    }
+    all -= gap;
+    const float high = std::min(all, size.y - foot - px(50));
+    const ImVec2 back = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos({std::floor(at.x + beside), std::floor(at.y + size.y - foot - high)});
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+    ImGui::BeginChild("tiles", {static_cast<float>(across) * (side + gap) - gap + (high < all ? ImGui::GetStyle().ScrollbarSize : 0.f), high});
+    auto* draw = GetWindowDrawList();
+    const auto origin = ImGui::GetCursorScreenPos();
+    const auto* chosen = static_cast<const WornOne*>(nullptr);
+    std::string taken;
+    float y = 0;
+    for (const auto& c : wardrobe_) {
+        if (head > 0) draw->AddText({origin.x, origin.y + y}, kDim, c.name.c_str());
+        y += head;
+        const auto now = worn(c.name);
+        const int n = static_cast<int>(c.options.size()) + 1;
+        ImGui::PushID(c.name.c_str());
+        for (int i = 0; i < n; ++i) {
+            const bool none = i + 1 == n;
+            const std::string label = none ? std::string() : c.options[i].label;
+            const ImVec2 lo{origin.x + static_cast<float>(i % most) * (side + gap), origin.y + y + static_cast<float>(i / most) * (side + gap)}, hi{lo.x + side, lo.y + side};
+            ImGui::SetCursorScreenPos(lo);
+            ImGui::PushID(i);
+            if (ImGui::InvisibleButton("tile", {side, side}) && label != now) chosen = &c, taken = label;
+            ImGui::PopID();
+            const bool over = ImGui::IsItemHovered(), on = label == now;
+            draw->AddRectFilled(lo, hi, over ? kHover : kRaised, px(4));
+            const auto* t = none || c.options[i].picture.empty() ? nullptr : thumbnail(Shot{.name = label, .path = c.options[i].picture}, 256);
+            if (t && t->texture.picture) picture(draw, t->texture, lo, hi, {0, 0}, {1, 1}, {1, 1, 1, 1});
+            else if (none) {
+                const ImVec2 middle{(lo.x + hi.x) / 2, (lo.y + hi.y - strip) / 2};
+                const float r = px(13), d = r * .7071f;
+                draw->AddCircle(middle, r, kDim, 0, px(1.5f));
+                draw->AddLine({middle.x - d, middle.y + d}, {middle.x + d, middle.y - d}, kDim, px(1.5f));
+            }
+            draw->AddRectFilled({lo.x, hi.y - strip}, hi, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 200), px(4), ImDrawFlags_RoundBottom);
+            const auto name = clipped(none ? "No " + c.name : label, side - px(6));
+            draw->AddText({std::floor((lo.x + hi.x - ImGui::CalcTextSize(name.c_str()).x) / 2), std::floor(hi.y - strip + px(2))}, on ? kAccent : over ? kText : kDim, name.c_str());
+            draw->AddRect(lo, hi, on ? kAccent : over ? kDim : kLine, px(4), on ? px(2) : 1.f);
+            tile_at_.push_back({lo, hi});
+        }
+        ImGui::PopID();
+        y += static_cast<float>((n + most - 1) / most) * (side + gap);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+    ImGui::SetCursorScreenPos(back);
+    tiles_high_ = high + foot;
+    if (chosen) wear(chosen->name, taken);
 }
 
 }  // namespace catalog

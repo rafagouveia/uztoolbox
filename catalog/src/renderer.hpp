@@ -54,16 +54,17 @@ struct View {
     bool cloth = true;                          // what the model wears of cloth moves; else it hangs on the bones of the clip
     float wind = 0;                             // metres a second, on that cloth
     unsigned cloth_state = 0;                   // set by move_cloth() and settle_cloth(): another number, another picture
+    unsigned worn = 0;                          // the same, set after wear()
     bool operator==(const View& o) const {
         return camera == o.camera && mode == o.mode && maps == o.maps && skeleton == o.skeleton && grid == o.grid && backdrop == o.backdrop && clip == o.clip && time == o.time && only == o.only && hidden == o.hidden &&
                uv_zoom == o.uv_zoom && uv_centre.x == o.uv_centre.x && uv_centre.y == o.uv_centre.y && weather == o.weather && sun == o.sun && sun_from == o.sun_from && photo == o.photo &&
-               cloth == o.cloth && cloth_state == o.cloth_state;
+               cloth == o.cloth && cloth_state == o.cloth_state && worn == o.worn;
     }
 };
 
 inline bool left_out(const Hidden& hidden, const Mesh& mesh, const Draw& draw) {
     const auto at = static_cast<std::size_t>(&draw - mesh.draws.data());
-    return at < hidden.size() && hidden[at];
+    return (at < hidden.size() && hidden[at]) || !mesh.worn(at);
 }
 
 struct Texture {
@@ -130,6 +131,7 @@ public:
     const Model* model() const { return loaded_ ? &model_ : nullptr; }
     void show_level(Model&& level);   // a level of detail in place of the open model's mesh: its bones, clips, maps and framing stay
     void show_whole();                // the model's own mesh again
+    bool wear(const Worn& worn);      // of what is worn one at a time: nothing is loaded, only drawn or not; false: it is worn already
     // The cloth of the model (cloth.hpp), before draw(): on to the clip and the time of the view. seconds since the last picture; rate: how fast the clip plays, 0 when it stands. True: it still moves.
     bool move_cloth(View& view, float seconds, float rate);
     void settle_cloth(View& view);    // as it is there when the clip was played up to that time: always the same picture

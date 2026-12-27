@@ -28,6 +28,9 @@ struct Piece {
 };
 std::string piece_name(const std::string& node);              // preview_HairLocks: Hair locks; Eye_L: Eyes
 std::vector<Piece> pieces_of(const Model& model, const PieceTable& table = {});   // in the order of the file
+struct Option { std::string label, picture; std::size_t triangles = 0; };   // the picture as seen from the project
+struct WornOne { std::string name; std::vector<Option> options; };            // of the pieces with this word in "choice" one is worn at a time (the saddles of a horse); pieces_of leaves them out
+std::vector<WornOne> choices_of(const Mesh& mesh);
 bool same_piece(const std::string& a, const std::string& b);  // whatever the case, the spaces and the signs
 
 struct PieceChoice {   // by name: it holds when the file is another one

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -115,6 +116,9 @@ struct Object {   // what is chosen in a scene: a node with a mesh, or the node 
     Box box;      // at rest
     std::size_t triangles = 0;
     std::string state, note, time;   // of a part of a live assembly: the extras of its node
+    std::string choice, label, picture;   // extras too: of the objects with the same "choice" (a saddle) one is worn at a time; its short name, and its picture as seen from the project
+    bool by_default = false;
+    std::size_t points = 0;          // as Mesh::points(), only in a file with a choice
 };
 
 struct Pose { DirectX::XMFLOAT3 t{0, 0, 0}; DirectX::XMFLOAT4 r{0, 0, 0, 1}; DirectX::XMFLOAT3 s{1, 1, 1}; };
@@ -139,8 +143,11 @@ struct Mesh {   // what differs between the levels of detail of one model
     std::vector<Object> objects;
     std::vector<DirectX::XMFLOAT4X4> places;
     std::vector<Sheet> sheets;
+    std::vector<char> unworn;        // for each draw: of a choice, and not the one that is worn; empty without a choice
     std::uint32_t palette_size = 0;
-    std::size_t triangles() const;   // as drawn: a mesh in ten places counts ten times
+    bool worn(std::size_t draw) const { return draw >= unworn.size() || !unworn[draw]; }
+    bool worn(const Draw& draw) const { return worn(static_cast<std::size_t>(&draw - draws.data())); }
+    std::size_t triangles() const;   // as drawn: a mesh in ten places counts ten times, what is not worn does not count
     std::size_t points() const;   // vertices as the artist counts them: the card needs more, split at seams and hard edges
 };
 
@@ -189,7 +196,10 @@ std::optional<float> height_at(const std::vector<DirectX::XMFLOAT3>& corners, fl
 // World matrices of the nodes at a clip's time (clip -1: at rest), then the skinning palette as rows of 3x4 matrices.
 void pose_nodes(const Model& model, int clip, float time, std::vector<DirectX::XMFLOAT4X4>& world);
 void palette(const Model& model, const std::vector<DirectX::XMFLOAT4X4>& world, std::vector<DirectX::XMFLOAT3X4>& bones);
-// The bounds of the skinned mesh in a pose (clip -1: at rest), along the axes of the turned model.
+using Worn = std::map<std::string, std::string>;        // {"saddle": "War"}; "" is none of them. What the file does not have counts as not chosen: then it is the one the file marks
+std::string worn_of(const Mesh& mesh, const std::string& choice, const Worn& worn);
+std::vector<char> unworn_of(const Mesh& mesh, const Worn& worn = {});
+// The bounds of the skinned mesh in a pose (clip -1: at rest), along the axes of the turned model; without what is not worn.
 Box XM_CALLCONV pose_box(const Model& model, int clip, float time, DirectX::FXMMATRIX turn = DirectX::XMMatrixIdentity(), int only = -1);   // only: of one object
 
 }  // namespace catalog

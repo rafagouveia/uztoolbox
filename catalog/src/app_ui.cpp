@@ -590,6 +590,7 @@ void App::middle(ImVec2 at, ImVec2 size) {
         GetWindowDrawList()->AddRectFilled(lo, {lo.x + wide.x + px(16), lo.y + wide.y + px(8)}, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 190), px(4));
         GetWindowDrawList()->AddText({lo.x + px(8), lo.y + px(4)}, told[0].ink, text.c_str());
     }
+    wear_tiles(at, size);
     piece_list(at, size);
     ImGui::End();
 }
@@ -812,9 +813,12 @@ void App::counts(ImVec2 at, float width) {
     const bool alone = view_.only >= 0, own = alone && on_own_file();   // its own file: nothing was left out, and it may be another state than the one of the scene
     const auto of = alone ? object_counts(view_.only) : Counted{"", shown_.triangles, shown_.vertices, {}};
     const auto here = static_cast<std::int64_t>(alone ? model.objects[view_.only].triangles : model.triangles());
-    lines.push_back(thousands(level_ || own || !of.triangles ? here : of.triangles) + " triangles");
-    if (!level_ && !own && shown_.reduced && here < of.triangles) lines.back() += " (" + shortened(here) + " on screen)";
-    lines.push_back(thousands(level_ ? static_cast<std::int64_t>(level_points_) : own ? static_cast<std::int64_t>(own_points_) : of.vertices ? of.vertices : static_cast<std::int64_t>(model.vertices.size())) + " vertices");
+    const bool some = !alone && !wardrobe_.empty();   // the index counts all saddles of the file, not the one that is worn
+    std::size_t worn_points = 0;
+    for (const auto& o : model.objects) if (o.choice.empty() || worn(o.choice) == o.label) worn_points += o.points;
+    lines.push_back(thousands(some || level_ || own || !of.triangles ? here : of.triangles) + " triangles");
+    if (!some && !level_ && !own && shown_.reduced && here < of.triangles) lines.back() += " (" + shortened(here) + " on screen)";
+    lines.push_back(thousands(some ? static_cast<std::int64_t>(worn_points) : level_ ? static_cast<std::int64_t>(level_points_) : own ? static_cast<std::int64_t>(own_points_) : of.vertices ? of.vertices : static_cast<std::int64_t>(model.vertices.size())) + " vertices");
     count_pieces(lines[0], lines[1]);
     lines.push_back(!drawing ? "idle" : pace_ > 0 ? std::to_string(std::lround(pace_)) + " fps" : "\xe2\x80\xa6 fps");
     if (const double ms = renderer_.frame_ms(); ms > 0) {
@@ -1032,8 +1036,11 @@ void App::data_column(ImVec2 at, ImVec2 size) {
             const auto& b = alone ? model->objects[view_.only].box : model->box;
             if (level_) line("level of detail", "LOD" + std::to_string(level_));
             if (!of.state.empty()) line("step", of.state);
-            line("triangles", thousands(count(level_ || own ? 0 : of.triangles, here)));
-            line("vertices", thousands(level_ ? static_cast<std::int64_t>(level_points_) : own ? static_cast<std::int64_t>(own_points_) : count(of.vertices, model->vertices.size())));
+            const bool some = !alone && !wardrobe_.empty();
+            std::size_t worn_points = 0;
+            for (const auto& o : model->objects) if (o.choice.empty() || worn(o.choice) == o.label) worn_points += o.points;
+            line("triangles", thousands(count(some || level_ || own ? 0 : of.triangles, here)));
+            line("vertices", thousands(some ? static_cast<std::int64_t>(worn_points) : level_ ? static_cast<std::int64_t>(level_points_) : own ? static_cast<std::int64_t>(own_points_) : count(of.vertices, model->vertices.size())));
             if (!scene || alone) line("size (W \xc3\x97 D \xc3\x97 H)", cm(b.lo.x, b.hi.x) + " \xc3\x97 " + cm(b.lo.z, b.hi.z) + " \xc3\x97 " + cm(b.lo.y, b.hi.y) + " cm");
             if (shown_.objects > 1 && !alone) line(scene ? shown_.unit.c_str() : "objects", thousands(shown_.objects));
             if (!scene) line("materials", thousands(count(shown_.materials, model->materials.size() - 1)));

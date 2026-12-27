@@ -276,6 +276,22 @@ void Renderer::show_whole() {
     upload_mesh();
 }
 
+bool Renderer::wear(const Worn& worn) {
+    auto unworn = unworn_of(model_, worn);
+    if (unworn == model_.unworn) return false;
+    model_.unworn = std::move(unworn);
+    model_.box = pose_box(model_, -1, 0);
+    uv_edges_.reset();
+    if (day_) {
+        day_->box_clip = -2;   // what throws the shadows is measured again
+        day_->left = kSides;
+        day_->ready = day_->next = 0;
+        day_->sun_drawn = false;
+    }
+    shadow_key_.w = -1;
+    return true;
+}
+
 double Renderer::frame_ms() {
     std::vector<uz::GpuTimingResult> parts;
     double ms = 0;
