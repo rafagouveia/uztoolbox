@@ -31,7 +31,7 @@ struct Skeleton {
 };
 
 struct BodyMesh {
-    struct Vertex { float place[3]; std::int16_t normal[4]; float uv[2]; std::uint8_t bones[4], weights[4]; };
+    struct Vertex { float place[3]; std::int16_t normal[4]; float uv[2]; std::uint16_t bones[4]; std::uint8_t weights[4]; };
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
     std::map<std::string, std::string> maps;   // colour, normal, orm: files from the folder of the animations

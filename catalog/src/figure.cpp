@@ -81,8 +81,8 @@ FigureFile load_figure(const std::filesystem::path& glb) {
             for (int k = 0; k < 4; ++k) {
                 const int weight = d.skin < 0 ? (k ? 0 : 255) : (v.weights[k] + 128) / 257;
                 const unsigned bone = first + (d.skin < 0 ? 0 : v.joints[k]);
-                if (weight && bone > 255) throw std::runtime_error(f.name + " has more than 256 bones");
-                to.bones[k] = static_cast<std::uint8_t>(weight ? bone : 0);
+                if (weight && bone > 65535) throw std::runtime_error(f.name + " has more than 65536 bones");   // mounts_pack.py reads this number in the program
+                to.bones[k] = static_cast<std::uint16_t>(weight ? bone : 0);
                 to.weights[k] = static_cast<std::uint8_t>(weight);
                 left -= weight;
                 if (to.weights[k] > to.weights[most]) most = k;

@@ -69,10 +69,10 @@ Arena::Arena(Renderer& renderer) : renderer_(&renderer) {
     SHADER(Vertex, vs_figure_shadow_, VSFigureShadow); SHADER(Pixel, ps_figure_shadow_, PSFigureShadow); SHADER(Pixel, ps_figure_, PSFigure);
     SHADER(Pixel, ps_world_, PSWorld); SHADER(Pixel, ps_body_, PSBody); SHADER(Pixel, ps_behind_, PSBehind); SHADER(Pixel, ps_near_, PSNear); SHADER(Pixel, ps_show_, PSShow);
 #undef SHADER
-    static_assert(sizeof(BodyMesh::Vertex) == 36 && sizeof(Blockout::Vertex) == 36);
+    static_assert(sizeof(BodyMesh::Vertex) == 40 && sizeof(Blockout::Vertex) == 36);
     world_layout_ = d->layout({{"PLACE", 0, gpu::Format::RGB32Float, 0}, {"NORMAL", 0, gpu::Format::RGB32Float, 12}, {"COLOUR", 0, gpu::Format::RGB32Float, 24}});
     body_layout_ = d->layout({{"PLACE", 0, gpu::Format::RGB32Float, 0}, {"NORMAL", 0, gpu::Format::RGBA16Snorm, 12}, {"UV", 0, gpu::Format::RG32Float, 20},
-                              {"BONES", 0, gpu::Format::RGBA8Uint, 28}, {"WEIGHTS", 0, gpu::Format::RGBA8Unorm, 32}});
+                              {"BONES", 0, gpu::Format::RGBA16Uint, 28}, {"WEIGHTS", 0, gpu::Format::RGBA8Unorm, 36}});
     frame_ = d->constants(sizeof(ArenaFrame));
 
     auto shadow = picture_of(kShadow, kShadow, gpu::Format::D32Float, gpu::Usage::DepthStencil | gpu::Usage::ShaderResource, "the shadows");
@@ -222,12 +222,11 @@ gpu::View* Arena::draw(const Shot& shot, const std::vector<Matrix34>& bones, int
     c->constants(0, {frame_});
     c->resources(0, {bones_view_});
     c->topology(gpu::Topology::TriangleList);
-    constexpr unsigned stride = 36;
     for (const auto& s : shot.figures)
         if (const auto it = figures_.find(s.name); it != figures_.end()) c->write(it->second.bones, s.bones->data(), s.bones->size() * sizeof(Matrix34));
     const auto draw_world = [&](gpu::Shader* vs) {
         c->layout(world_layout_);
-        c->vertices(world_vertices_, stride);
+        c->vertices(world_vertices_, sizeof(Blockout::Vertex));
         c->indices(world_indices_);
         c->vertex_shader(vs);
         c->draw_indexed(world_count_, 1, 0, 0);
@@ -235,7 +234,7 @@ gpu::View* Arena::draw(const Shot& shot, const std::vector<Matrix34>& bones, int
     const auto draw_body = [&](gpu::Shader* vs) {
         if (!body) return;
         c->layout(body_layout_);
-        c->vertices(body_vertices_, stride);
+        c->vertices(body_vertices_, sizeof(BodyMesh::Vertex));
         c->indices(body_indices_);
         c->vertex_shader(vs);
         c->draw_indexed(body_count_, 1, 0, 0);
@@ -246,7 +245,7 @@ gpu::View* Arena::draw(const Shot& shot, const std::vector<Matrix34>& bones, int
             if (it == figures_.end()) continue;
             const auto& card = it->second;
             c->layout(body_layout_);
-            c->vertices(card.vertices, stride);
+            c->vertices(card.vertices, sizeof(BodyMesh::Vertex));
             c->indices(card.indices);
             c->resources(0, {card.bones_view});
             c->constants(1, {part_});

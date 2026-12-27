@@ -4404,7 +4404,7 @@ void write_body(const fs::path& folder) {
     for (const auto& p : s.place) j["place"].push_back({p.x, p.y, p.z}), j["turn"].push_back({0, 0, 0, 1});
     const auto text = j.dump();
     const std::uint32_t head[7] = {2, static_cast<std::uint32_t>(text.size()), 3, 3, 0, 0, 0};
-    BodyMesh::Vertex v[3]{};
+    struct { float place[3]; std::int16_t normal[4]; float uv[2]; std::uint8_t bones[4], weights[4]; } v[3]{};   // of the file, not of the program
     for (int i = 0; i < 3; ++i) { v[i].place[0] = i == 1 ? .1f : 0; v[i].place[1] = i == 2 ? .1f : 0; v[i].normal[2] = 32767; v[i].weights[0] = 255; }
     const std::uint32_t corners[3] = {0, 1, 2};
     write(folder / "Pack/body.bin", "UZBD" + std::string(reinterpret_cast<const char*>(head), 28) + text + std::string(reinterpret_cast<const char*>(v), sizeof v) + std::string(reinterpret_cast<const char*>(corners), 12));
@@ -4441,6 +4441,33 @@ void test_mounts(const fs::path& work) {   // the mount of the riding ground: wh
     fs::create_directories(play / "mounts");
     beast("horse", .6);
     beast("ox", .9);
+    {   // more bones than a byte counts
+        constexpr std::uint16_t kMore = 300;
+        const auto points = json::parse([&] { std::ifstream in(work / "red.glb", std::ios::binary); std::string all((std::istreambuf_iterator<char>(in)), {}); std::uint32_t size = 0; std::memcpy(&size, &all[12], 4); return all.substr(20, size); }());
+        const std::size_t count = points["accessors"][points["meshes"][0]["primitives"][0]["attributes"]["POSITION"].get<int>()]["count"], had = points["skins"][0]["joints"].size();
+        const auto last = static_cast<std::uint16_t>(had + kMore - 1);
+        const std::vector<std::uint16_t> to_last(count * 4, last);
+        std::vector<float> stands((had + kMore) * 16);
+        for (std::size_t i = 0; i < stands.size(); i += 16) stands[i] = stands[i + 5] = stands[i + 10] = stands[i + 15] = 1;
+        const std::string block = std::string(reinterpret_cast<const char*>(stands.data()), stands.size() * 4) + std::string(reinterpret_cast<const char*>(to_last.data()), to_last.size() * 2);
+        write_changed(work / "red.glb", work / "many_bones.glb", [&](json& doc) {
+            const auto view = doc["bufferViews"].size() - 1;
+            doc["accessors"].push_back({{"bufferView", view}, {"componentType", 5126}, {"count", had + kMore}, {"type", "MAT4"}});
+            doc["skins"][0]["inverseBindMatrices"] = doc["accessors"].size() - 1;
+            doc["accessors"].push_back({{"bufferView", view}, {"byteOffset", stands.size() * 4}, {"componentType", 5123}, {"count", count}, {"type", "VEC4"}});
+            doc["meshes"][0]["primitives"][0]["attributes"]["JOINTS_0"] = doc["accessors"].size() - 1;
+            for (int i = 0; i < kMore; ++i) {
+                doc["skins"][0]["joints"].push_back(doc["nodes"].size());
+                doc["scenes"][0]["nodes"].push_back(doc["nodes"].size());
+                doc["nodes"].push_back({{"name", "more_" + std::to_string(i)}});
+            }
+        }, block);
+        write(work / "many_bones.json", R"({"format": "uz.figure/1", "clips": {}})");
+        const auto many = load_figure(work / "many_bones.glb");
+        bool named = !many.mesh.vertices.empty();
+        for (const auto& v : many.mesh.vertices) for (int k = 0; k < 4; ++k) named &= !v.weights[k] || v.bones[k] == last;
+        CHECK(named && many.model->bones.size() > 256);
+    }
     write_body(animations);
     save(play / "player.lua", kRider);
     save(play / "world.lua", "edge(60)");
