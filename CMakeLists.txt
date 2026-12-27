@@ -83,6 +83,7 @@ target_sources(uzasset_core PRIVATE src/assembly.cpp)        # phase19 1.3 rigid
 target_sources(uzasset_core PRIVATE src/rig.cpp)             # phase25 skeleton, weights, contacts
 target_sources(uzasset_core PRIVATE src/hair.cpp)            # phase24 curves to cards
 target_sources(uzasset_core PRIVATE src/hair_atlas.cpp)      # phase24 strand atlas, card LOD
+target_sources(uzasset_core PRIVATE src/poses.cpp src/triangle_tree.cpp)    # posed parts of many frames and the tree of triangles that follows them
 target_sources(uzasset_core PRIVATE src/gltf_write.cpp)      # phase26 1.3 GLB writer
 target_sources(uzasset_core PRIVATE src/delivery.cpp)        # phase26 1.1-1.2 consolidation, delivery textures, sockets, collision, LODs
 target_sources(uzasset_core PRIVATE src/production_writer.cpp)   # phase27 native writer (synthetic logs only)
@@ -124,6 +125,7 @@ target_include_directories(UzAsset3D PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/genera
 target_compile_options(UzAsset3D PRIVATE /Brepro)
 target_link_options(UzAsset3D PRIVATE /Brepro /DEPENDENTLOADFLAG:0x800)
 
+target_sources(UzAsset3D PRIVATE src/ops_contacts.cpp)       # posed parts: geometry.crossings, geometry.visible
 # Rig kernels that a script calls in its own process, many times per second. Not part of the release package.
 add_library(uzasset_rig SHARED src/rig_library.cpp src/limb_contacts.cpp)
 target_compile_features(uzasset_rig PRIVATE cxx_std_20)
@@ -228,6 +230,12 @@ if(BUILD_TESTING)
     set_tests_properties(layers_tests PROPERTIES TIMEOUT 120)
     # phase20 1.1 representative decimation benchmark (no CTest entry; run tests/bench/run_geometry_bench.ps1)
     add_executable(geometry_bench tests/bench/geometry_bench.cpp src/gltf_import.cpp)
+    add_executable(contacts_tests tests/contacts_tests.cpp)
+    target_link_libraries(contacts_tests PRIVATE uzasset_core)
+    target_include_directories(contacts_tests SYSTEM PRIVATE third_party)
+    target_compile_options(contacts_tests PRIVATE /W4 /permissive- /utf-8)
+    add_test(NAME contacts_tests COMMAND contacts_tests)
+    set_tests_properties(contacts_tests PROPERTIES TIMEOUT 60)
     target_link_libraries(geometry_bench PRIVATE uzasset_core uzasset_third_party psapi)
     target_include_directories(geometry_bench SYSTEM PRIVATE third_party third_party/meshoptimizer)
     target_compile_options(geometry_bench PRIVATE /W4 /permissive- /utf-8)
@@ -376,6 +384,9 @@ if(BUILD_TESTING)
     add_test(NAME release_qualification COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
         -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_qualification.ps1" -CMake "${CMAKE_COMMAND}"
         -Build "${CMAKE_CURRENT_BINARY_DIR}" -Config $<CONFIG> -ReferencesFixture $<TARGET_FILE:references_tests>
+    add_test(NAME contacts_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
+        -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/contacts_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D> -Fixture $<TARGET_FILE:contacts_tests>)
+    set_tests_properties(contacts_integration PROPERTIES TIMEOUT 60)
         -AssetsFixture $<TARGET_FILE:ops_assets_fixture>)
     set_tests_properties(release_qualification PROPERTIES TIMEOUT 600 LABELS "release" RUN_SERIAL TRUE)
     # phase28 1.3 security corpus: malformed GLB/glTF, malicious paths, API authentication, planted DLLs.
