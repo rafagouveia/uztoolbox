@@ -1,5 +1,6 @@
 #include "moves_room.hpp"
 #include "icons.hpp"
+#include "ui_draw.hpp"
 #include "ui_parts.hpp"
 
 #include <imgui_internal.h>
@@ -653,7 +654,7 @@ void MovesRoom::middle(ImVec2 at, ImVec2 size, float bar) {
         game_scene(w, h);
     }
     auto* draw = GetWindowDrawList();
-    draw->AddImage(reinterpret_cast<ImTextureID>(picture_), lo, hi);
+    draw->AddImage(texture_of_frame(picture_), lo, hi);
     draw->PushClipRect(lo, hi, true);
     overlay(eye_, lo, hi);
     const auto say = [&](const std::string& text, float y, ImU32 colour) {

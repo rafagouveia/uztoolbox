@@ -3,6 +3,7 @@
 #include "app.hpp"
 #include "fall.hpp"
 #include "icons.hpp"
+#include "ui_draw.hpp"
 #include "ui_parts.hpp"
 
 #include <imgui_internal.h>
@@ -239,7 +240,7 @@ void App::screenshots_view(ImVec2 at, ImVec2 size) {
         set_height_ = h;
         set_changed_ = false;
     }
-    draw->AddImage(reinterpret_cast<ImTextureID>(set_picture_), lo, {lo.x + w, lo.y + h});
+    draw->AddImage(texture_of_frame(set_picture_), lo, {lo.x + w, lo.y + h});
     const char* const help = "drag: turn   \xc2\xb7   right button: move   \xc2\xb7   wheel: nearer, farther   \xc2\xb7   double click: focus";
     const char* const change = "click: choose   \xc2\xb7   drag what is chosen: move   \xc2\xb7   shift and wheel: turn it   \xc2\xb7   delete: take away   \xc2\xb7   drag anything else: the camera";
     say(stage_->set().name != wide(set_file_).stem().string() ? "the next set is being opened\xe2\x80\xa6" : editing_ && stage_->live() ? change : help, kDim);

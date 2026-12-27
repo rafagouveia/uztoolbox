@@ -2560,6 +2560,32 @@ void test_groups(const fs::path& work) {
     CHECK(!again.folded("Creatures/Abyss"));
 }
 
+// A picture that is let go of while a frame is put together stays until that frame is drawn: the draw list has only its address. A list with one piece twice, each with its own picture, let go of one in every frame, and the program fell.
+void test_twice(const fs::path& work) {
+    const auto root = work / "twice";
+    const std::string file = "Pipeline/panel/cache/glb/one.glb", said = "Pipeline/panel/cache/twice.json";
+    fs::create_directories(root / "Pipeline/panel/cache/glb");
+    fs::copy_file(work / "red.glb", root / file, fs::copy_options::overwrite_existing);
+    for (const auto* name : {"first.png", "second.png", "third.png"}) write_png(root / name, {8, 8, std::vector<std::uint8_t>(256, 200)});
+    const auto list = [&](const char* a, const char* b) {
+        std::vector<json> rows{listed("00-Body", file, 12, 2), listed("00-Body", file, 12, 2)};
+        rows[0]["picture"] = a;
+        rows[1]["picture"] = b;
+        write(root / said, index_of({entry("Creatures/Demons/First", "First", 50, rows)}));
+    };
+    list("first.png", "second.png");
+    App::index_file = said;   // --list
+    App app(root, nullptr, 1);
+    app.read_index();
+    app.open("");
+    CHECK(app.open_id() == "Creatures/Demons/First/00-Body");
+    for (const int frames : {2, 60, 0}) CHECK(picture_of(app, 1200, 700, frames).width == 1200);
+    list("third.png", "third.png");   // and a row that gets another picture
+    app.read_index();
+    CHECK(picture_of(app, 1200, 700, 30).width == 1200 && picture_of(app, 1200, 700, 0).width == 1200);
+    App::index_file.clear();
+}
+
 // The two columns close to a strip and open again, by their button and by their keys, in every tab; what is looked at stays as it was. And a model that is written again under its own name is read again.
 void test_sides(const fs::path& work) {
     const auto root = work / "sides";
@@ -4767,7 +4793,7 @@ int main(int count, char** list) {
     write_glb(work / "lost.glb", {9, 9, 9}, false, Made::Lost);
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
-    const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
+    const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"twice", test_twice}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
                                                                       {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"choices", test_choices}, {"mounts", test_mounts}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"day", test_day}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"to-see", test_to_see}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;

@@ -3,6 +3,7 @@
 #include "app.hpp"
 #include "vfx.hpp"
 #include "icons.hpp"
+#include "ui_draw.hpp"
 #include "ui_parts.hpp"
 
 #include <imgui_impl_dx11.h>
@@ -211,7 +212,7 @@ bool App::row(const Entry& entry, const Listed& model, bool sub, bool selected) 
     if (!sub && entry.scenery)
         for (const auto& m : entry.models) if (!m.picture.empty()) { face = &m; break; }
     const auto* t = tile(entry, *face);
-    if (t && t->texture.picture) draw->AddImageRounded(reinterpret_cast<ImTextureID>(t->texture.picture.get()), lo, hi, {0, 0}, {1, 1}, IM_COL32_WHITE, px(3));
+    if (t && t->texture.picture) draw->AddImageRounded(texture_of_frame(t->texture.picture.get()), lo, hi, {0, 0}, {1, 1}, IM_COL32_WHITE, px(3));
     else draw->AddRectFilled(lo, hi, IM_COL32(0x3f, 0x40, 0x44, 255), px(3));
     const float x = hi.x + px(9), room = end.x - x - pad, line = ImGui::GetTextLineHeight();
     if (sub) {
@@ -465,7 +466,7 @@ void App::picture(ImDrawList* draw, const Texture& texture, ImVec2 lo, ImVec2 hi
         const auto& d = *static_cast<const Data*>(cmd->UserCallbackData);
         d.renderer->begin_picture_ui(d.view, d.mask);
     }, const_cast<Data*>(&data), sizeof data);
-    draw->AddImage(reinterpret_cast<ImTextureID>(texture.picture.get()), lo, hi, uv0, uv1);
+    draw->AddImage(texture_of_frame(texture.picture.get()), lo, hi, uv0, uv1);
     draw->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState);
 }
 
@@ -603,7 +604,7 @@ void App::arrival(ImVec2 at, ImVec2 size) {
     const float side = std::min(px(128), std::min(size.x, size.y) * .4f), line = ImGui::GetTextLineHeight(), radius = px(8);
     const float x = std::round(at.x + size.x / 2);
     float y = std::round(at.y + (size.y - side - line * 2 - px(24)) / 2);
-    if (face && face->texture.picture) draw->AddImageRounded(reinterpret_cast<ImTextureID>(face->texture.picture.get()), {x - side / 2, y}, {x + side / 2, y + side}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 150), px(6));
+    if (face && face->texture.picture) draw->AddImageRounded(texture_of_frame(face->texture.picture.get()), {x - side / 2, y}, {x + side / 2, y + side}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 150), px(6));
     else draw->AddRectFilled({x - side / 2, y}, {x + side / 2, y + side}, kRaised, px(6));
     y += side + px(14);
     ImGui::PushFont(bold(), 0);
@@ -622,7 +623,7 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
     const ImVec2 drawn = film_size(size), to{at.x + std::floor(size.x), at.y + std::floor(size.y)};
     const int w = static_cast<int>(drawn.x), h = static_cast<int>(drawn.y);
     if (renderer_.away()) {   // the next model is on its way to the card
-        if (drawn_ && !model_changed_) GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, to);
+        if (drawn_ && !model_changed_) GetWindowDrawList()->AddImage(texture_of_frame(drawn_), at, to);
         return;
     }
     const bool swings = [&] { const Tempo::In part(tempo_, Tempo::Cloth); return renderer_.move_cloth(now, passed_, animating() ? speed : 0); }();
@@ -660,7 +661,7 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
     }
     if (swings && !animating()) wake(2);   // the clip stands, the cloth not yet
     film_picture();
-    GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, to);
+    GetWindowDrawList()->AddImage(texture_of_frame(drawn_), at, to);
 }
 
 // The middle is the last thing used here: its hover and its clicks are those of the scene.
