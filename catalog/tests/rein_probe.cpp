@@ -79,6 +79,18 @@ void run(int argc, char** argv) {
             for (const auto& p : g.rein("horse").line(s)) line.push_back(of(p));
             now["side"].push_back({{"held", side.held}, {"hold", side.hold}, {"needed", side.needed}, {"short", side.short_by}, {"palm", of(hands.palm[s])}, {"line", line}});
         }
+        if (const auto& tack = horse.model().hang) for (const auto& set : tack->sets) if (const auto it = horse.worn.find(set.choice); it != horse.worn.end() && it->second == set.label)
+            for (const auto& w : set.swings) if (w.foot >= 0 && w.on >= 0) {   // the tread of each iron as drawn, as in the clip, and the ankle of the rider
+                const auto tread = [&](Figure& f) { Vec3 p; Quat q; f.bone(w.node, p, q); return p + unit(q * back(w.rest)) * (w.tip - w.pivot); };
+                Figure clip = horse;
+                clip.again();
+                Vec3 at;
+                Quat iron, trunk{0, 0, 0, 1};
+                clip.bone(w.node, at, iron);
+                if (tack->back >= 0) clip.bone(tack->back, at, trunk), trunk = trunk * back(tack->back_rest);
+                const Quat turned = back(trunk) * (iron * back(w.rest));   // 84 degrees with a foot in it, next to none when it hangs empty
+                now["iron"][w.foot] = {{"across", 2 * std::acos(std::min(1.f, std::abs(turned.w))) * 57.29578f}, {"drawn", of(tread(horse))}, {"clip", of(tread(clip))}, {"ankle", of(hands.leg[w.foot][2])}};
+            }
         if (tick % every == 0) {
             now["pose"] = put(horse.matrices());
             skin(moves.skeleton, g.places(), g.turns(), body);

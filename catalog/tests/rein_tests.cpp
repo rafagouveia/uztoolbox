@@ -98,6 +98,49 @@ int main(int argc, char** argv) try {
                 up += (q * (w.tip - w.pivot)).y > 0;
             }
             CHECK(up == 0);
+            for (const char* way : {"idle", "walk", "trot", "canter_left", "gallop_left", "jump_gallop_left", "rear", "attack_kick"}) {   // somebody rides: the iron stands across under the sole, and what hangs lets it be
+                Figure ridden(got.model);
+                ridden.worn[strap.choice] = strap.label;
+                ridden.place({3, 0, -2}, {0, 0, 0, 1});
+                const int clip_of = got.model->clip(way);
+                CHECK(clip_of >= 0);
+                if (clip_of < 0) continue;
+                ridden.play(clip_of, 0, 0);
+                Rein loose;
+                Hang held;
+                Rein::Hands in_saddle;
+                in_saddle.ridden = true;
+                float turned = 180, off = 0;
+                for (int i = 0; i < 180; ++i) {
+                    ridden.step(1 / 60.f, 1);
+                    Vec3 feet[2], tread[8];
+                    int at = 0;
+                    for (const auto& w : set.swings) if (w.foot >= 0 && w.on >= 0 && at < 8) {   // the ankle, a hand's breadth over the tread
+                        Vec3 p;
+                        Quat q, trunk = ridden.look();
+                        ridden.bone(w.node, p, q);
+                        q = q * back(w.rest);
+                        if (got.model->hang->back >= 0) { Vec3 none; ridden.bone(got.model->hang->back, none, trunk); trunk = trunk * back(got.model->hang->back_rest); }
+                        tread[at++] = p + q * (w.tip - w.pivot);
+                        feet[w.foot] = tread[at - 1] + trunk * Vec3{0, .16f, 0};
+                        const Quat by = back(trunk) * q;
+                        turned = std::min(turned, 2 * std::acos(std::min(1.f, std::abs(by.w))) * 57.2958f);
+                    }
+                    for (int k = 0; k < 2; ++k) in_saddle.leg[k][2] = feet[k];
+                    loose.step(ridden, in_saddle, 1 / 60.f);
+                    held.step(ridden, loose, in_saddle, 1 / 60.f);
+                    at = 0;
+                    if (i >= 30) for (const auto& w : set.swings) if (w.foot >= 0 && w.on >= 0 && at < 8) {
+                        Vec3 p;
+                        Quat q;
+                        ridden.bone(w.node, p, q);
+                        off = std::max(off, length(p + q * back(w.rest) * (w.tip - w.pivot) - tread[at++]));
+                    }
+                }
+                if (turned < 60 || off > .01f) std::printf("%s: the iron is turned %.0f degrees, and drawn %.1f cm off the clip\n", way, turned, off * 100);
+                CHECK(turned > 60);
+                CHECK(off < .01f);
+            }
             const auto ride = [&](float from, float to) {   // a second with the horse going from one pace to another: metres a second
                 float widest = 0;
                 for (int i = 0; i < 60; ++i) {
