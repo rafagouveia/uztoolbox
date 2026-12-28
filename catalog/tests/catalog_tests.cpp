@@ -1801,6 +1801,21 @@ void test_told(const fs::path& work) {   // what the maker of a file says of it:
         CHECK(apart(seen("strand.glb"), seen("bare.glb")) > 0 && apart(seen("eye.glb"), seen("bare.glb")) > 0 && light(seen("strand.glb")) > 0 && light(seen("eye.glb")) > 0);
         CHECK(apart(seen("neither.glb"), seen("bare.glb")) == 0);
     }
+    {   // a card of hair has the normal of the lock on both its faces: seen from behind it is as light under the open sky as from the front, and does not look for its sky inside the body
+        std::vector<std::uint16_t> turned;
+        for (int first = 0; first < 24; first += 4)
+            for (const int k : first % 8 ? std::array{0, 2, 1, 1, 2, 3} : std::array{0, 1, 2, 2, 1, 3}) turned.push_back(static_cast<std::uint16_t>(first + k));
+        write_changed(work / "strand.glb", work / "face.glb", [](json& doc) { doc["materials"][0]["doubleSided"] = true; });
+        write_changed(work / "face.glb", work / "behind.glb", [](json& doc) {
+            doc["accessors"][doc["meshes"][0]["primitives"][0]["indices"].get<std::size_t>()]["bufferView"] = doc["bufferViews"].size() - 1;
+        }, std::string(reinterpret_cast<const char*>(turned.data()), turned.size() * sizeof(turned[0])));
+        for (const auto weather : {Weather::Overcast, Weather::Sun})
+            for (const float sun : {0.f, 180.f}) {
+                const double face = middle("face.glb", sun, weather), behind = middle("behind.glb", sun, weather);
+                if (std::abs(behind - face) > .03 * face) std::printf("hair from behind %.1f, from the front %.1f\n", behind, face);
+                CHECK(face > 30 && std::abs(behind - face) <= .03 * face);
+            }
+    }
 
     // a scene that is lit like a photograph, and leaves that light goes through
     json shot{{"from", json::array({0, 1, 0, 30, 5, 8})}, {"sun", json::array({12, -60})}, {"air", .01}, {"lens", .01}};

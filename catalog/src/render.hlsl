@@ -323,7 +323,7 @@ float4 PSDay(Stood i, bool front : SV_IsFrontFace) : SV_Target {
     float4 albedo = baseColor;   // the surface: as PSLit reads it
     if (maps & MAP_COLOR) albedo *= baseMap.Sample(aniso, i.uv);
     if (alphaCutoff > 0) clip(leaf_edge(albedo.a, i.uv) - alphaCutoff);
-    const float side = front ? 1 : -1;
+    const float side = front || (maps & MAP_HAIR) ? 1 : -1;   // hair: its two faces have the light of the lock already, and behind a card lies the body
     const float3 smooth_ = normalize(i.normal) * side;
     float3 n = smooth_;
     if (maps & MAP_NORMAL) {
