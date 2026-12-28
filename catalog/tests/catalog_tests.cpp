@@ -29,9 +29,12 @@ int failures = 0;
 #define CHECK(what) do { if (!(what)) { ++failures; std::printf("%s(%d): %s\n", "catalog_tests.cpp", __LINE__, #what); } } while (false)
 bool about(float a, float b, float within = 1e-3f) { return std::abs(a - b) <= within; }
 bool throws(const std::function<void()>& run) { try { run(); } catch (const std::runtime_error&) { return true; } return false; }
-void write(const fs::path& file, const std::string& text) {
+void write(const fs::path& file, const std::string& text) {   // a file that is written again is newer than it was, also when both writes fall into one tick of the clock of the files
     fs::create_directories(file.parent_path());
+    std::error_code none;
+    const auto before = fs::last_write_time(file, none);
     std::ofstream(file, std::ios::binary) << text;
+    if (!none && fs::last_write_time(file) <= before) fs::last_write_time(file, before + std::chrono::milliseconds(10));
 }
 
 // A block 1 x 2 x 1 m standing on the floor: its lower corners follow the bone "root", its upper ones "tip" (1 m up).
