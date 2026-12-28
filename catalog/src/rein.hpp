@@ -66,6 +66,7 @@ public:
     using Last = std::array<int, ReinModel::kGrounds>;
     float deep(Figure& horse, int side, const Vec3& at, Last& last, Vec3& out);
     void forget() { on_ = false; }
+    bool on() const { return on_; }              // there is a strap, and it was laid
 private:
     void prepare(Figure& horse);
     std::array<Vec3, 6> at_[2], was_[2], shown_[2];   // from the root of the horse

@@ -827,8 +827,9 @@ void Game::set_figure(std::shared_ptr<const FigureModel> model) {
 void Game::hold_reins(const Figure* ridden, float dt) {
     for (auto& [name, figure] : figures_) {
         if (!figure.model().rein) continue;
-        reins_[name].step(figure, &figure == ridden ? Rein::hands_of(*skeleton_, places_) : Rein::Hands{}, dt);
-        hangs_[name].step(figure, reins_[name], dt);
+        const auto rider = &figure == ridden ? Rein::hands_of(*skeleton_, places_) : Rein::Hands{};
+        reins_[name].step(figure, rider, dt);
+        hangs_[name].step(figure, reins_[name], rider, dt);
     }
 }
 

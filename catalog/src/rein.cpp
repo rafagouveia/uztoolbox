@@ -18,6 +18,8 @@ constexpr float kDamp = 8;               // a second, against the horse: with le
 constexpr float kFast = 2.5f, kLeap = .6f;   // metres a second, against the horse: at all, and upwards
 constexpr float kRub = 14;               // a second, where it lies on something
 constexpr float kTake = .25f, kFall = .6f, kSettle = .6f;   // seconds: to take it up, to fall free, to go over into the clip
+constexpr float kCrest = .15f;           // deeper than this under the top it is no strap that lies over the crest
+constexpr float kFloor = .012f;          // it lies on the floor, not under it
 constexpr float kPush = .02f;            // no further in one go
 constexpr float kStiff = .95f;           // the same for the loop, which has shorter links
 constexpr float kLoopDamp = 7;           // a second: short and broad, it does not whip
@@ -99,10 +101,11 @@ XMMATRIX matrix(const Matrix34& m) {
 Vec3 through(const Vec3& p, FXMMATRIX m) { XMFLOAT3 o; XMStoreFloat3(&o, XMVector3Transform(XMVectorSet(p.x, p.y, p.z, 1), m)); return {o.x, o.y, o.z}; }
 Vec3 turned_by(const Vec3& p, FXMMATRIX m) { XMFLOAT3 o; XMStoreFloat3(&o, XMVector3TransformNormal(XMVectorSet(p.x, p.y, p.z, 0), m)); return {o.x, o.y, o.z}; }
 
-struct Plane { Vec3 n; float d = 0; bool on = false; };
+struct Plane { Vec3 n; float d = 0; bool on = false; float under = 0; };   // under: straight along the axis, not along n
 
 // How deep a point is under one ground, and the plane on it. axis: 0 out to the side (sign: which), 1 up;
 // up, it may also go out before or behind something that stands up: to the side where the hands are.
+// Less than 0: it is outside. 0 without a plane: this ground does not know.
 float depth_in(const ReinModel& r, const Ground& g, int axis, float sign, const Vec3& p, const std::vector<XMFLOAT4X4>& bones, const std::vector<XMFLOAT4X4>& undo, int& last, Plane& plane, const Vec3* hands = nullptr) {
     const auto cell_at = [&](const Vec3& q, float& fu, float& fv) {
         const float a = ((axis ? q.x : q.z) - g.u0) / Ground::kCell, b = ((axis ? q.z : q.y) - g.v0) / Ground::kCell;
@@ -146,7 +149,8 @@ float depth_in(const ReinModel& r, const Ground& g, int axis, float sign, const 
     if (std::min({h00, h10, h01, h11}) < 0) return 0;
     const float over = axis ? rest.y : rest.x * sign;
     const float height = (h00 * (1 - fu) + h10 * fu) * (1 - fv) + (h01 * (1 - fu) + h11 * fu) * fv + kThick;
-    if (over >= height || over < 0) return 0;
+    if (over < 0) return 0;
+    if (over >= height) return std::min(height - over, -1e-6f);
     const float du = std::clamp(((h10 - h00) * (1 - fv) + (h11 - h01) * fv) / Ground::kCell, -2.f, 2.f), dv = std::clamp(((h01 - h00) * (1 - fu) + (h11 - h10) * fu) / Ground::kCell, -2.f, 2.f);
     const Vec3 n = unit(axis ? Vec3{-du, 1, -dv} : Vec3{sign, -dv, -du});
     float deep = (height - over) * (axis ? n.y : n.x * sign);
@@ -165,7 +169,20 @@ float depth_in(const ReinModel& r, const Ground& g, int axis, float sign, const 
     plane.n = unit(turned_by(out, all));
     plane.d = dot(plane.n, p) + deep;
     plane.on = true;
+    plane.under = height - over;
     return deep;
+}
+
+// The same for a strap at the side: it is in only when the side and the top both say so, and goes out the shorter way.
+// Over the crest, on the other half, the side knows nothing, and a strap that was let go sank in there.
+float in_both(const ReinModel& r, const ReinModel::Body& g, int s, const Vec3& p, const std::vector<XMFLOAT4X4>& bones, const std::vector<XMFLOAT4X4>& undo, int& last, Plane& plane) {
+    float deep = depth_in(r, g.side[s], 0, s ? -1.f : 1.f, p, bones, undo, last, plane);
+    if (deep < 0) return 0;
+    Plane up;
+    const float down = depth_in(r, g.top, 1, 1, p, bones, undo, last, up);
+    if (down < 0) plane.on = false;
+    else if (up.on && (plane.on ? down < deep : up.under < kCrest)) plane = up, deep = down;
+    return plane.on ? deep : 0;
 }
 
 }  // namespace
@@ -477,7 +494,7 @@ float Rein::deep(Figure& horse, int side, const Vec3& at, Last& last, Vec3& out)
     float most = 0;
     for (std::size_t g = 0; g < grounds_.size(); ++g) {
         Plane plane;
-        const float d = depth_in(*horse.model().rein, grounds_[g]->side[side], 0, side ? -1.f : 1.f, p, bones_, undo_, last[g], plane);
+        const float d = in_both(*horse.model().rein, *grounds_[g], side, p, bones_, undo_, last[g], plane);
         if (plane.on && d > most) most = d, out = horse.look() * plane.n;
     }
     return most;
@@ -505,9 +522,9 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
     const Quat look = horse.look(), un = back(look);
     const auto in = [&](const Vec3& p) { return un * (p - root); };
     const auto bone = [&](int node, Vec3& place, Quat& turn) { horse.bone(node, place, turn); place = in(place); turn = un * turn; };
-    Vec3 seat, unused;
+    Vec3 seat, poll;
     Quat seat_turn, head;
-    bone(r.head, unused, head);
+    bone(r.head, poll, head);
     bone(r.seat, seat, seat_turn);
 
     // as the clip of the horse has it: how it lies when nobody holds it
@@ -549,12 +566,7 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
                     const Vec3 p = mix(line[i], line[i + 1], part) + own_turn[s][i] * strap->off[s][i][k];
                     for (std::size_t at = 0; at < grounds_.size(); ++at) {
                         Plane plane;
-                        float deep = depth_in(r, grounds_[at]->side[s], 0, s ? -1.f : 1.f, p, bones_, undo_, own_last_[s][i * kSamples + k][at], plane);
-                        if (i >= 3) {                          // by the withers it is nearer to the top than to the side
-                            Plane up;
-                            const float d = depth_in(r, grounds_[at]->top, 1, 1, p, bones_, undo_, own_last_[s][i * kSamples + k][at], up);
-                            if (up.on && (!plane.on || d < deep)) plane = up, deep = d;
-                        }
+                        const float deep = in_both(r, *grounds_[at], s, p, bones_, undo_, own_last_[s][i * kSamples + k][at], plane);
                         if (!plane.on) continue;
                         const float u = i ? 1 - part : 0, by = std::min(deep, .06f) / std::max(u * u + part * part, .3f);
                         line[i] += plane.n * (by * u);
@@ -608,7 +620,7 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
         const bool there = hands.ridden && std::abs(from_seat.x) < .35f && from_seat.y > .05f && from_seat.z > 0;
         side.held = there && side.needed < all + (side.held ? .004f : -.01f);
         side.hold = side.held ? std::min(side.hold + dt / kTake, 1.f) : 0;
-        loose_[s] = side.held ? 0 : loose_[s] + dt;
+        loose_[s] = side.held ? 0 : hands.ridden ? std::min(loose_[s] + dt, kFall) : loose_[s] + dt;   // under a rider it hangs over the neck until he takes it up: the clip draws it through the head
     }
 
     if (std::min(loose_[0], loose_[1]) > kFall + kSettle) {
@@ -650,6 +662,19 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
             const auto point = [&](int s, int i) -> Vec3& { return i < 6 ? at_[s][i] : middle_; };
             const auto weight = [&](int s, int i) { return !i || (i == 5 && side_[s].held) ? 0.f : 1.f; };
             const Vec3 between_hands = (at_[0][5] + at_[1][5]) * .5f;
+            const auto behind_ears = [&](const Vec3& p, Plane& plane) {   // it does not slip over the head: the ears are before it
+                const Vec3 from = back(head) * (p - poll);
+                if (from.y < 0 || from.z < 0 || from.z > .3f || std::abs(from.x) > .15f) return false;
+                plane.n = head * Vec3{0, 0, -1};
+                plane.d = dot(plane.n, poll);
+                return plane.on = true;
+            };
+            const auto on_floor = [&](const Vec3& p, Plane& plane) {
+                if (dot(over, p) >= kFloor) return false;
+                plane.n = over;
+                plane.d = kFloor;
+                return plane.on = true;
+            };
             // where it is in something: a plane for each piece of it
             if (step % 2) {                                    // twice a picture is enough
             touches.clear();
@@ -659,9 +684,14 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
                 for (std::size_t at = 0; at < grounds.size(); ++at) {
                     const auto* g = grounds[at];
                     Plane plane;                               // the loop lies on top, the rest slides down at its side
-                    depth_in(r, i == kJoints ? g->top : g->side[s], i == kJoints, s ? -1.f : 1.f, p, bones, undo, last_[s][i * kSamples + k][at], plane, i == kJoints ? &between_hands : nullptr);
+                    int& last = last_[s][i * kSamples + k][at];
+                    if (i == kJoints) depth_in(r, g->top, 1, 1, p, bones, undo, last, plane, &between_hands);
+                    else in_both(r, *g, s, p, bones, undo, last, plane);
                     if (plane.on) touches.push_back({s, i, part, off, plane});
                 }
+                Plane plane;
+                if (behind_ears(p, plane)) touches.push_back({s, i, part, off, plane});
+                else if (on_floor(p, plane)) touches.push_back({s, i, part, off, plane});
                 if (hands.ridden) for (const auto& l : leg) for (int j = 0; j < 2; ++j) {
                     const Vec3 d = l[j + 1] - l[j], c = l[j] + d * std::clamp(dot(p - l[j], d) / std::max(dot(d, d), 1e-6f), 0.f, 1.f), n = unit(p - c);
                     if (length(p - c) < kLeg) touches.push_back({s, i, part, off, {n, dot(n, c) + kLeg, true}});
@@ -738,6 +768,8 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
                         depth_in(r, grounds[at]->top, 1, 1, loop_[i], bones, undo, loop_last_[i][at], plane, &between_hands);
                         if (plane.on) rests.push_back({i, plane});
                     }
+                    Plane plane;
+                    if (behind_ears(loop_[i], plane) || on_floor(loop_[i], plane)) rests.push_back({i, plane});
                     if (hands.ridden) for (const auto& l : leg) {
                         const Vec3 d = l[1] - l[0], c = l[0] + d * std::clamp(dot(loop_[i] - l[0], d) / std::max(dot(d, d), 1e-6f), 0.f, 1.f), n = unit(loop_[i] - c);
                         if (length(loop_[i] - c) < kLeg) rests.push_back({i, {n, dot(n, c) + kLeg, true}});

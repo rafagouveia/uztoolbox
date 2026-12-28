@@ -37,6 +37,11 @@ void run(int argc, char** argv) {
     const auto moves = load_moves(animations);
     const auto got = load_figure(argv[3]);
     got.model->name = "horse";
+    if (std::getenv("REIN_PROBE_STIFF") && got.model->hang) {   // what hangs as the clips have it, to lay beside; the tongues hang on the rein, which no clip has
+        auto only = *got.model->hang;
+        for (auto& set : only.sets) std::erase_if(set.swings, [&](const HangModel::Swing& w) { return !got.model->model.nodes[w.node].name.starts_with("hang_tongue"); });
+        got.model->hang = std::make_shared<const HangModel>(std::move(only));
+    }
     json j{{"body", put(moves.body.vertices)}, {"body_corners", put(moves.body.indices)}, {"figure", put(got.mesh.vertices)}, {"figure_corners", put(got.mesh.indices)}, {"rein", !!got.model->rein}};
     for (const auto& b : got.model->bones) j["bones"].push_back(got.model->model.nodes[b.node].name);
     for (const auto& p : got.mesh.parts) j["parts"].push_back(json::array({p.first, p.count, p.choice, p.label, p.by_default, p.strands, p.material}));
@@ -84,7 +89,7 @@ void run(int argc, char** argv) {
         again.step(horse, hands, 1 / 60.f);
         took.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
         const auto then = std::chrono::steady_clock::now();
-        hangs.step(horse, again, 1 / 60.f);
+        hangs.step(horse, again, hands, 1 / 60.f);
         hung.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - then).count());
         awake += hangs.awake();
         if (took.back() + hung.back() > 5) std::printf("tick %d: %.1f + %.1f ms\n", tick, took.back(), hung.back());

@@ -3,6 +3,7 @@
 #include "hang.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 using namespace catalog;
@@ -80,11 +81,14 @@ int main(int argc, char** argv) try {
             Vec3 out;
             CHECK(rein.deep(horse, k, rein.line(k)[i], last, out) < .02f);
         }
+        Figure clip = horse;
+        clip.again();
+        CHECK(length(node_at(clip, "rein_l_04") - shown) < .15f);
         if (const auto& hung = got.model->hang) for (const auto& set : hung->sets) if (set.choice == strap.choice && set.label == strap.label) {
             Hang hang;                                     // what hangs from it: down, and asleep when nothing moves
-            hang.step(horse, rein, 1 / 60.f);
+            hang.step(horse, rein, hands, 1 / 60.f);
             CHECK(hang.awake() == int(set.swings.size()));
-            for (int i = 0; i < 360; ++i) hang.step(horse, rein, 1 / 60.f);
+            for (int i = 0; i < 360; ++i) hang.step(horse, rein, hands, 1 / 60.f);
             CHECK(hang.awake() == 0);
             int up = 0;
             for (const auto& w : set.swings) {
@@ -94,9 +98,34 @@ int main(int argc, char** argv) try {
                 up += (q * (w.tip - w.pivot)).y > 0;
             }
             CHECK(up == 0);
+            const auto ride = [&](float from, float to) {   // a second with the horse going from one pace to another: metres a second
+                float widest = 0;
+                for (int i = 0; i < 60; ++i) {
+                    const float pace = from + (to - from) * std::min(i / 15.f, 1.f);
+                    horse.step(1 / 60.f, 1);
+                    horse.place(horse.at() + Vec3{0, 0, pace / 60}, {0, 0, 0, 1});
+                    rein.step(horse, hands, 1 / 60.f);
+                    hang.step(horse, rein, hands, 1 / 60.f);
+                    for (const auto& w : set.swings) {
+                        Vec3 p;
+                        Quat q;
+                        horse.bone(w.node, p, q);
+                        const float far_off = length(p - horse.at());
+                        widest = std::max(widest, std::isfinite(far_off) ? far_off : 1e9f);
+                    }
+                }
+                return widest;
+            };
+            CHECK(ride(0, 6) < 3);                         // it starts: they wake, and nothing flies off
+            CHECK(hang.awake() > 0);
+            CHECK(ride(6, 0) < 3);
+            for (int i = 0; i < 600; ++i) {                // it stands again: they come to rest
+                horse.again();
+                rein.step(horse, hands, 0);
+                hang.step(horse, rein, hands, 1 / 60.f);
+            }
+            CHECK(hang.awake() == 0);
         }
-        horse.again();
-        CHECK(length(node_at(horse, "rein_l_04") - shown) < .15f);
     }
     std::puts(failed ? "FAILED" : "ok");
     return failed != 0;
