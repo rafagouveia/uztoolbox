@@ -840,6 +840,7 @@ void App::counts(ImVec2 at, float width) {
     }
     const ImVec2 lods{at.x + width - px(10) - across, at.y + px(10)};
     GetWindowDrawList()->AddRectFilled({lods.x - px(2), lods.y - px(2)}, {lods.x + across + px(2), lods.y + ImGui::GetFrameHeight() + px(2)}, kPanel, px(6));   // over the model
+    over_picture_.push_back({lods, {lods.x + across, lods.y + ImGui::GetFrameHeight()}});
     ImGui::SetCursorScreenPos(lods);
     if (const int l = segments("lod", labels.data(), static_cast<int>(labels.size()), level_); l >= 0) show_level(l);
 }

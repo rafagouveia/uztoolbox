@@ -302,7 +302,19 @@ void App::follow_work(bool on) {
     wake();
 }
 
+static double wall() { return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+
+bool App::in_control() const { return control_.on(wall()); }
+
+void App::feel_hand() {
+    const auto& io = ImGui::GetIO();
+    if (!in_control() || (io.MouseWheel == 0 && std::none_of(std::begin(io.MouseClicked), std::end(io.MouseClicked), [](bool b) { return b; }))) return;
+    if (aiming_ || work_.way < 1) touch_work();   // it was still on its way: it does not arrive after the click
+    control_.hand();
+}
+
 void App::touch_work() {   // the owner's hand wins
+    control_.hand();
     if (aimed_) {
         aimed_.reset();
         aiming_ = false;
@@ -873,12 +885,15 @@ void App::look_for_work(bool beside) {
     looking_ = true;
     hand_over(beside, [this]() -> Worker::Apply {
         const auto now = static_cast<double>(std::time(nullptr));
-        return [this, found = read_jobs(cache_ / "now", now), pointed = read_pointed(cache_ / "show.json", now), waits = read_to_see(cache_ / "to_see")]() mutable {
+        return [this, found = read_jobs(cache_ / "now", now), pointed = read_pointed(cache_ / "show.json", now), hold = read_hold(cache_ / "hold.json", wall()), waits = read_to_see(cache_ / "to_see")]() mutable {
             const Tempo::In part(tempo_, Tempo::Work);
             looking_ = false;
             take_jobs(std::move(found));
             take_to_see(std::move(waits));
-            if (window_ && !kept_.empty() && !film_) take_pointed(std::move(pointed));   // a run that is not seen shows what it was asked for; a film is not cut off
+            if (window_ && !kept_.empty() && !film_) {   // a run that is not seen shows what it was asked for; a film is not cut off
+                take_pointed(std::move(pointed));
+                take_hold(hold);
+            }
         };
     });
 }
@@ -898,6 +913,7 @@ void App::take_pointed(std::optional<Pointed> pointed) {
         if (aimed_) wake();
         aimed_.reset();
         aiming_ = false;
+        control_.end();
         return;
     }
     if (pointed->id != last_aimed_) {
@@ -905,12 +921,15 @@ void App::take_pointed(std::optional<Pointed> pointed) {
         last_aimed_ = pointed->id;
         aimed_ = std::move(pointed);
         aiming_ = true;
+        control_.moved(wall());
         if (!opening_ && level_) show_level(0);
         show_tab(Tab::Model);
         show_mode(aimed_->mode == "clay" ? Mode::Clay : aimed_->mode == "cinematic" ? Mode::Cinematic : Mode::Textured);
     }
+    if (aiming_ && (opening_ || bringing())) control_.moved(wall());
     if (!aiming_ || opening_ || bringing() || !renderer_.model() || ImGui::IsAnyMouseDown()) return;
     aiming_ = false;
+    control_.moved(wall());
     const auto& m = *renderer_.model();
     if (const auto clip = std::find_if(m.clips.begin(), m.clips.end(), [&](const Clip& c) { return c.name == aimed_->clip; }); clip != m.clips.end()) {
         view_.clip = static_cast<int>(clip - m.clips.begin());
@@ -1258,7 +1277,9 @@ void App::draw_frame(gpu::View* target, int width, int height, float seconds) {
     if (window_) ImGui_ImplWin32_NewFrame();
     else { io.DisplaySize = {static_cast<float>(width), static_cast<float>(height)}; io.DeltaTime = 1 / 60.f; }
     ImGui::NewFrame();
+    feel_hand();
     ui();
+    control_sign(seconds);
     ImGui::Render();
     auto* context = renderer_.context();
     const float black[4] = {0, 0, 0, 1};
@@ -1454,7 +1475,7 @@ void stand_at(Camera& c, const std::vector<float>& eye) {
     if (eye.size() == 6) c.target = {c.target.x + eye[3], c.target.y + eye[4], c.target.z + eye[5]};
 }
 
-int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::optional<Mode> looks, std::pair<int, int> wanted_size, const std::string& wanted_clip, const std::vector<float>& eye, const Filming& film) {
+int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::optional<Mode> looks, std::pair<int, int> wanted_size, const std::string& wanted_clip, const std::vector<float>& eye, const Filming& film, bool controlled) {
     const bool hidden = hidden_seconds > 0;   // the same program with a window that is never shown, to measure it
     ImGui_ImplWin32_EnableDpiAwareness();
     const auto instance = GetModuleHandleW(nullptr);
@@ -1521,6 +1542,7 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     if (tab) app.show_tab(*tab);
     else if (!film.file.empty()) app.show_tab(Tab::Model);   // a creature in work opens on its steps
     if (looks) app.show_mode(*looks);
+    if (hidden && controlled) app.pretend_control(true);
     if (!moves.empty()) {
         app.show_area("Players");
         app.show_moves(true);
@@ -1644,10 +1666,10 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
                 cpu = cpu_seconds(); phase_start = now; phase_frames = shell.frames;
             }
             if (phase > 3) go_on(now);
-        } else if ((app.animating() || app.turning()) && GetTickCount64() - seen_checked > 250) {
+        } else if ((app.animating() || app.turning() || app.signs()) && GetTickCount64() - seen_checked > 250) {
             unseen = out_of_sight(shell.window);
             seen_checked = GetTickCount64();
-        } else if (!app.animating() && !app.turning()) {
+        } else if (!app.animating() && !app.turning() && !app.signs()) {
             unseen = IsIconic(shell.window);
         }
         if (hidden && born && !phase && app.in_render()) { app.lens().turn(.01f, 0); app.wake(); }   // what moves there is the camera

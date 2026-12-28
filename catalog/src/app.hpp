@@ -167,7 +167,7 @@ public:
     const std::vector<Job>& jobs() const { return jobs_; }   // everything at work now, over all creatures and maps
     const std::deque<Change>& changes() const { return changes_; }   // the last ones, the newest first
     bool turning() const { return bringing() || (!jobs_.empty() && !jobs_.front().waiting); }   // something is at work: its sign turns
-    bool signs() const { return turning() && !window_open_ && !(full_ && in_render()); }   // and is seen: the interface is drawn again and again, the picture of the model is not
+    bool signs() const { return (turning() && !window_open_ && !(full_ && in_render())) || control_shown_ > 0 || controlled(); }   // and is seen: the interface is drawn again and again, the picture of the model is not
     void go_to_job(Job job);                     // to its piece in a scene, else to its step
     bool idle() const { return !refresh_at_ && !build_after_; }   // no helper program is due
     bool helping() const { return lister_.running() || builder_.running() || reading_ || !refreshed_; }   // a helper program works, or the first one is due
@@ -210,6 +210,11 @@ public:
     Tempo& tempo() { return tempo_; }            // of the drawing thread
     void take_pointed(std::optional<Pointed> pointed);   // opens what a session shows, then its camera goes there; asked once a second
     bool pointed_at() const { return aimed_ && !aiming_; }
+    void take_hold(std::optional<Hold> hold) { control_.held(hold); }
+    bool controlled() const { return pretends_control_ || (window_ && in_control()); }   // the sign is due: only in a window, never in a picture that does not ask for it
+    bool in_control() const;                     // a session has the window in its hands
+    float control_shown() const { return control_shown_; }   // 0 to 1: it comes and goes softly
+    void pretend_control(bool on) { pretends_control_ = on; wake(); }   // for a picture, or to measure it
     // ---- a film of what is seen (app_record.cpp)
     bool can_record() const;                     // a model in the cinematic light
     void start_film(const std::filesystem::path& file, double most = 60);   // seconds, then it ends by itself
@@ -259,6 +264,8 @@ private:
     std::filesystem::path glb_file(const Listed& model) const { return root_ / wide(model.glb); }
 
     void ui();
+    void feel_hand();                            // a click or the wheel, wherever it is: the owner has the window again
+    void control_sign(float seconds);            // over everything: the border and the badge
     void arrival(ImVec2 at, ImVec2 size);        // app_ui.cpp
     void say_what_is_open();
     void side_keys();
@@ -461,6 +468,12 @@ private:
     std::optional<Pointed> aimed_;             // what a session shows; the hand of the owner ends it
     long long last_aimed_ = 0;
     bool aiming_ = false;                      // its model is being read, or a hand holds the picture
+    Control control_;
+    float control_shown_ = 0, control_breath_ = 0;   // the breath: seconds since the sign came
+    bool pretends_control_ = false;
+    struct Block { ImVec2 lo, hi; };
+    Block badge_room_{};                       // the picture, under its tools
+    std::vector<Block> over_picture_;          // what stands on it in this frame: the badge goes beside it
     static Side side_of(const Model& m);         // from where a model is seen first
     void aim_work(bool fresh, bool next = false);
     void touch_work();
@@ -578,7 +591,7 @@ Picture picture_of(App& app, int width, int height, int soon = 0);    // the who
 
 void stand_at(Camera& camera, const std::vector<float>& eye);   // yaw, pitch in degrees, zoom[, x, y, z from where it looks now]
 struct Filming { std::filesystem::path file; double seconds = 10; int upscale = -1; };   // of a hidden run: a film while the camera goes round; upscale: one of kUpscales, else as it was left
-int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab = {}, const std::string& moves = {}, bool tour = false, const std::string& crash_test = {}, std::optional<Mode> mode = {}, std::pair<int, int> inside = {}, const std::string& clip = {}, const std::vector<float>& eye = {}, const Filming& film = {});   // moves: a clip of the players, or "game"; tour: the hidden run goes on to what is hard on the drawing
+int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab = {}, const std::string& moves = {}, bool tour = false, const std::string& crash_test = {}, std::optional<Mode> mode = {}, std::pair<int, int> inside = {}, const std::string& clip = {}, const std::vector<float>& eye = {}, const Filming& film = {}, bool controlled = false);   // controlled: a hidden run with the sign of a session that controls the window; moves: a clip of the players, or "game"; tour: the hidden run goes on to what is hard on the drawing
 
 // Opens whatever the list has, in any order, and seldom waits for it: tabs, pieces, levels, photographs, new lists. What falls only now and then falls here.
 struct Restless { int opened = 0, lists = 0, pictures = 0, refused = 0; std::uint64_t most = 0; };   // most: bytes on the card

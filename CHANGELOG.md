@@ -27,6 +27,7 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
   A piece one wears can lock other choices: extras `"locks": ["saddle"]` beside `choice` dims those tiles while it is worn, in the model view and in the riding ground.
   Every ground of the game stays as it was left while the program runs: place, look, camera, and who rode sits again.
   `--tab` also opens a window on that tab. The sounds of a creature (`Audios/sounds.json`) are played in time with its clips, with volume and mute.
+  While a session outside controls the window (`cache/show.json`, `cache/hold.json`) it has a warm border and a badge, until a click, the wheel or a drag of the user takes it back; `--controlled` draws them for a picture.
 - **Delivery:** `delivery.consolidate` joins the pieces of a creature into one skinned mesh with material atlases,
   sockets, collision boxes and LODs. `delivery.cook_uzengine` writes the UzEngine files of a delivery.
 - **Export:** `export.skinned_glb`, `export.textured_glb` and `export.skinned_textured_glb`, each verified by importing

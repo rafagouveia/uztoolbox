@@ -936,6 +936,101 @@ void test_pointed(const fs::path& work) {   // a session shows the owner somethi
     CHECK(!app.pointed_at());
 }
 
+void test_control(const fs::path& work) {   // the owner sees when a session has the window in its hands, and that it has let go
+    const auto file = work / "hold.json", glb = work / "red.glb";
+    fs::remove(file);
+    CHECK(!read_hold(file, 100));
+    const auto write_hold = [&](long long id, double until, const char* format = "uz.hold/1") { std::ofstream(file) << json{{"format", format}, {"id", id}, {"until", until}}.dump(); };
+    write_hold(5, 160);
+    const auto hold = read_hold(file, 100);
+    CHECK(hold && hold->id == 5 && hold->until == 160);
+    CHECK(!read_hold(file, 160));       // its time is over
+    CHECK(!read_hold(file, 20));        // too long to be believed
+    write_hold(5, 160, "uz.show/1");
+    CHECK(!read_hold(file, 100));
+    std::ofstream(file) << "{\"format\": \"uz.ho";
+    CHECK(!read_hold(file, 100));       // half written
+
+    Control c;
+    CHECK(!c.on(100));
+    c.moved(100);
+    CHECK(c.on(100) && c.on(105.9) && !c.on(106));
+    c.moved(104);                       // the next view: from then on
+    CHECK(c.on(109.9) && !c.on(110));
+    CHECK(!c.on(-1000));                // the clock was set back
+    c.end();
+    CHECK(!c.on(104));
+    c.held(hold);
+    CHECK(c.on(120) && !c.on(160));     // nobody renewed it
+    c.held(Hold{5, 200});
+    CHECK(c.on(160));
+    c.end();
+    CHECK(c.on(160));                   // between two views
+    c.hand();
+    c.held(Hold{5, 240});
+    CHECK(!c.on(200));                  // the owner took it: going on with the same hold does not bring it back
+    c.moved(200);
+    CHECK(c.on(201) && !c.on(206));     // but another view is a new taking
+    c.held(Hold{6, 240});
+    CHECK(c.on(206));
+    c.held({});
+    CHECK(!c.on(206));
+
+    App app(work, nullptr, 1);
+    Hand hand(app);
+    hand.settle();
+    const auto edge = [&](float x, float y) { const auto p = hand.raw_read(); const auto* at = &p.rgba[(std::size_t(y) * p.width + static_cast<int>(x)) * 4]; return at[0] > 150 && at[0] > at[2] + 60; };   // the warm line
+    const auto calm = [&] { for (int i = 0; i < 400 && (i < 8 || app.wants_frame() || app.renderer().unfinished()); ++i) hand.frame(); };
+    const auto now = [] { return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(); };
+    Pointed view{1, glb.string(), "textured", "", "The hand", "", {30, 10, 4}};
+    app.take_pointed(view);
+    CHECK(app.in_control());
+    hand.settle();
+    app.take_pointed(view);
+    CHECK(app.pointed_at() && app.in_control());
+    calm();
+    CHECK(!app.controlled() && !app.signs() && !edge(1, 400));   // a picture that did not ask for it has no sign
+    for (int i = 0; i < 40; ++i) hand.frame(.05f);
+    hand.raw_click(700, 400);   // a click, no drag
+    CHECK(!app.in_control());
+    view.id = 2;
+    app.take_pointed(view);
+    hand.settle();
+    app.take_pointed(view);
+    CHECK(app.in_control());
+    hand.wheel(1);
+    CHECK(!app.in_control() && !app.pointed_at());   // on its way there: it does not go on
+    const auto stays = app.view().camera.yaw;
+    for (int i = 0; i < 30; ++i) hand.frame(.05f);
+    CHECK(app.view().camera.yaw == stays);
+    app.take_hold(Hold{9, now() + 60});
+    CHECK(app.in_control());
+    app.take_pointed({});
+    CHECK(app.in_control());
+    hand.wheel(1);              // the camera in the owner's hand
+    app.take_hold(Hold{9, now() + 90});
+    CHECK(!app.in_control());
+
+    calm();
+    CHECK(!app.signs() && !app.wants_frame());   // off: nothing is drawn again
+    app.pretend_control(true);
+    hand.frame(.05f);
+    CHECK(app.signs() && app.control_shown() > 0 && app.control_shown() < 1);   // it comes softly
+    for (int i = 0; i < 10; ++i) hand.frame(.05f);
+    CHECK(app.control_shown() == 1);
+    const float wide = hand.width + 66.f, high = hand.height + 31.f;
+    for (const auto& [x, y] : {std::pair{1.f, 400.f}, {wide - 2, 400.f}, {800.f, 1.f}, {800.f, high - 2}}) CHECK(edge(x, y));
+    CHECK(!edge(1200, 100));   // and the picture stays free
+    hand.raw_click(28, 63);     // the sign takes no click: the tab under it is opened
+    CHECK(app.area() == kAreas[1]);
+    app.pretend_control(false);
+    hand.frame(.05f);
+    CHECK(app.signs() && app.control_shown() < 1);
+    for (int i = 0; i < 10; ++i) hand.frame(.05f);
+    calm();
+    CHECK(app.control_shown() == 0 && !app.signs() && !app.wants_frame() && !edge(1, 400));
+}
+
 void test_pieces(const fs::path& work) {   // each piece of a model is hidden and shown again, by its name
     CHECK(piece_name("preview_HairLocks") == "Hair locks" && piece_name("Mane and tail") == "Mane and tail" && piece_name("Eye_L") == "Eyes" && piece_name("SM_War_Saddle_Low") == "War saddle" && piece_name("Cape.001") == "Cape" && piece_name("Sword_LOD2") == "Sword");
     // the block, a green one 2 m beside it, a leather and an iron half of one saddle on the other side, and what a figure wears under everything
@@ -4837,7 +4932,7 @@ int main(int count, char** list) {
     write_glb(work / "scene.glb", {200, 20, 20}, false, Made::Scene);
     write_glb(work / "rooms.glb", {200, 20, 20}, false, Made::Rooms);
     const std::pair<const char*, void (*)(const fs::path&)> tests[] = {{"list", test_list}, {"twice", test_twice}, {"steps", test_steps}, {"picture", test_picture}, {"model", test_model}, {"studio", test_studio}, {"render", test_render}, {"told", test_told}, {"over", test_over}, {"photo", test_photo}, {"pulled", test_pulled},
-                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"pieces", test_pieces}, {"choices", test_choices}, {"mounts", test_mounts}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"day", test_day}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"to-see", test_to_see}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
+                                                                      {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"control", test_control}, {"pieces", test_pieces}, {"choices", test_choices}, {"mounts", test_mounts}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"day", test_day}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"to-see", test_to_see}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;
         const int before = failures;

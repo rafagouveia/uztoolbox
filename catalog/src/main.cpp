@@ -17,7 +17,7 @@
 //             [--live N: N pictures out-1.png ... two seconds apart, while files of that folder are swapped; with it what the program took over and refused]
 //   UzCatalog --screenshot out.png --effect FILE.uzvc [--effect-at x,y,z] [--effect-time s] [--model FILE] [--film N --every s]    no window: an effect of UzVFX, alone or on the model
 //   UzCatalog --screenshot out.png --ui [--click x,y [--soon N]] [--effect-time s] [--blocks list|work,below[=HEIGHT],details]    no window: the interface, after a click there (N frames after it, not waiting for what is read), with the effect that is open at that moment
-//             --blocks: only these blocks are open ("none": the model alone); [--at-work N] so many jobs are pretended; [--to-see N] so many items of "Para ver"; [--words "WORDS|NOTE"] as Pipeline/panel/show.py says them
+//             --blocks: only these blocks are open ("none": the model alone); [--at-work N] so many jobs are pretended; [--to-see N] so many items of "Para ver"; [--words "WORDS|NOTE"] as Pipeline/panel/show.py says them; [--controlled] with the border and the badge of a session that controls the window (also of a --hidden-run)
 //   UzCatalog --check                                    no window: opens every model of the list
 //   UzCatalog --switches N --report out.json [--older DIR] [--hold S]    no window: video memory and time per switch; waits S
 //                                                        seconds on the first model and again on it at the end
@@ -71,7 +71,7 @@ std::string narrow(const wchar_t* text) {
 
 Arguments parse() {
     static const std::set<std::string> valued{"wear", "at-work", "to-see", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live", "mount", "list"},
-        plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
+        plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate", "controlled"};
     int count = 0;
     LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
     Arguments out;
@@ -442,6 +442,7 @@ int screenshot(App& app, const Arguments& a) {
         app.pretend(std::move(items), "item-1");
         settle(app);
     }
+    if (a.has("controlled")) app.pretend_control(true);
     if (a.has("words")) {
         const auto said = a.get("words");
         const auto bar = said.find('|');
@@ -590,7 +591,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Renderer::wanted.debug = a.has("card-debug") || a.has("card-validate");
         std::pair<int, int> inside{};
         if (const auto s = a.get("size"); a.has("hidden-run") && !s.empty()) inside = {std::stoi(s), std::stoi(s.substr(s.find('x') + 1))};
-        const int code = windowless ? without_window(root, a) : run_window(root, a.get("model"), std::stod(a.get("hidden-run", "0")), wide(a.get("report")), a.has("tab") ? std::optional(tab_of(a)) : std::nullopt, a.get("moves"), a.has("tour"), a.get("crash-test"), a.has("mode") ? std::optional(mode_of(a, "")) : std::nullopt, inside, a.get("clip"), a.has("eye") ? eye_of(a) : std::vector<float>(), filming_of(a));
+        const int code = windowless ? without_window(root, a) : run_window(root, a.get("model"), std::stod(a.get("hidden-run", "0")), wide(a.get("report")), a.has("tab") ? std::optional(tab_of(a)) : std::nullopt, a.get("moves"), a.has("tour"), a.get("crash-test"), a.has("mode") ? std::optional(mode_of(a, "")) : std::nullopt, inside, a.get("clip"), a.has("eye") ? eye_of(a) : std::vector<float>(), filming_of(a), a.has("controlled"));
         fall::over();
         return code;
     } catch (const std::exception& e) {

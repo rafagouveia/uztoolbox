@@ -72,6 +72,17 @@ std::optional<Pointed> read_pointed(const std::filesystem::path& file, double no
     } catch (const nlohmann::json::exception&) { return {}; }   // it is being written: the next look has it
 }
 
+std::optional<Hold> read_hold(const std::filesystem::path& file, double now) {
+    try {
+        std::ifstream in(file, std::ios::binary);
+        if (!in) return {};
+        const auto j = nlohmann::json::parse(in);
+        const Hold hold{j.at("id"), j.at("until")};
+        if (j.at("format") != "uz.hold/1" || now >= hold.until || hold.until - now > kLongestHold) return {};
+        return hold;
+    } catch (const nlohmann::json::exception&) { return {}; }
+}
+
 static std::filesystem::path answer_file(const std::filesystem::path& folder, const ToSee& item) { return folder / "answers" / wide(item.key + '-' + std::to_string(item.version) + ".json"); }
 
 std::vector<ToSee> read_to_see(const std::filesystem::path& folder) {

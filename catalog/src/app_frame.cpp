@@ -9,9 +9,11 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <limits>
 #include <numbers>
 
 using namespace ImGui;
@@ -108,6 +110,75 @@ void share_foot(std::vector<Cell>& cells, float room, float apart) {
     }
 }
 
+// Claude has the window (owner 2026-12-27: "uma borda e com um bedge igual a extensao de chorme do claude faz"): a line round the window with a glow inwards that breathes, and a badge. It takes no click.
+void App::control_sign(float seconds) {
+    const bool on = controlled();
+    if (!on && control_shown_ <= 0) return;
+    if (control_shown_ <= 0) control_breath_ = 0;
+    const float step = seconds > 0 ? std::min(seconds, .05f) / .35f : 1;   // a picture has it whole
+    control_shown_ = std::clamp(control_shown_ + (on ? step : -step), 0.f, 1.f);
+    control_breath_ += seconds;
+    if (control_shown_ <= 0) return;
+    const auto ink = [&](ImU32 colour, float alpha) { return (colour & ~IM_COL32_A_MASK) | static_cast<ImU32>(std::lround(255 * std::clamp(alpha, 0.f, 1.f) * control_shown_)) << IM_COL32_A_SHIFT; };
+    constexpr ImU32 warm = IM_COL32(217, 119, 87, 255), dark = IM_COL32(38, 30, 27, 255), light = IM_COL32(250, 240, 235, 255);
+    const float breath = .5f + .5f * std::sin(control_breath_ * 2 * kPi / 2.8f);
+    auto* draw = GetForegroundDrawList();
+    const auto screen = GetIO().DisplaySize;
+
+    // rings from the edge inwards, rounder the deeper they lie, each weaker than the one before
+    constexpr int kRings = 10, kArc = 6, kRound = 4 * (kArc + 1);
+    const float deep = std::min(px(46), std::min(screen.x, screen.y) * .12f), strong = .34f + .2f * breath;
+    const auto white = GetFontTexUvWhitePixel();
+    const auto first = static_cast<ImDrawIdx>(draw->_VtxCurrentIdx);
+    draw->PrimReserve(kRings * kRound * 6, (kRings + 1) * kRound);
+    for (int ring = 0; ring <= kRings; ++ring) {
+        const float way = static_cast<float>(ring) / kRings, in = deep * way, round = in * .9f;
+        const ImU32 colour = ink(warm, strong * (1 - way) * (1 - way));
+        for (int corner = 0; corner < 4; ++corner) {
+            const ImVec2 middle{corner == 0 || corner == 3 ? in + round : screen.x - in - round, corner < 2 ? in + round : screen.y - in - round};
+            for (int i = 0; i <= kArc; ++i) {
+                const float turn = kPi + kPi / 2 * (static_cast<float>(corner) + static_cast<float>(i) / kArc);
+                draw->PrimWriteVtx({middle.x + round * std::cos(turn), middle.y + round * std::sin(turn)}, white, colour);
+            }
+        }
+    }
+    for (int ring = 0; ring < kRings; ++ring)
+        for (int i = 0; i < kRound; ++i)
+            for (const int v : {i, (i + 1) % kRound, (i + 1) % kRound + kRound, i, (i + 1) % kRound + kRound, i + kRound}) draw->PrimWriteIdx(static_cast<ImDrawIdx>(first + ring * kRound + v));
+    const float line = std::max(2.f, std::round(px(3)));   // on whole points, so that it is sharp
+    for (const auto& [x, y, to_x, to_y] : {std::array{0.f, 0.f, screen.x, line}, {0.f, screen.y - line, screen.x, screen.y}, {0.f, line, line, screen.y - line}, {screen.x - line, line, screen.x, screen.y - line}})
+        draw->AddRectFilled({x, y}, {to_x, to_y}, ink(warm, .86f + .14f * breath));
+
+    const char* const said = "Claude est\xc3\xa1 controlando";
+    PushFont(bold(), 0);
+    const auto text = CalcTextSize(said);
+    const float high = std::round(text.y + px(14)), mark = std::round(text.y * .5f), wide = std::round(px(14) + mark * 2 + px(8) + text.x + px(16));
+    const Block room = full_ && in_render() ? Block{{0, line + px(8)}, screen} : badge_room_;
+    const float gap = px(8), first_x = room.lo.x + gap, last_x = std::max(first_x, room.hi.x - gap - wide), middle = std::clamp((room.lo.x + room.hi.x - wide) / 2, first_x, last_x);
+    ImVec2 lo{middle, room.lo.y};
+    const auto free_at = [&](float x, float y) {
+        return x >= first_x && x <= last_x && std::ranges::none_of(over_picture_, [&](const Block& b) { return x < b.hi.x + gap && x + wide > b.lo.x - gap && y < b.hi.y + gap && y + high > b.lo.y - gap; });
+    };
+    float off = std::numeric_limits<float>::max();
+    for (float y = room.lo.y; off == std::numeric_limits<float>::max() && y + high < room.hi.y; y += px(4)) {   // the highest place where nothing stands, as near the middle as there is one
+        const auto look = [&](float x) { if (free_at(x, y) && std::abs(x - middle) < off) { off = std::abs(x - middle); lo = {x, y}; } };
+        look(middle);
+        for (const auto& b : over_picture_) { look(b.hi.x + gap); look(b.lo.x - gap - wide); }
+    }
+    lo = {std::round(lo.x), std::round(lo.y)};
+    const ImVec2 hi{lo.x + wide, lo.y + high};
+    for (int i = 3; i > 0; --i) draw->AddRectFilled({lo.x - px(2.f * i), lo.y - px(2.f * i)}, {hi.x + px(2.f * i), hi.y + px(2.f * i)}, ink(warm, .05f + .05f * breath), high);
+    draw->AddRectFilled(lo, hi, ink(dark, .95f), high / 2);
+    draw->AddRect(lo, hi, ink(warm, .95f), high / 2, std::max(1.f, px(1.5f)));
+    const ImVec2 sun{lo.x + px(14) + mark, (lo.y + hi.y) / 2};
+    for (int i = 0; i < 10; ++i) {   // rays, one long, one shorter
+        const float turn = kPi * 2 * static_cast<float>(i) / 10 - kPi / 2, reach = mark * (i % 2 ? .8f : 1.f);
+        draw->AddLine({sun.x + std::cos(turn) * mark * .18f, sun.y + std::sin(turn) * mark * .18f}, {sun.x + std::cos(turn) * reach, sun.y + std::sin(turn) * reach}, ink(warm, 1), std::max(1.2f, px(1.7f)));
+    }
+    draw->AddText({sun.x + mark + px(8), std::round((lo.y + hi.y - text.y) / 2)}, ink(light, 1), said);
+    PopFont();
+}
+
 void App::ui() {
     if (stage_ && !(in_screenshots() && in_area())) leave_set();   // its memory is given back
     if (keeping_ > 0 && --keeping_ == 0) keep_picture();
@@ -130,6 +201,7 @@ void App::ui() {
     tend_film();
     counted_.clear();
     said_.clear();
+    over_picture_.clear();
     const float bar = std::round(GetFrameHeight() + px(12));
     if (render && full_) {   // nothing but the picture, and the controls over it
         if (sides_.panel) {
@@ -156,6 +228,7 @@ void App::ui() {
     if (f.list.there()) side_bar(f.list.at, f.list.size, bar);
     if (f.panel.there() && !in_moves() && in_area()) data_column(f.panel.at, f.panel.size);
     f = divided();   // a click there may have taken the model away
+    badge_room_ = {{f.model.at.x, f.model.at.y + bar + px(8)}, f.model.end()};
     if (in_moves()) {
         moves().middle(f.model.at, f.model.size, bar);
         if (f.panel.there()) moves().data(f.panel.at, f.panel.size);

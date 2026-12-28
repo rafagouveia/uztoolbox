@@ -36,6 +36,26 @@ struct Pointed {
 };
 std::optional<Pointed> read_pointed(const std::filesystem::path& file, double now);   // none: nothing is shown, or its time is over
 
+// Whether a session has the window in its hands (owner 2026-12-27: "pra eu saber q vc ta controlando a janela"): while it moves something and a few seconds after, and as long as it holds
+// the window for a row of views (show.py --hold, cache/hold.json). A hold is short and renewed, so that a session that is gone leaves no sign behind.
+struct Hold { long long id = 0; double until = 0; };
+inline constexpr double kLongestHold = 120;    // seconds; one that says more is not believed
+std::optional<Hold> read_hold(const std::filesystem::path& file, double now);
+class Control {
+public:
+    static constexpr double kAfter = 6;        // seconds after the last thing that was moved
+    void moved(double now) { until_ = now + kAfter; }
+    void held(std::optional<Hold> hold) { hold_ = hold; }
+    void hand() { until_ = 0; if (hold_) refused_ = hold_->id; }   // of the owner: it wins, also over a hold that goes on being renewed
+    void end() { until_ = 0; }                 // what was shown is over; a hold goes on
+    bool on(double now) const { return within(until_, now) || (hold_ && hold_->id != refused_ && within(hold_->until, now)); }
+private:
+    static bool within(double until, double now) { return now < until && until - now <= kLongestHold; }   // a clock that is set back does not leave it on
+    std::optional<Hold> hold_;
+    double until_ = 0;
+    long long refused_ = 0;
+};
+
 // What became ready and waits for the owner's word, "Para ver" (owner 2026-12-27): one file for each piece, Pipeline/panel/to_see.py lays them in cache/to_see and reads the answers.
 struct ToSee {
     std::string key, title, model, tab, picture, look;   // key: the name of its file, one for each piece; look: what to look at, in one line

@@ -127,6 +127,7 @@ void App::piece_list(ImVec2 at, ImVec2 size) {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, px(4));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+    over_picture_.push_back({{at.x + beside, at.y + edge}, {at.x + beside + width, at.y + edge + high}});
     ImGui::BeginChild("pieces", {width, high}, ImGuiChildFlags_AlwaysUseWindowPadding);
     auto* draw = GetWindowDrawList();
     const float line = ImGui::GetTextLineHeight();
@@ -223,6 +224,7 @@ std::optional<std::pair<std::size_t, std::string>> App::tile_rows(const std::vec
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
     ImGui::BeginChild("tiles", {static_cast<float>(across) * (side + gap) - gap + (high < all ? ImGui::GetStyle().ScrollbarSize : 0.f), high});
+    over_picture_.push_back({ImGui::GetWindowPos(), {ImGui::GetWindowPos().x + ImGui::GetWindowSize().x, ImGui::GetWindowPos().y + high}});
     auto* draw = GetWindowDrawList();
     const auto origin = ImGui::GetCursorScreenPos();
     std::optional<std::pair<std::size_t, std::string>> taken;
