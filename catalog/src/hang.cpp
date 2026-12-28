@@ -13,7 +13,8 @@ using namespace DirectX;
 namespace {
 constexpr int kSteps = 2;
 constexpr float kJump = .5f;                 // metres in one picture: it was put somewhere else
-constexpr float kStill = .5f;                // seconds without motion: it sleeps
+constexpr float kStill = .5f;                // seconds in one place: it sleeps
+constexpr float kRests = .001f;              // metres round it that count as one place
 constexpr float kWakes = .003f;              // metres that its pivot has to go for that
 
 float smooth(float t) { t = std::clamp(t, 0.f, 1.f); return t * t * (3 - 2 * t); }
@@ -342,7 +343,7 @@ void Hang::step(Figure& horse, Rein& rein, const Rein::Hands& rider, float dt) {
             const bool guarded = dot(w.out, w.out) > .5f;
             if (!s.on || length(pivot - s.pivot) > kJump) {
                 const Vec3 first = w.spring > 0 ? pivot : guarded ? pivot + stiff : pivot + Vec3{0, -reach, 0};
-                s = {pivot, first, first, pivot, first, 0, {}, true};
+                s = {pivot, first, first, pivot, first, first - pivot, 0, {}, true};
                 s.last.fill(-1);
             }
             const Vec3 before = s.pivot, ride = dt > 0 ? (pivot - before) * (1 / dt) : Vec3{};   // it goes with what it hangs on
@@ -350,7 +351,6 @@ void Hang::step(Figure& horse, Rein& rein, const Rein::Hands& rider, float dt) {
             if (sleeps) { s.tip += pivot - before; s.was = s.tip; }
             else if (dt > 0) {
                 ++awake_;
-                const Vec3 start = s.tip;
                 for (int step = 1; step <= kSteps; ++step) {
                     const Vec3 hung = mix(before, pivot, float(step) / kSteps);
                     Vec3 v = (s.tip - s.was) * (1 / h);
@@ -392,9 +392,9 @@ void Hang::step(Figure& horse, Rein& rein, const Rein::Hands& rider, float dt) {
                         }
                     }
                 }
-                const Vec3 along = (s.tip - start) - (pivot - before);
-                s.still = length(along) < 2e-4f && length(pivot - before) < 2e-4f ? s.still + dt : 0;
-                s.slept = pivot;
+                const Vec3 lean = s.tip - pivot;                        // not its speed: between two folds of the horse it can go to and fro by a hair without an end
+                if (length(lean - s.rests) < kRests && length(pivot - s.slept) < kRests) s.still += dt;
+                else s.still = 0, s.rests = lean, s.slept = pivot;
             }
             s.pivot = pivot;
             if (w.spring > 0) {                                  // the cloth gives less the farther it is

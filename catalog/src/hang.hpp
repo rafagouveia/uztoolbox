@@ -35,7 +35,7 @@ public:
     int awake() const { return awake_; }                // how many moved in the last step
     void forget() { model_ = nullptr; }
 private:
-    struct State { Vec3 pivot, tip, was, slept, held; float still = 0; Rein::Last last; bool on = false; };
+    struct State { Vec3 pivot, tip, was, slept, held, rests; float still = 0; Rein::Last last; bool on = false; };
     std::vector<std::vector<State>> states_;            // of each set, of each swing
     float in_[2] = {};                                  // how much each foot is in its stirrup
     bool foot_[2] = {};
