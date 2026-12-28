@@ -76,7 +76,7 @@ jobs:
       - name: Configure
         run: >-
           cmake -S catalog -B out/catalog -G "Visual Studio 17 2022" -A x64
-          -DCATALOG_TESTS_SOFTWARE=ON -DCATALOG_TESTS_WITHOUT=film,scene,heavy -DCATALOG_TESTS_SECONDS=1500
+          -DCATALOG_TESTS_SOFTWARE=ON "-DCATALOG_TESTS_WITHOUT=film,scene,heavy" -DCATALOG_TESTS_SECONDS=1500
 
       - name: Build
         run: cmake --build out/catalog --config Release --parallel 4
