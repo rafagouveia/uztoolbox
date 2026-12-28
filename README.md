@@ -375,6 +375,10 @@ uzpack import "Farm Sheep.uzpack" --root D:\Work  # stops, exit code 3, if a fil
 UzCatalog.exe --root D:\Work                     # looks at it
 ```
 
+In the window, "Export package" stands beside the name of a creature and "Import package" at the foot of the list. The export first chooses and checks the
+files and says what stays out; the import asks before it touches a file that differs, and what it replaces is moved to `Temp/before-import` of the creature.
+Both go on beside the window and can be stopped; a stopped export leaves no file behind. Exporting needs Python and the scripts of the checkout; importing needs neither.
+
 </details>
 
 <details>

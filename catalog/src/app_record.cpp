@@ -89,7 +89,7 @@ void App::tell_film(const std::string& what) {
 
 // Each picture of the interface, before anything is drawn.
 void App::tend_film() {
-    if (can_record() && !window_open_ && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F9, false)) film_now();
+    if (can_record() && !covered() && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F9, false)) film_now();
     if (!film_note_.empty()) {
         if (GetTickCount64() > film_note_until_) film_note_.clear();
         wake();

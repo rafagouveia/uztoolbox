@@ -6,6 +6,7 @@
 #include "library.hpp"
 #include "moves_room.hpp"
 #include "now.hpp"
+#include "package_desk.hpp"
 #include "renderer.hpp"
 #include "sound.hpp"
 #include "stage.hpp"
@@ -164,6 +165,11 @@ public:
     const Library& library() const { return *library_; }
     std::string open_id() const { return piece_.empty() ? entry_id_ : entry_id_ + '/' + piece_; }
     bool texture_open() const { return window_open_; }
+    // ---- a model with all its originals in one file (app_package.cpp)
+    PackageDesk& packages() { return *packages_; }
+    void export_package();                       // of the open creature: its window comes, and the files are looked at
+    void import_package();                       // the package is chosen first
+    bool package_open() const { return package_shown_; }
     const std::vector<Job>& jobs() const { return jobs_; }   // everything at work now, over all creatures and maps
     const std::deque<Change>& changes() const { return changes_; }   // the last ones, the newest first
     bool turning() const { return bringing() || (!jobs_.empty() && !jobs_.front().waiting); }   // something is at work: its sign turns
@@ -277,6 +283,10 @@ private:
     void show_item(const ToSee& item);           // its entry and its tab
     void say(const ToSee& item, bool accepted);  // into a file for to_see.py; nothing else changes
     void status_bar(ImVec2 at, ImVec2 size);     // app_frame.cpp
+    void tend_package();
+    void package_window();
+    Cell package_cell();
+    bool covered() const { return window_open_ || package_shown_; }   // by a window of its own: keys belong to that one
     std::vector<Cell> messages();                // what is to be said now, the most urgent first
     void say(const std::string& what, ImU32 ink) { if (!what.empty()) said_.emplace_back(what, ink); }
     void block_frames(const Frame& f);
@@ -566,6 +576,9 @@ private:
 
     Texture source_;                             // the texture window
     bool window_open_ = false, source_ready_ = false;
+    std::unique_ptr<PackageDesk> packages_;
+    bool package_shown_ = false;
+    PackageDesk::Step package_was_ = PackageDesk::Step::Closed;   // when it was looked at last
     MapFile source_file_;
     std::string source_set_, source_title_;
     int channel_ = 0;

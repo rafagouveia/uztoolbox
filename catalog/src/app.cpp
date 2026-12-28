@@ -62,10 +62,12 @@ App::App(std::filesystem::path root, HWND window, float scale)
     loads_ = std::make_unique<Worker>(wake_event_, "loads");
     pictures_ = std::make_unique<Worker>(wake_event_, "pictures");
     notes_ = std::make_unique<Worker>(wake_event_, "notes");
+    packages_ = std::make_unique<PackageDesk>(root_, wake_event_);
     if (!window_) sounds_.without_device();
 }
 
 App::~App() {
+    packages_.reset();
     ++load_;
     ++source_load_;
     ++level_load_;
@@ -1003,7 +1005,7 @@ void App::go_to_job(Job job) {
     }
 }
 
-bool App::settled() const { return !loads_->busy() && !pictures_->busy() && !notes_->busy(); }
+bool App::settled() const { return !loads_->busy() && !pictures_->busy() && !notes_->busy() && !packages_->busy(); }
 bool App::animating() const { if (in_moves()) return moves_ && moves_->running(); if (in_effect()) return playing && !window_open_; return playing && view_.clip >= 0 && view_.mode != Mode::Uv && renderer_.model() && !window_open_ && !in_process() && !in_screenshots() && in_area(); }
 
 // ---- work beside the drawing
@@ -1011,6 +1013,7 @@ bool App::animating() const { if (in_moves()) return moves_ && moves_->running()
 std::vector<HANDLE> App::handles() const {
     std::vector<HANDLE> all{wake_event_};
     for (const auto* child : {&lister_, &builder_, &photographer_, &composer_, &maker_}) if (child->running()) all.push_back(child->handle());
+    if (packages_->handle()) all.push_back(packages_->handle());
     for (const auto& [folder, w] : watches_) all.push_back(w->handle());
     return all;
 }
@@ -1032,6 +1035,7 @@ void App::poll() {
         const Tempo::In loads(tempo_, Tempo::Loads);
         if (loads_->run_finished() | pictures_->run_finished(kRoom)) wake();
         if (in_moves() && moves_ && moves_->watch()) wake();
+        tend_package();
         notes_->run_finished();   // what comes of it wakes the drawing where there is something new
     }
     if (GetTickCount64() >= look_at_) look_for_work(true);

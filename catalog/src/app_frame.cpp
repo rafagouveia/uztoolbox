@@ -212,6 +212,7 @@ void App::ui() {
         }
         middle({0, 0}, screen);
         if (window_open_) texture_window();
+        else if (package_shown_) package_window();
         return;
     }
     GetBackgroundDrawList()->AddRectFilled({0, 0}, screen, kBehind);
@@ -240,7 +241,7 @@ void App::ui() {
         GetWindowDrawList()->AddLine({end.at.x, end.end().y - 1}, {end.end().x, end.end().y - 1}, kLine);
         End();
         toolbar(tools.at, tools.size.x, bar);
-        if (!window_open_) bar_ends("toolbar", tools);
+        if (!covered()) bar_ends("toolbar", tools);
         middle({f.model.at.x, f.model.at.y + bar}, {f.model.size.x, f.model.size.y - bar});
         clips = clips && renderer_.model();
         clips = clips && !arriving();   // the clips of the last model
@@ -248,8 +249,8 @@ void App::ui() {
         if (clips && f.below.size.y > bar) clip_names({f.below.at.x, f.below.at.y + bar}, {f.below.size.x, f.below.size.y - bar});
     }
     status_bar(f.status.at, f.status.size);
-    if (window_open_) {
-        texture_window();
+    if (covered()) {
+        window_open_ ? texture_window() : package_window();
         return;
     }
     block_frames(f);
@@ -263,7 +264,7 @@ void App::ui() {
 
 void App::side_keys() {
     const auto& io = GetIO();
-    if (full_ || window_open_ || io.KeyShift) return;
+    if (full_ || covered() || io.KeyShift) return;
     if (io.KeyCtrl) {   // as in VS Code and in the editor of the engine
         if (IsKeyPressed(ImGuiKey_B, false)) io.KeyAlt ? show_sides(sides_.list, !sides_.panel) : show_sides(!sides_.list, sides_.panel);
         if (IsKeyPressed(ImGuiKey_J, false) && !io.KeyAlt) show_below(!sides_.below);
@@ -443,6 +444,7 @@ std::vector<Cell> App::messages() {
                      {"ok", [this] { fall::seen(fell_->log); fell_.reset(); wake(); }}};
     }
     if (!status_.empty()) add(status_, opening_ ? kText : kWarn);
+    if (full_ && packages_->step() != PackageDesk::Step::Closed && !package_shown_) out.push_back(package_cell());
     if (!film_note_.empty()) {
         auto& c = add(film_note_, film_kept_.empty() ? kWarn : kDoneText);
         if (!film_kept_.empty()) c.buttons = {{"open the folder", [this] { ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + film_kept_.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL); }}};
@@ -491,6 +493,7 @@ void App::status_bar(ImVec2 at, ImVec2 size) {
         std::snprintf(time, sizeof time, "%d:%02d", seconds / 60, seconds % 60);
         cells.push_back({.name = "film", .text = time, .tip = "a film is being taken; F9 ends it", .rank = 1, .ink = kText, .sign = 3, .press = [this] { end_film(); }});
     }
+    if (packages_->step() != PackageDesk::Step::Closed && !package_shown_) cells.push_back(package_cell());
     if (auto told = messages(); !told.empty()) {   // the first; the others under the mouse
         for (std::size_t i = 1; i < told.size(); ++i) told[0].tip = joined(told[0].tip, told[i].text);
         cells.push_back(std::move(told[0]));

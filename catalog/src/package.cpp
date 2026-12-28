@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#define ZSTD_STATIC_LINKING_ONLY   // for ZSTD_c_stableInBuffer
 #include <zstd.h>
 
 #include <algorithm>
@@ -109,12 +110,15 @@ void write_file(const fs::path& file, std::string_view s) {
     if (!out) fail("Cannot write " + utf8(file) + ": is the disk full?");
 }
 
-std::string sha_of_file(const fs::path& file) {
+std::string sha_of_file(const fs::path& file, const Job& job) {
     std::ifstream in(file, std::ios::binary);
     if (!in) fail("Cannot read " + utf8(file));
     Sha sha;
     std::string part(4u << 20, '\0');
-    while (in.read(part.data(), static_cast<std::streamsize>(part.size())), in.gcount()) sha.add(part.data(), static_cast<std::size_t>(in.gcount()));
+    while (in.read(part.data(), static_cast<std::streamsize>(part.size())), in.gcount()) {
+        if (job.cancel && *job.cancel) fail("Stopped");   // one file may have gigabytes
+        sha.add(part.data(), static_cast<std::size_t>(in.gcount()));
+    }
     if (in.bad()) fail("Cannot read " + utf8(file));
     return sha.text();
 }
@@ -172,7 +176,7 @@ std::size_t good(std::size_t code, const char* what) {
     return code;
 }
 
-std::string squeeze(std::string_view s, int level, bool whole_window) {
+std::string squeeze(std::string_view s, int level, bool whole_window, const std::atomic<bool>* cancel = nullptr) {
     const std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> c(ZSTD_createCCtx(), ZSTD_freeCCtx);
     if (!c) fail("not enough memory");
     ZSTD_CCtx_setParameter(c.get(), ZSTD_c_compressionLevel, level);
@@ -182,7 +186,22 @@ std::string squeeze(std::string_view s, int level, bool whole_window) {
         ZSTD_CCtx_setParameter(c.get(), ZSTD_c_enableLongDistanceMatching, 1);
     }
     std::string out(ZSTD_compressBound(s.size()), '\0');
-    out.resize(good(ZSTD_compress2(c.get(), out.data(), out.size(), s.data(), s.size()), "zstd"));
+    if (!cancel) {
+        out.resize(good(ZSTD_compress2(c.get(), out.data(), out.size(), s.data(), s.size()), "zstd"));
+        return out;
+    }
+    // A block takes half a minute: in steps of a MB, so that whoever cancels does not wait for it.
+    good(ZSTD_CCtx_setPledgedSrcSize(c.get(), s.size()), "zstd");
+    good(ZSTD_CCtx_setParameter(c.get(), ZSTD_c_stableInBuffer, 1), "zstd");
+    ZSTD_inBuffer in{s.data(), 0, 0};
+    ZSTD_outBuffer to{out.data(), out.size(), 0};
+    for (bool last = false; !last;) {
+        if (*cancel) fail("Stopped");
+        in.size = std::min(in.size + (1u << 20), s.size());
+        last = in.size == s.size();
+        while (good(ZSTD_compressStream2(c.get(), &to, &in, last ? ZSTD_e_end : ZSTD_e_continue), "zstd") && last) if (*cancel) fail("Stopped");
+    }
+    out.resize(to.pos);
     return out;
 }
 
@@ -510,9 +529,9 @@ void list_entry(const fs::path& root, const json& head) {   // the list of the c
     bool put = false;
     for (auto& e : all["entries"]) if (e.is_object() && e.value("id", "") == head["id"].get<std::string>()) { e = head["entry"]; put = true; }
     if (!put) all["entries"].push_back(head["entry"]);
-    auto& groups = all["groups"];
     const auto group = head["entry"].value("group", "");
-    if (groups.is_array() && !group.empty() && std::none_of(groups.begin(), groups.end(), [&](const json& g) { return g.is_string() && g.get_ref<const std::string&>() == group; })) groups.push_back(group);
+    const auto groups = all.value("groups", json());   // a list without groups stays one
+    if (groups.is_array() && !group.empty() && std::none_of(groups.begin(), groups.end(), [&](const json& g) { return g.is_string() && g.get_ref<const std::string&>() == group; })) all["groups"].push_back(group);
     auto part = file;
     part += L".uzpart";
     write_file(part, all.dump(-1, ' ', false, json::error_handler_t::replace));
@@ -605,7 +624,7 @@ Packed pack(const json& list, const fs::path& out, const Job& job) {
     Packed said{files.size(), bytes};
     {
         Told told{job, "reading", bytes};
-        each(job, files.size(), job.threads, [&](std::size_t i) { files[i].sha = sha_of_file(root / wide(files[i].path)); told.add(files[i].size); });
+        each(job, files.size(), job.threads, [&](std::size_t i) { files[i].sha = sha_of_file(root / wide(files[i].path), job); told.add(files[i].size); });
     }
 
     struct Source { std::string sha; fs::path file; std::uint64_t size; std::wstring kind; unsigned way = 1; };
@@ -727,7 +746,7 @@ Packed pack(const json& list, const fs::path& out, const Job& job) {
             auto way = blobs[groups[g].front()].way;
             const auto size = raw.size();
             if (way) {
-                auto s = squeeze(way == 1 ? raw : planes(raw, way), 19, true);
+                auto s = squeeze(way == 1 ? raw : planes(raw, way), 19, true, job.cancel);
                 if (s.size() < size) raw = std::move(s);
                 else way = 0;
             }
@@ -789,7 +808,7 @@ Imported unpack(const fs::path& file, const fs::path& to, Differing differing, c
         std::vector<char> state(files.size());   // 1: the same is there, 2: another one
         each(job, files.size(), job.threads, [&](std::size_t i) {
             const auto at = root / wide(files[i]["path"].get<std::string>());
-            if (fs::exists(fs::symlink_status(at))) state[i] = fs::is_regular_file(fs::symlink_status(at)) && fs::file_size(at) == files[i]["size"].get<std::uint64_t>() && sha_of_file(at) == files[i]["sha256"].get<std::string>() ? 1 : 2;
+            if (fs::exists(fs::symlink_status(at))) state[i] = fs::is_regular_file(fs::symlink_status(at)) && fs::file_size(at) == files[i]["size"].get<std::uint64_t>() && sha_of_file(at, job) == files[i]["sha256"].get<std::string>() ? 1 : 2;
             told.add(1);
         });
         for (std::size_t i = 0; i < files.size(); ++i) {

@@ -230,7 +230,7 @@ void App::fit_screen() {
 
 void App::render_keys() {
     const auto& io = ImGui::GetIO();
-    if (io.WantTextInput || window_open_ || io.KeyCtrl || io.KeyAlt) return;
+    if (io.WantTextInput || covered() || io.KeyCtrl || io.KeyAlt) return;
     if (ImGui::IsKeyPressed(ImGuiKey_H, false)) show_sides(sides_.list, !sides_.panel);
     if (ImGui::IsKeyPressed(ImGuiKey_F, false) || ImGui::IsKeyPressed(ImGuiKey_F11, false)) full_screen(!full_);
     if (full_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) full_screen(false);

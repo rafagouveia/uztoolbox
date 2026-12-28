@@ -311,7 +311,8 @@ void App::list_column(ImVec2 at, ImVec2 size) {
     static const char* const orders[] = {"newest", "name", "animations", "triangles"};
     int order = static_cast<int>(order_);
     if (ImGui::Combo("##order", &order, orders, 4)) order_ = static_cast<Order>(order);
-    ImGui::BeginChild("rows");
+    const bool imports = area_.starts_with("Creatures");
+    ImGui::BeginChild("rows", {0, imports ? -ImGui::GetFrameHeightWithSpacing() : 0});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, px(1)});
     const auto& shown = arranged(area_);
     std::string wanted;
@@ -332,6 +333,10 @@ void App::list_column(ImVec2 at, ImVec2 size) {
     if (shown.empty()) ImGui::TextDisabled(library_->entries.empty() ? "The list is being made." : filter_.empty() ? "Nothing here yet." : "Nothing matches the filter.");
     ImGui::PopStyleVar();
     ImGui::EndChild();
+    if (imports) {
+        if (ImGui::Button("Import package", {-1, 0})) import_package();
+        ImGui::SetItemTooltip("a model with all its originals, out of one file");
+    }
     ImGui::End();
     if (!wanted.empty() && wanted != (piece_.empty() ? entry_id_ : entry_id_ + '/' + piece_)) open(wanted);
 }
@@ -676,7 +681,7 @@ void App::pick_object(ImVec2 at, ImVec2 size) {
         under = hit(*renderer_.model(), from, direction, view_.only);
     }
     if (clicked && (under < 0) != (view_.only < 0)) show_object(under);   // an object alone, or beside it: all of them again
-    else if (view_.only >= 0 && !window_open_ && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape)) show_object(-1);
+    else if (view_.only >= 0 && !covered() && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape)) show_object(-1);
     else {
         const int now = view_.only >= 0 ? -1 : under >= 0 ? under : listed_;
         if (now != pointed_) wake();   // the list on the right shows it too
@@ -1012,7 +1017,14 @@ void App::data_column(ImVec2 at, ImVec2 size) {
     ImGui::PopFont();
     if (finished_) finished_badge(GetWindowDrawList(), name_at.x + name_room, name_at.y, name_line);
     if (!shown_.label.empty()) ImGui::SetItemTooltip("%s", shown_.label.c_str());
-    ImGui::TextDisabled("%s", ((several_ ? shown_.name + kDot : std::string()) + shown_family_ + (shown_.time > 0 ? kDot + when(shown_.time) : std::string())).c_str());
+    const auto about = (several_ ? shown_.name + kDot : std::string()) + shown_family_ + (shown_.time > 0 ? kDot + when(shown_.time) : std::string());
+    if (entry_id_.starts_with("Creatures/") && !in_render()) {   // at the end of this line, so that nothing below it moves
+        const float all = ImGui::GetContentRegionAvail().x, from = ImGui::GetCursorPosX(), wide = ImGui::CalcTextSize("Export package").x + ImGui::GetStyle().FramePadding.x * 2;
+        ImGui::TextDisabled("%s", clipped(about, all - wide - px(8)).c_str());
+        ImGui::SameLine(from + all - wide);
+        if (ImGui::SmallButton("Export package")) export_package();
+        ImGui::SetItemTooltip("the model with all its originals, in one file");
+    } else ImGui::TextDisabled("%s", about.c_str());
     if (in_process() || in_screenshots() || in_render() || in_effect()) {
         in_render() ? render_column() : in_process() || in_effect() ? process_column() : screenshots_column();
         ImGui::End();
