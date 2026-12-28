@@ -64,6 +64,31 @@ to 0.0005 mm for 99 % of the points; the few others lie midway between two place
 result that Blender gave on a target shaded smooth (99 % of the points within 0.1 mm at 7 mm; most of the others lie on an edge between two
 faces); `smooth` is within 0.06 mm of what it gave on a target shaded flat.
 
+## `geometry.footing` (`src/surface_footing.cpp`)
+
+Where a figure can stand on a piece: a place near a point where all its feet find ground and its body stays out of it, leaning with that
+ground. The pose is never changed. Sources `input` (document; every mesh of it is ground) and `how` (JSON); result `place.json`
+(`uzasset.footing/1`): `stands`, and `place`, 3 rows of the matrix that takes points of the figure there, in metres.
+
+| Key of `how` | Meaning |
+|---|---|
+| `near` | the point round which to look, needed |
+| `feet`, `body` | points of the figure in metres, its own ground at z 0; at least three feet. Body points in the ground speak against a place |
+| `facing` | where the figure's own -Y goes, as far as the ground lets it (0, -1, 0) |
+| `up` | away from the surface (0, 0, 1); a wall is climbed with a level one |
+| `reach`, `swing` | how far a try starts from `near` on each axis (0.5 m) and turns from `facing` (0.22 rad) |
+| `steepest` | degrees between the found ground and `up` that are still taken (35) |
+| `sink` | metres the figure goes into the ground (0.004) |
+| `steps` | how often a try leans anew (5) |
+| `chance` | numbers from 0 to 1, four for every try: the caller throws the dice, so the same file always gives the same place |
+
+Best is the place whose feet are nearest to one plane; each body point more than 15 mm in the ground counts as 2 mm. The report tells the
+tries that stood, the lean, and how high each foot is over the ground. Exit code 2: no try found ground under every foot. Three feet always
+lie in one plane, so many places are equally good and rounding chooses: who needs the same place again keeps the matrix.
+
+Beside the search in Blender that it replaces (a tick with three claws down on seven pieces, 500 tries each): the same place within 1 mm on
+four; on three another place just as good.
+
 ## `geometry.cut` and `geometry.cut_with` (`src/surface_cut.cpp`)
 
 A closed mesh in two closed halves: by a plane (`how`: `point`, `normal`), or by a closed mesh (`tool=`). `front.uzsource` is what lies before the plane or outside the tool, `behind.uzsource` the rest; what was cut open is

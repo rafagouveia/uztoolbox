@@ -84,6 +84,7 @@ target_sources(uzasset_core PRIVATE src/clay.cpp)            # clay pictures on 
 target_sources(uzasset_core PRIVATE src/surface_edit.cpp)    # regions with a soft edge, smoothing inside them
 target_sources(uzasset_core PRIVATE src/figure_picture.cpp)  # a posed figure from a camera with a lens, on the processor
 target_sources(uzasset_core PRIVATE src/surface_lay.cpp)  # one surface laid on another
+target_sources(uzasset_core PRIVATE src/surface_footing.cpp)  # where a figure can stand on a piece
 target_sources(uzasset_core PRIVATE src/surface_cut.cpp)  # a closed mesh in two closed halves
 target_sources(uzasset_core PRIVATE src/surface_grow.cpp)  # a finer surface, a shell with a thickness
 target_sources(uzasset_core PRIVATE src/tangent_check.cpp)  # missing and mirrored tangents, corner by corner
@@ -128,7 +129,7 @@ target_sources(UzAsset3D PRIVATE src/blend_ops.cpp)          # phase31 export.bl
 target_sources(UzAsset3D PRIVATE src/blend_import_ops.cpp)   # import.blend
 target_sources(UzAsset3D PRIVATE src/ops_surface_probe.cpp)  # phase31 geometry.thickness, geometry.distance, uv.audit
 target_sources(UzAsset3D PRIVATE src/ops_surface_edit.cpp)   # edits of a finished mesh: geometry.clay, geometry.compare, geometry.smooth, geometry.carry
-target_sources(UzAsset3D PRIVATE src/ops_surface_work.cpp)   # work on surfaces: geometry.picture, geometry.lay_on, geometry.cut, geometry.cut_with, geometry.tangents, geometry.subdivide, geometry.shell
+target_sources(UzAsset3D PRIVATE src/ops_surface_work.cpp)   # work on surfaces: geometry.picture, geometry.lay_on, geometry.footing, geometry.cut, geometry.cut_with, geometry.tangents, geometry.subdivide, geometry.shell
 target_sources(UzAsset3D PRIVATE src/ops_contacts.cpp)       # posed parts: geometry.crossings, geometry.visible
 target_include_directories(UzAsset3D SYSTEM PRIVATE third_party)
 target_include_directories(UzAsset3D PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")

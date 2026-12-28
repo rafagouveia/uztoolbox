@@ -57,7 +57,7 @@ struct Daylight {
     float turn = 0, up = 45, size = 1;                 // of the sun: degrees from the camera of the picture, as the rig; above the ground; across
 };
 
-struct Actor { std::string clip; float frame = 0, x = 0, y = 0, turn = 0, scale = 1, glow = 1; int model = 0; Worn wear; };   // model: which one of the set; wear: of its choices, by name; one that is not named: as the model comes
+struct Actor { std::string clip; float frame = 0, x = 0, y = 0, turn = 0, scale = 1, glow = 1; int model = 0; Worn wear; std::vector<float> stands; float x0 = 0, y0 = 0, yaw0 = 0; };   // model: which one of the set; wear: of its choices, by name; one that is not named: as the model comes; stands: on a piece, 3 rows of 4 (turn and place, without scale), and where it was then: moved or turned in the panel it goes from there
 
 class Live {
 public:

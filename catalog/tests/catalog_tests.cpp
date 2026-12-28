@@ -3646,6 +3646,20 @@ void test_day(const fs::path& work) {   // a set under the open sky, hair that i
         CHECK(stage.piece_at(stage.set().lens, p[0], p[1], w, h) == (holes ? -1 : -2));
         CHECK((bright(stage, 0, -1) > 140) == holes);
     }
+    {   // a creature on a piece stands where its file says, whatever the ground is; moved, it takes that place along
+        Stage stage(r);
+        json more = day(0, 1);
+        more["creatures"] = {{{"clip", "idle"}, {"frame", 0}, {"at", {0, -1}}, {"turn", 0}, {"scale", .5}, {"stands", {{1, 0, 0, 0}, {0, 1, 0, -1}, {0, 0, 1, 1}}}}};
+        open(stage, "06-perched.uzset", more);
+        const auto there = [&](float x, float z) { const auto p = where(stage.set().lens, x, -1, z); return stage.piece_at(stage.set().lens, p[0], p[1], w, h) == -2; };
+        CHECK(there(0, 1.5f) && !there(0, .5f));
+        stage.live()->actors[0].x = -.8f;
+        stage.live()->place_actor(0);
+        stage.changed();
+        CHECK(there(-.8f, 1.5f) && !there(0, 1.5f));
+        more["creatures"][0]["stands"] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        CHECK(throws([&] { open(stage, "07-short.uzset", more); }));
+    }
     {   // of the saddles the one that the picture names is worn, else the first; a material may have maps of its own, and hair tells how rough it is
         write_changed(work / "red.glb", work / "worn.glb", [&](json& doc) {
             auto part = doc["meshes"][0]["primitives"][0];

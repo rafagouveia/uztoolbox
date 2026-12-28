@@ -21,6 +21,7 @@ constexpr float kEdge = .009f;            // how long an edge may be, for every 
 constexpr const char* kKinds[] = {"model", "prop", "rock basalt", "rock stone", "crust", "melt", "standin", "ember", "ash", "fur"};   // as in stage.hlsl
 constexpr unsigned kFur = 9;
 
+float yaw_of(const XMFLOAT3& camera, const Actor& a) { return std::atan2(camera.y - a.y, camera.x - a.x) + XMConvertToRadians(a.turn) + XM_PIDIV2; }
 XMFLOAT3 triple(const json& j) { return {j.at(0).get<float>(), j.at(1).get<float>(), j.at(2).get<float>()}; }
 
 struct Whole { std::vector<SetVertex> v; std::vector<std::uint32_t> i; float area = 0; XMFLOAT3 lo{}, hi{}; };
@@ -130,6 +131,14 @@ std::shared_ptr<Live> Live::read(const json& j, const std::vector<std::uint8_t>&
     }
     for (const auto& p : j.value("left", nlohmann::json::array())) s.left_out.push_back({p.at("name"), p.at("group"), p.at("what")});
     for (const auto& c : j.at("creatures")) s.actors.push_back({c.at("clip"), c.at("frame"), c.at("at").at(0), c.at("at").at(1), c.at("turn"), c.value("scale", 1.f), c.value("glow", 1.f), c.value("model", 0), c.value("wear", Worn{})});
+    for (std::size_t i = 0; i < s.actors.size(); ++i) {
+        const auto& c = j.at("creatures").at(i);
+        auto& a = s.actors[i];
+        if (!c.contains("stands")) continue;
+        for (const auto& row : c.at("stands")) for (const float x : row) a.stands.push_back(x);
+        if (a.stands.size() != 12) throw std::runtime_error("the place of a creature on a piece is not 3 rows of 4 numbers");
+        a.x0 = a.x; a.y0 = a.y; a.yaw0 = yaw_of(s.camera, a);
+    }
     for (const auto& [name, l] : j.at("lights").items()) {
         const auto c = triple(l.at(5));
         s.rig.push_back({name, l.at(0), l.at(1), l.at(2), l.at(3), l.at(4), c, l.size() > 6 ? l.at(6).get<float>() : 70.f});
@@ -345,7 +354,7 @@ void Live::place_actor(int actor) {
     std::vector<XMMATRIX> ready(bones.size());
     const XMMATRIX upright{1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1};      // +Y up to +Z up
     for (std::size_t i = 0; i < bones.size(); ++i) ready[i] = XMLoadFloat3x4(&bones[i]) * upright;
-    const float yaw = std::atan2(camera.y - a.y, camera.x - a.x) + XMConvertToRadians(a.turn) + XM_PIDIV2, c = std::cos(yaw), n = std::sin(yaw);
+    const float yaw = yaw_of(camera, a), c = std::cos(yaw), n = std::sin(yaw);
     std::vector<float> under;
     std::uint32_t to = body_[actor];
     for (const auto& s : skinned_) {
@@ -364,7 +373,7 @@ void Live::place_actor(int actor) {
             const auto whole = [](float x) { return static_cast<std::uint16_t>(std::lround((x - std::floor(x)) * 65535)); };
             o.uv[0] = whole(v.uv.x);
             o.uv[1] = whole(1 - v.uv.y);
-            if (at.z < .012f) under.push_back(ground_at(a.x + (at.x * c - at.y * n) * a.scale, a.y + (at.x * n + at.y * c) * a.scale));
+            if (at.z < .012f && a.stands.empty()) under.push_back(ground_at(a.x + (at.x * c - at.y * n) * a.scale, a.y + (at.x * n + at.y * c) * a.scale));
         }
     }
     new_vertices.push_back({body_[actor], to - body_[actor]});
@@ -375,7 +384,10 @@ void Live::place_actor(int actor) {
     }
     auto& part = parts[body_part_[actor]];
     part.glow = a.glow;
-    put(part, XMMatrixScaling(a.scale, a.scale, a.scale) * XMMatrixRotationX(XMConvertToRadians(pitch)) * XMMatrixRotationZ(yaw) * XMMatrixTranslation(a.x, a.y, z));
+    if (const auto& t = a.stands; !t.empty())
+        put(part, XMMatrixScaling(a.scale, a.scale, a.scale) * XMMATRIX(t[0], t[4], t[8], 0, t[1], t[5], t[9], 0, t[2], t[6], t[10], 0, 0, 0, 0, 1) * XMMatrixRotationZ(yaw - a.yaw0) *
+            XMMatrixTranslation(t[3] + a.x - a.x0, t[7] + a.y - a.y0, t[11]));
+    else put(part, XMMatrixScaling(a.scale, a.scale, a.scale) * XMMatrixRotationX(XMConvertToRadians(pitch)) * XMMatrixRotationZ(yaw) * XMMatrixTranslation(a.x, a.y, z));
     for (const auto w : placed_of_[body_part_[actor]]) put_points(w);
 }
 

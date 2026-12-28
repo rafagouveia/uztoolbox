@@ -112,6 +112,9 @@ try {
     }
     function Heights([string]$Out) { $p = Positions $Out; return (@($p[2], $p[5], $p[8], $p[11]) | ForEach-Object { "$([Math]::Round($_, 9))" }) -join ' ' }
     $floor = Sheet 'Floor' @(-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0) @(0, 1, 2, 3)
+    $tilt = [Math]::Tan(20 * [Math]::PI / 180)
+    $slope = Sheet 'Slope' @(-2, -2, (-2 * $tilt), 2, -2, (-2 * $tilt), 2, 2, (2 * $tilt), -2, 2, (2 * $tilt)) @(0, 1, 2, 3)
+    $wall = Sheet 'Wall' @(-3, 0, -3, 3, 0, -3, 3, 0, 3, -3, 0, 3) @(0, 1, 2, 3)
     $net = Sheet 'Net' @(-0.5, -0.5, 0.1, 0.5, -0.5, 0.1, 0.5, 0.5, -0.02, -0.5, 0.5, -0.02) @(0, 1, 2, 3)
     foreach ($case in @(@('on', '{}', '0 0 0 0'), @('gap', '{"distance": 0.05}', '0.05 0.05 -0.05 -0.05'), @('out', '{"side": "outside", "distance": 0.05}', '0.1 0.1 0.05 0.05'),
             @('above', '{"side": "above", "distance": 0.05}', '0.05 0.05 0.05 0.05'), @('axis', '{"way": "axis", "axis": [0, 0, -3]}', '0 0 0 0'),
@@ -231,6 +234,28 @@ try {
         Check ($s.rim_faces -eq 6 -and $s.after.faces -eq 10 -and -not $s.open_edges -and [Math]::Abs($s.after.volume_m3 - 0.2) -lt 1e-12) "closed, 2 x 1 x 0.1 m: $($s | ConvertTo-Json -Depth 4)"
     }
     Check ((Grow 'geometry.shell' 'nothick' $flat '{}') -eq 1 -and $said -match 'thickness') "no thickness is refused: $said"
+    # geometry.footing: three feet and one point of the body on a floor, a slope of 20 degrees, a wall, and where there is no ground.
+    function Foot([string]$Out, [string]$Ground, [string]$More) {
+        $how = '{"near": [0.1, 0, 0.3], "feet": [[-0.3, -0.3, 0], [0.3, -0.3, 0], [0, 0.4, 0]], "body": [[0, 0, 0.5]], "chance": [0.5, 0.5, 0.5, 0.5, 0.9, 0.4, 0.5, 0.2]' + $More + '}'
+        return Op @('geometry.footing', '--source', "input=$Ground", '--source', "how=$(Text "$Out.json" $how)", '--output-dir', (Join-Path $work $Out))
+    }
+    function Place([string]$Out) { return (Get-Content -LiteralPath (Join-Path $work $Out 'place.json') -Raw | ConvertFrom-Json -AsHashtable -Depth 8) }
+    Check ((Foot 'stood' $floor '') -eq 0) "a figure stands on a floor: $said"
+    $p = Place 'stood'; $s = (Report 'stood').summary
+    Check ($p.stands -and [Math]::Abs($p.place[0][0] - 1) -lt 1e-6 -and [Math]::Abs($p.place[0][3] - 0.1) -lt 1e-6 -and [Math]::Abs($p.place[2][3] + 0.004) -lt 1e-6) "at its point, 4 mm in the floor: $($p | ConvertTo-Json -Depth 4)"
+    Check ($s.tries -eq 2 -and $s.tries_that_stood -eq 2 -and $s.body_points_inside -eq 0 -and @($s.feet_mm | Where-Object { [Math]::Abs($_ + 4) -gt 0.001 }).Count -eq 0) "every foot 4 mm deep: $($s | ConvertTo-Json)"
+    Check ((Foot 'leant' $slope '') -eq 0 -and [Math]::Abs((Report 'leant').summary.lean_degrees - 20) -lt 0.001) "it leans with the slope: $said"
+    Check ((Foot 'steep' $slope ', "steepest": 15') -eq 2 -and -not (Place 'steep').stands) "too steep is no place: $said"
+    Check ((Foot 'climbed' $wall ', "up": [0, -1, 0], "facing": [0, 0, 1]') -eq 0) "a wall is climbed: $said"
+    $p = Place 'climbed'
+    Check ([Math]::Abs($p.place[1][2] + 1) -lt 1e-6 -and [Math]::Abs($p.place[2][1] + 1) -lt 1e-6 -and [Math]::Abs($p.place[1][3] - 0.004) -lt 1e-6) "back from the wall, head up: $($p | ConvertTo-Json -Depth 4)"
+    Check ((Foot 'nothing' $floor ', "reach": 0, "sink": 0, "steps": 1, "steepest": 180, "up": [0, 0, 1], "facing": [1, 0, 0], "swing": 0') -eq 0) "options: $said"
+    $far = '{"near": [5, 5, 0], "feet": [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]], "chance": [0.5, 0.5, 0.5, 0.5]}'
+    Check ((Op @('geometry.footing', '--source', "input=$floor", '--source', "how=$(Text 'far.json' $far)", '--output-dir', (Join-Path $work 'far'))) -eq 2) "no ground, no place: $said"
+    foreach ($bad in @(@('two', '{"near": [0, 0, 0], "feet": [[0, 0, 0], [1, 0, 0]], "chance": [0, 0, 0, 0]}', 'three feet'), @('dice', '{"near": [0, 0, 0], "feet": [], "chance": [2]}', 'chance'),
+            @('where', '{"chance": [0, 0, 0, 0]}', 'near'), @('word', '{"near": [0, 0, 0], "feet": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "chance": [0, 0, 0, 0], "lean": 1}', 'lean'))) {
+        Check ((Op @('geometry.footing', '--source', "input=$floor", '--source', "how=$(Text "$($bad[0]).json" $bad[1])", '--output-dir', (Join-Path $work $bad[0]))) -eq 1 -and $said -match $bad[2]) "$($bad[0]) is refused: $said"
+    }
     "surface_work_tests: $count checks passed"
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

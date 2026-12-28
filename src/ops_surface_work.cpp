@@ -2,12 +2,14 @@
 // geometry.picture: a figure in a pose, from a camera with a lens, in clay or painted, on the processor and without a window.
 // geometry.lay_on: one surface laid on another, with a region and a limit.
 // geometry.cut, geometry.cut_with: a closed mesh in two closed halves.
+// geometry.footing: where a figure can stand on a piece.
 // geometry.subdivide, geometry.shell: a finer surface, and one with a thickness.
 #include "uzasset/cook_preview.hpp"
 #include "uzasset/figure_picture.hpp"
 #include "uzasset/operation_families.hpp"
 #include "uzasset/source_ops.hpp"
 #include "uzasset/surface_cut.hpp"
+#include "uzasset/surface_footing.hpp"
 #include "uzasset/surface_grow.hpp"
 #include "uzasset/surface_lay.hpp"
 #include "uzasset/tangent_check.hpp"
@@ -341,6 +343,75 @@ Result run_lay_on(const Json& p, const std::map<std::string, fs::path>& sources,
     return {std::move(report), {out / "laid.uzsource"}, pass};
 }
 
+// Every mesh of the source is ground, in the place it has in the document.
+Result run_footing(const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
+    require_new_folder("geometry.footing", out);
+    Json source_files = Json::array();
+    const fbx::Scene scene = read_scene(sources.at("input"), "input", source_files);
+    const Ordered file = Ordered::parse(read_source(sources.at("how"), "how", source_files));
+    if (!file.is_object()) throw std::invalid_argument("how must be an object");
+    Reader r{file, "how"};
+    const auto points = [&](const char* name) {
+        std::vector<Double3> all;
+        if (!r.has(name)) return all;
+        const Ordered& rows = file.at(name);
+        if (!rows.is_array()) r.refuse(name, "must be a list of points");
+        for (const Ordered& row : rows) {
+            if (!row.is_array() || row.size() != 3 || !std::all_of(row.begin(), row.end(), [](const Ordered& x) { return x.is_number() && std::isfinite(x.get<double>()); }))
+                r.refuse(name, "must be points of 3 numbers");
+            all.push_back({row[0].get<double>(), row[1].get<double>(), row[2].get<double>()});
+        }
+        return all;
+    };
+    const auto within = [&](const char* name, double fallback, double most) {
+        const double v = r.number(name, fallback);
+        if (v < 0 || v > most) r.refuse(name, "is out of its range");
+        return v;
+    };
+    FootingOptions o;
+    if (!r.has("near")) r.refuse("near", "is missing");
+    o.near = r.numbers<3>("near");
+    if (r.has("facing")) o.facing = r.numbers<3>("facing");
+    if (r.has("up")) o.up = r.numbers<3>("up");
+    o.reach = within("reach", o.reach, 1000), o.swing = within("swing", o.swing, std::numbers::pi), o.steepest = within("steepest", o.steepest, 180), o.sink = within("sink", o.sink, 10);
+    const double steps = r.number("steps", o.steps);
+    if (steps < 1 || steps > 100 || steps != std::floor(steps)) r.refuse("steps", "must be a whole number from 1 to 100");
+    o.steps = static_cast<std::uint32_t>(steps);
+    if (!r.has("chance") || !file.at("chance").is_array()) r.refuse("chance", "must be a list of numbers from 0 to 1, four for every try");
+    for (const Ordered& x : file.at("chance")) {
+        if (!x.is_number() || !(x.get<double>() >= 0 && x.get<double>() <= 1)) r.refuse("chance", "must be a list of numbers from 0 to 1, four for every try");
+        o.chance.push_back(x.get<double>());
+    }
+    const std::vector<Double3> feet = points("feet"), body = points("body");
+    r.end();
+    std::vector<float> corners;
+    std::vector<TriangleTree::Triangle> triangles;
+    for (const fbx::Mesh& m : scene.meshes) {
+        const IndexedMesh t = triangles_of(m);
+        const auto first = static_cast<std::uint32_t>(corners.size() / 3);
+        for (const Vec3& v : t.positions)
+            for (const double x : {v.x, v.y, v.z}) corners.push_back(static_cast<float>(x));
+        for (const auto& f : t.triangles) triangles.push_back({first + f[0], first + f[1], first + f[2]});
+    }
+    if (triangles.empty()) throw std::invalid_argument("the ground has no face");
+    const TriangleTree tree(std::move(triangles), corners.data());
+    const std::optional<Footing> found = footing(tree, feet, body, o);
+    Json report = header("geometry.footing", std::move(source_files), p), place = {{"schema", "uzasset.footing/1"}, {"stands", found.has_value()}};
+    Json summary = {{"stands", found.has_value()}, {"tries", o.chance.size() / 4}, {"feet", feet.size()}, {"body_points", body.size()}};
+    if (found) {
+        place["place"] = found->place;
+        summary.update({{"tries_that_stood", found->stood}, {"chosen", found->chosen}, {"lean_degrees", found->lean}, {"plane_off_mm", found->plane_off * 1000}, {"body_points_inside", found->inside}});
+        for (const double h : found->feet) summary["feet_mm"].push_back(h * 1000);
+    }
+    const std::string text = place.dump(1);
+    fs::create_directories(out);
+    write_file(out / "place.json", text.data(), text.size());
+    report["diagnostics_pass"] = found.has_value(), report["summary"] = std::move(summary), report["files"] = {"place.json"};
+    report["limitations"] = {"The best of the tries, not the best place there is: more tries or another chance may find a better one.",
+                             "feet_mm is measured along the normal of the ground; a foot over nothing within 0.4 m counts as 400."};
+    return {std::move(report), {out / "place.json"}, found.has_value()};
+}
+
 // `operation`: geometry.cut by the plane that `how` names, geometry.cut_with by a mesh of the source `tool`.
 Result run_cut(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
     require_new_folder(operation, out);
@@ -524,6 +595,7 @@ Result run_grow(const std::string& operation, const Json& p, const std::map<std:
 
 Result run_surface_work(const std::string& operation, const Json& p, const std::map<std::string, fs::path>& sources, const fs::path& out) {
     if (operation == "geometry.lay_on") return run_lay_on(p, sources, out);
+    if (operation == "geometry.footing") return run_footing(p, sources, out);
     if (operation.starts_with("geometry.cut")) return run_cut(operation, p, sources, out);
     if (operation == "geometry.tangents") return run_tangents(p, sources, out);
     if (operation == "geometry.subdivide" || operation == "geometry.shell") return run_grow(operation, p, sources, out);
@@ -551,6 +623,10 @@ Family surface_work_family() {
               "Lays one mesh on another: to the nearest place, along the normals or along an axis; on it, only out of it or above it, at a distance, as far as a region and a limit let it. "
               "how: JSON (docs/surface-work.md). Points and faces stay the same ones. A point that is not where it was asked to be, a face that turned over and an empty region are defects (exit code 2)",
               {"uzsource", "uzsource", "json"}},
+             {"geometry.footing", 1, {"input", "how"}, {}, notes, true,
+              "Where a figure can stand on a piece: a place near a point where all its feet find ground and its body stays out of it, leaning with that ground: place.json, a matrix of 3 rows. The pose is not changed. "
+              "how: JSON {near, feet, body, facing, up, reach, swing, steepest, sink, steps, chance} (docs/surface-work.md). No place at all is a defect (exit code 2)",
+              {"uzsource", "json"}},
              {"geometry.cut", 1, {"input", "how"}, {}, notes, true,
               "Cuts a closed mesh in two by a plane; both halves come out closed, front.uzsource where the normal shows to and behind.uzsource. how: JSON {mesh, point, normal, material of the cap} (docs/surface-work.md). "
               "Faces beside the cut stay as they were, new corners keep UV, colours, normals and weights. An open mesh is refused; an empty half, an open edge and a volume that is not the same are defects (exit code 2)",
