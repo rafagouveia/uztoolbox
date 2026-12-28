@@ -311,7 +311,7 @@ private:
     void lens_bar();
     struct Picked { int wanted = -1, open = -1; };
     Picked strip(const std::vector<Shot>& shots, int chosen);   // small pictures in two columns: a click wants one, a double click opens it
-    static Tab usual_tab(const Listed& model) { return !model.effect.empty() || (model.painted && !being_painted(model)) || model.steps.empty() ? Tab::Model : Tab::Process; }
+    static Tab usual_tab(const Listed& model) { return opens_on_model(model) ? Tab::Model : Tab::Process; }
     void begin_photo(bool keep);
     void hold_lens();
     void focus_on(float x, float y);

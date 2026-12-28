@@ -107,6 +107,7 @@ bool same_mesh(const std::string& piece, const std::string& other);   // a piece
 
 int current_step(const Listed& model);      // the first one that is not done, else the last; -1 without steps
 bool being_painted(const Listed& model);    // its paint has begun and is not done, and there is a model to see it on
+bool opens_on_model(const Listed& model);   // there is something to see in 3D; only what is still a drawing opens on its steps
 struct Progress { int done = 0, total = 0; const Step* now = nullptr; };   // of every piece together; now: null when all is done
 Progress progress(const Entry& entry);
 bool finished(const Entry& entry);          // every step of every piece is done: it is delivered. A cloth that is made beside a delivered model does not count against it

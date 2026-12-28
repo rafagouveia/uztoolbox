@@ -196,6 +196,8 @@ bool being_painted(const Listed& model) {
     return now.id == "paint" && !now.done() && now.state != "next" && now.state != "waiting";
 }
 
+bool opens_on_model(const Listed& model) { return !model.glb.empty() || !model.effect.empty() || model.steps.empty(); }
+
 Progress progress(const Entry& entry) {
     Progress p;
     for (const auto& m : entry.models) {

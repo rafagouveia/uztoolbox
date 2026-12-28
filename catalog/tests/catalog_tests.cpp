@@ -278,6 +278,11 @@ json step(const char* id, const char* state, const std::vector<std::string>& pic
 }
 
 void test_steps(const fs::path& work) {
+    Listed clay;                                                 // a mesh in clay, its paint not begun or not in the list
+    clay.steps.resize(2);
+    CHECK(!opens_on_model(clay));                                // still a drawing
+    clay.glb = "clay.glb";
+    CHECK(opens_on_model(clay));
     auto body = listed("00-Body", "a.glb", 900, 0), green = listed("00-Body@Abyss", "g.glb", 900, 0), sword = listed("01-Sword", "", 0, 0);
     body["process"] = green["process"] = {step("concept", "done", {"front.png", "back.png"}, 100, 9100), step("source", "redo", {}, 9200), step("paint", "waiting")};
     green["variant"] = "Abyss";
