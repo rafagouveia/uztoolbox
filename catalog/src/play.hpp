@@ -2,7 +2,7 @@
 // camera, when to look for another pose); here is what it calls. A script that is saved takes over at once; one that cannot be read leaves the last good one at work.
 #pragma once
 #include "blockout.hpp"
-#include "rein.hpp"
+#include "hang.hpp"
 #include "motion.hpp"
 
 #include <array>
@@ -116,6 +116,7 @@ private:
     std::map<std::string, Left> left_;         // by ground: where the player stood when it was left. A figure stays where it is
     struct Ride { Figure* figure = nullptr; int clip = 0, node = 0; float at = 0, hold = 1; } ride_;   // said anew in every picture
     std::map<std::string, Rein> reins_;        // of each figure
+    std::map<std::string, Hang> hangs_;        // what hangs on each
     void hold_reins(const Figure* ridden, float dt);
     struct Seat { int clip = -1; float at = 0; Vec3 was, speed, off, off_speed; Quat had; Vec3 turn, turn_speed, spin; } seat_;   // the saddle of the clip, and what is left of the one before
     bool stopped_ = false;                     // by a mistake while it ran, until it is saved again

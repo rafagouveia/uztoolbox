@@ -828,6 +828,7 @@ void Game::hold_reins(const Figure* ridden, float dt) {
     for (auto& [name, figure] : figures_) {
         if (!figure.model().rein) continue;
         reins_[name].step(figure, &figure == ridden ? Rein::hands_of(*skeleton_, places_) : Rein::Hands{}, dt);
+        hangs_[name].step(figure, reins_[name], dt);
     }
 }
 

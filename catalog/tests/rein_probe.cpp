@@ -3,7 +3,7 @@
 // <out>.json: the meshes, and of each tick what the script told and how each side was held; <out>.bin: vertices, corners and the matrices of each <every>th tick.
 // Without keys it runs until the script tells the fact "done".
 #include "../src/play.hpp"
-#include "../src/rein.hpp"
+#include "../src/hang.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -55,7 +55,9 @@ void run(int argc, char** argv) {
         todo.push_back({static_cast<int>(seconds * 60), keys});
     } else todo.push_back({60 * 3600, {}});
     Rein again;
-    std::vector<double> took;
+    Hang hangs;
+    std::vector<double> took, hung;
+    std::size_t awake = 0;
     std::vector<Matrix34> body;
     int tick = 0;
     bool done = false;
@@ -81,10 +83,16 @@ void run(int argc, char** argv) {
         const auto from = std::chrono::steady_clock::now();   // the same work once more, with the pose of the horse made anew
         again.step(horse, hands, 1 / 60.f);
         took.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
-        if (took.back() > 5) std::printf("tick %d: %.1f ms\n", tick, took.back());
+        const auto then = std::chrono::steady_clock::now();
+        hangs.step(horse, again, 1 / 60.f);
+        hung.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - then).count());
+        awake += hangs.awake();
+        if (took.back() + hung.back() > 5) std::printf("tick %d: %.1f + %.1f ms\n", tick, took.back(), hung.back());
     }
     std::ranges::sort(took);
     if (!took.empty()) j["ms"] = json::array({took[took.size() / 2], took[took.size() * 99 / 100], took.back()});
+    std::ranges::sort(hung);
+    if (!hung.empty()) std::printf("what hangs: %.3f ms, the slowest of a hundred %.3f, %.1f pieces awake\n", hung[hung.size() / 2], hung[hung.size() * 99 / 100], double(awake) / hung.size());
     std::ofstream(out + ".json") << j.dump();
     if (!took.empty()) std::printf("%zu pictures, a step %.3f ms, the slowest of a hundred %.3f\n", took.size(), took[took.size() / 2], took[took.size() * 99 / 100]);
 }

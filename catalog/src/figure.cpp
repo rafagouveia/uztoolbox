@@ -1,5 +1,5 @@
 #include "figure.hpp"
-#include "rein.hpp"
+#include "hang.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -94,6 +94,7 @@ FigureFile load_figure(const std::filesystem::path& glb) {
         mesh.parts.push_back(part);
     }
     f.rein = rein_of(f, mesh);
+    f.hang = hang_of(f, mesh);
     mesh.images = std::move(m.images);
     m.images.clear(); m.vertices = {}; m.indices = {};
 

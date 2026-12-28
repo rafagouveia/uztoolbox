@@ -25,6 +25,7 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
   In the riding ground the mount, its colour and its saddle are chosen on the same tiles as the saddles of a model: every mount of
   `Play/mounts.json` is there without a restart, a colour is a change of maps and the choice is kept (`--mount "NAME/COLOUR/SADDLE"`).
   A piece one wears can lock other choices: extras `"locks": ["saddle"]` beside `choice` dims those tiles while it is worn, in the model view and in the riding ground.
+  In the riding ground the rein is a strap of constant length in the hands of the rider, with the loop between them, that lies on neck and harness; leather tongues on it hang and flutter by their weight.
   Every ground of the game stays as it was left while the program runs: place, look, camera, and who rode sits again.
   `--tab` also opens a window on that tab. The sounds of a creature (`Audios/sounds.json`) are played in time with its clips, with volume and mute.
   While a session outside controls the window (`cache/show.json`, `cache/hold.json`) it has a warm border and a badge, until a click, the wheel or a drag of the user takes it back; `--controlled` draws them for a picture.

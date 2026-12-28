@@ -10,17 +10,22 @@ namespace {
 
 using Ground = ReinModel::Ground;
 using Corner = BodyMesh::Vertex;
-constexpr int kJoints = ReinModel::kJoints, kSamples = ReinModel::kSamples;
+constexpr int kJoints = ReinModel::kJoints, kSamples = ReinModel::kSamples, kHalf = ReinModel::kHalf, kLoop = ReinModel::kLoop;
 constexpr float kNone = -9;
 constexpr float kThick = .006f;          // half of the strap, and air
 constexpr float kLeg = .085f;            // the leg of the rider, halfway round
-constexpr float kDamp = 2.5f;            // a second, against the horse
+constexpr float kDamp = 8;               // a second, against the horse: with less it skips like a rope at the walk
+constexpr float kFast = 2.5f, kLeap = .6f;   // metres a second, against the horse: at all, and upwards
 constexpr float kRub = 14;               // a second, where it lies on something
 constexpr float kTake = .25f, kFall = .6f, kSettle = .6f;   // seconds: to take it up, to fall free, to go over into the clip
 constexpr float kPush = .02f;            // no further in one go
+constexpr float kStiff = .95f;           // the same for the loop, which has shorter links
+constexpr float kLoopDamp = 7;           // a second: short and broad, it does not whip
+constexpr float kAbove = .035f;          // no further does the loop stand over the hands by itself
 constexpr float kBend = .85f;            // leather does not fold: two links together are at least so long
 constexpr int kSteps = 4, kRounds = 12;
 constexpr std::size_t kGrounds = ReinModel::kGrounds;
+constexpr Rein::Last kNowhere = [] { Rein::Last out{}; for (int& i : out) i = -1; return out; }();
 
 Vec3 of(const float* v) { return {v[0], v[1], v[2]}; }
 float part_of(int k) { return (k + .5f) / kSamples; }
@@ -105,6 +110,7 @@ float depth_in(const ReinModel& r, const Ground& g, int axis, float sign, const 
         fu = a - i; fv = b - j;
         return i < 0 || j < 0 || i + 1 >= g.w || j + 1 >= g.h ? -1 : j * g.w + i;
     };
+    if (last < -1) { ++last; return 0; }                        // a moment ago there was nothing near it: to look everywhere is dear
     // from where it is to where it would be in the rest pose, by the bones of what it lies on
     Vec3 rest = p;
     XMMATRIX all = XMMatrixIdentity();
@@ -125,7 +131,7 @@ float depth_in(const ReinModel& r, const Ground& g, int axis, float sign, const 
                 if (far_off < best) best = far_off, near_by = s;
             }
         }
-        if (near_by < 0) { last = -1; return 0; }
+        if (near_by < 0) { last = had || last >= 0 ? -1 : -12; return 0; }
         last = near_by;
         const auto* skin = &r.skins[near_by];
         if (skin == had) break;
@@ -164,6 +170,78 @@ float depth_in(const ReinModel& r, const Ground& g, int axis, float sign, const 
 
 }  // namespace
 
+std::vector<std::vector<const FigureMesh::Part*>> worn_parts(const FigureMesh& mesh) {
+    std::vector<std::vector<const FigureMesh::Part*>> worn;
+    for (const auto& p : mesh.parts) {
+        auto it = std::find_if(worn.begin(), worn.end(), [&](const auto& w) { return w[0]->choice == p.choice && w[0]->label == p.label; });
+        if (it == worn.end()) worn.push_back({&p}); else it->push_back(&p);
+    }
+    return worn;
+}
+
+std::vector<std::vector<std::uint32_t>> loose_pieces(const FigureMesh& mesh, const std::vector<const FigureMesh::Part*>& parts) {
+    std::unordered_map<std::uint32_t, std::uint32_t> number;
+    std::vector<std::uint32_t> list;
+    for (const auto* p : parts) for (unsigned i = p->first; i < p->first + p->count; ++i)
+        if (number.try_emplace(mesh.indices[i], static_cast<std::uint32_t>(list.size())).second) list.push_back(mesh.indices[i]);
+    Union pieces(list.size());
+    std::unordered_map<std::uint64_t, std::uint32_t> places;
+    for (std::uint32_t i = 0; i < list.size(); ++i) {
+        const auto& p = mesh.vertices[list[i]].place;
+        std::uint64_t key = 0;
+        for (int k = 0; k < 3; ++k) key = key * 2097152 + static_cast<std::uint64_t>(std::llround(p[k] * 1e4) + 1048576);
+        const auto [it, fresh] = places.try_emplace(key, i);
+        if (!fresh) pieces.join(i, it->second);
+    }
+    for (const auto* p : parts) for (unsigned i = p->first; i + 2 < p->first + p->count; i += 3) {
+        const auto a = number[mesh.indices[i]];
+        pieces.join(a, number[mesh.indices[i + 1]]);
+        pieces.join(a, number[mesh.indices[i + 2]]);
+    }
+    std::vector<std::vector<std::uint32_t>> out;
+    std::unordered_map<std::uint32_t, std::size_t> of_root;
+    for (std::uint32_t i = 0; i < list.size(); ++i) {
+        const auto [it, fresh] = of_root.try_emplace(pieces.root(i), out.size());
+        if (fresh) out.emplace_back();
+        out[it->second].push_back(list[i]);
+    }
+    return out;
+}
+
+unsigned bone_at(FigureModel& figure, int node, const Vec3& at) {
+    if (figure.bones.size() >= 65535) throw std::runtime_error(figure.name + " has no room for another bone");
+    FigureModel::Bone b{node, {}};
+    XMStoreFloat4x4(&b.inverse_bind, XMMatrixTranslation(-at.x, -at.y, -at.z));
+    figure.bones.push_back(b);
+    return static_cast<unsigned>(figure.bones.size() - 1);
+}
+
+unsigned add_bone(FigureModel& figure, const std::string& name, unsigned parent, const Vec3& at) {
+    Node n{name, figure.bones[parent].node, {}};
+    XMVECTOR s, r, t;
+    XMMatrixDecompose(&s, &r, &t, XMMatrixTranslation(at.x, at.y, at.z) * XMLoadFloat4x4(&figure.bones[parent].inverse_bind));
+    XMStoreFloat3(&n.rest.t, t);
+    XMStoreFloat4(&n.rest.r, r);
+    XMStoreFloat3(&n.rest.s, s);
+    figure.model.nodes.push_back(n);
+    return bone_at(figure, static_cast<int>(figure.model.nodes.size()) - 1, at);
+}
+
+void weigh(BodyMesh::Vertex& v, std::vector<std::pair<float, unsigned>> w) {
+    for (std::size_t i = 0; i < w.size(); ++i) for (std::size_t k = i + 1; k < w.size(); ++k) if (w[k].second == w[i].second) w[i].first += w[k].first, w[k].first = 0;
+    std::sort(w.begin(), w.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+    const int n = std::min(static_cast<int>(w.size()), 4);
+    float sum = 0;
+    for (int k = 0; k < n; ++k) sum += w[k].first;
+    int rest = 255;
+    for (int k = 3; k >= 0; --k) {
+        const int weight = !k ? rest : k < n ? static_cast<int>(std::lround(w[k].first / sum * 255)) : 0;
+        v.weights[k] = static_cast<std::uint8_t>(weight);
+        v.bones[k] = static_cast<std::uint16_t>(weight ? w[k].second : 0);
+        rest -= weight;
+    }
+}
+
 std::shared_ptr<const ReinModel> rein_of(FigureModel& figure, FigureMesh& mesh) {
     auto out = std::make_shared<ReinModel>();
     auto& r = *out;
@@ -192,40 +270,17 @@ std::shared_ptr<const ReinModel> rein_of(FigureModel& figure, FigureMesh& mesh) 
     const auto on_rein = [&](const Corner& v) { int w = 0; for (int k = 0; k < 4; ++k) if (v.weights[k] && joint_of[v.bones[k]] >= 0) w += v.weights[k]; return w; };
 
     // the straps: one for each thing that may be worn
-    std::vector<std::vector<const FigureMesh::Part*>> worn;
-    for (const auto& p : mesh.parts) {
-        auto it = std::find_if(worn.begin(), worn.end(), [&](const auto& w) { return w[0]->choice == p.choice && w[0]->label == p.label; });
-        if (it == worn.end()) worn.push_back({&p}); else it->push_back(&p);
-    }
+    const auto worn = worn_parts(mesh);
     std::vector<char> hangs(vertices.size());                  // on the rein: it is no ground
     for (const auto& parts : worn) {
-        std::unordered_map<std::uint32_t, std::uint32_t> number;
-        std::vector<std::uint32_t> list;
-        for (const auto* p : parts) for (unsigned i = p->first; i < p->first + p->count; ++i)
-            if (number.try_emplace(mesh.indices[i], static_cast<std::uint32_t>(list.size())).second) list.push_back(mesh.indices[i]);
-        if (std::none_of(list.begin(), list.end(), [&](std::uint32_t v) { return on_rein(vertices[v]) > 127; })) continue;
-        Union pieces(list.size());
-        std::unordered_map<std::uint64_t, std::uint32_t> places;
-        for (std::uint32_t i = 0; i < list.size(); ++i) {
-            const auto& p = vertices[list[i]].place;
-            std::uint64_t key = 0;
-            for (int k = 0; k < 3; ++k) key = key * 2097152 + static_cast<std::uint64_t>(std::llround(p[k] * 1e4) + 1048576);
-            const auto [it, fresh] = places.try_emplace(key, i);
-            if (!fresh) pieces.join(i, it->second);
-        }
-        for (const auto* p : parts) for (unsigned i = p->first; i + 2 < p->first + p->count; i += 3) {
-            const auto a = number[mesh.indices[i]];
-            pieces.join(a, number[mesh.indices[i + 1]]);
-            pieces.join(a, number[mesh.indices[i + 2]]);
-        }
-        std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> loose;
-        for (std::uint32_t i = 0; i < list.size(); ++i) loose[pieces.root(i)].push_back(list[i]);
+        const auto has_rein = [&](const FigureMesh::Part* p) { return std::any_of(mesh.indices.begin() + p->first, mesh.indices.begin() + p->first + p->count, [&](std::uint32_t v) { return on_rein(vertices[v]) > 127; }); };
+        if (std::none_of(parts.begin(), parts.end(), has_rein)) continue;
 
         ReinModel::Strap strap;
         strap.choice = parts[0]->choice;
         strap.label = parts[0]->label;
         std::vector<std::uint32_t> on, line;                   // all that hangs on the rein, and the strap itself
-        for (const auto& [root, part] : loose) {
+        for (const auto& part : loose_pieces(mesh, parts)) {
             long sum = 0;
             unsigned joints = 0;
             for (const auto v : part) {
@@ -287,13 +342,17 @@ std::shared_ptr<const ReinModel> rein_of(FigureModel& figure, FigureMesh& mesh) 
         strap.middle = path.back();
 
         // what lies beyond the hands goes to bones of its own
-        if (figure.bones.size() + 2 > 65535) return nullptr;
-        unsigned ends[2];
-        for (int s = 0; s < 2; ++s) {
-            ends[s] = static_cast<unsigned>(figure.bones.size());
-            FigureModel::Bone b{r.end[s], {}};
-            XMStoreFloat4x4(&b.inverse_bind, XMMatrixTranslation(-strap.grip[s].x, -strap.grip[s].y, -strap.grip[s].z));
-            figure.bones.push_back(b);
+        unsigned chain[kLoop];
+        const float link = (along.back() - grip) / kHalf;
+        for (int i = 0; i < kLoop; ++i) {
+            const int s = i > kHalf, k = s ? kLoop - 1 - i : i;    // k: from the hand to the middle
+            auto& at = strap.loop[i] = at_length(grip + link * k);
+            if (s) at.x = -at.x;
+            if (!k) { r.loop[i] = r.end[s]; chain[i] = bone_at(figure, r.end[s], at); continue; }
+            if (r.loop[i]) { chain[i] = bone_at(figure, r.loop[i], at); continue; }   // of another strap: the same node
+            const auto hold = std::find(joint_of.begin(), joint_of.end(), s * 8 + 4) - joint_of.begin();
+            chain[i] = add_bone(figure, (s ? "rein_loop_r_0" : k == kHalf ? "rein_loop_m_0" : "rein_loop_l_0") + std::to_string(k), static_cast<unsigned>(hold), at);
+            r.loop[i] = figure.bones[chain[i]].node;
         }
         for (const auto v : on) {
             hangs[v] = 1;
@@ -306,33 +365,24 @@ std::shared_ptr<const ReinModel> rein_of(FigureModel& figure, FigureMesh& mesh) 
                 const float t = std::clamp(dot(q - path[i - 1], d) / std::max(dot(d, d), 1e-9f), 0.f, 1.f), far_off = length(path[i - 1] + d * t - q);
                 if (far_off < best) best = far_off, s = along[i - 1] + (along[i] - along[i - 1]) * t;
             }
-            const float beyond = smooth((s - grip + .035f) / .07f), left = smooth((p.x + .07f) / .14f);
+            const float beyond = smooth((s - grip + .035f) / .07f);
             if (beyond <= 0) continue;
             float had = 0;
-            std::pair<float, unsigned> w[6];
-            int n = 0;
+            std::vector<std::pair<float, unsigned>> w;
             for (int k = 0; k < 4; ++k) {
                 if (!a.weights[k]) continue;
                 const bool rein = joint_of[a.bones[k]] >= 0;
                 if (rein) had += a.weights[k];
-                w[n++] = {a.weights[k] * (rein ? 1 - beyond : 1.f), a.bones[k]};
+                w.push_back({a.weights[k] * (rein ? 1 - beyond : 1.f), a.bones[k]});
             }
-            w[n++] = {had * beyond * left, ends[0]};
-            w[n++] = {had * beyond * (1 - left), ends[1]};
-            std::sort(w, w + n, [](const auto& x, const auto& y) { return x.first > y.first; });
-            float sum = 0;
-            for (int k = 0; k < std::min(n, 4); ++k) sum += w[k].first;
-            int rest = 255;
-            for (int k = 3; k >= 0; --k) {
-                const int weight = !k ? rest : k < n ? static_cast<int>(std::lround(w[k].first / sum * 255)) : 0;
-                a.weights[k] = static_cast<std::uint8_t>(weight);
-                a.bones[k] = static_cast<std::uint16_t>(weight ? w[k].second : 0);
-                rest -= weight;
-            }
+            const float at = std::clamp((s - grip) / link, 0.f, kHalf - 1e-3f), part = at - std::floor(at);
+            const int k = static_cast<int>(at);
+            w.push_back({had * beyond * (1 - part), chain[p.x < 0 ? kLoop - 1 - k : k]});
+            w.push_back({had * beyond * part, chain[p.x < 0 ? kLoop - 2 - k : k + 1]});
+            weigh(a, std::move(w));
         }
         joint_of.resize(figure.bones.size(), -1);
-        joint_of[ends[0]] = 5;
-        joint_of[ends[1]] = 8 + 5;
+        for (int i = 0; i < kLoop; ++i) joint_of[chain[i]] = i > kHalf ? 8 + 5 : 5;
 
         // the strap is bent already: how far it stands off the straight line from joint to joint
         for (int s = 0; s < 2; ++s) for (int i = 0; i <= kJoints; ++i) {
@@ -399,7 +449,42 @@ Rein::Hands Rein::hands_of(const Skeleton& skeleton, const Joints& places) {
     return out;
 }
 
+void Rein::prepare(Figure& horse) {
+    if (std::exchange(ready_, true)) return;
+    const auto& r = *horse.model().rein;
+    const Vec3 root = horse.at();
+    const Quat un = back(horse.look());
+    const XMMATRIX to_root = XMMatrixTranslation(-root.x, -root.y, -root.z) * XMMatrixRotationQuaternion(XMVectorSet(un.x, un.y, un.z, un.w));
+    const auto& all = horse.matrices();
+    bones_.resize(all.size());
+    undo_.resize(all.size());
+    for (const int b : r.under) {
+        const XMMATRIX m = matrix(all[b]) * to_root;
+        XMStoreFloat4x4(&bones_[b], m);
+        XMStoreFloat4x4(&undo_[b], XMMatrixInverse(nullptr, m));
+    }
+    grounds_.clear();
+    for (const auto& b : r.bodies) {
+        const auto it = horse.worn.find(b.choice);
+        if (grounds_.size() < kGrounds && (b.choice.empty() || (it != horse.worn.end() && it->second == b.label))) grounds_.push_back(&b);
+    }
+}
+
+float Rein::deep(Figure& horse, int side, const Vec3& at, Last& last, Vec3& out) {
+    if (!horse.model().rein) return 0;
+    prepare(horse);
+    const Vec3 p = back(horse.look()) * (at - horse.at());
+    float most = 0;
+    for (std::size_t g = 0; g < grounds_.size(); ++g) {
+        Plane plane;
+        const float d = depth_in(*horse.model().rein, grounds_[g]->side[side], 0, side ? -1.f : 1.f, p, bones_, undo_, last[g], plane);
+        if (plane.on && d > most) most = d, out = horse.look() * plane.n;
+    }
+    return most;
+}
+
 void Rein::step(Figure& horse, const Hands& hands, float dt) {
+    ready_ = false;
     const auto* rein = horse.model().rein.get();
     const auto wears = [&](const std::string& choice, const std::string& label) {
         if (choice.empty()) return true;
@@ -412,6 +497,7 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
     const auto& r = *rein;
     if (std::exchange(model_, rein) != rein || std::exchange(strap_, strap) != strap) on_ = false;
     if (!on_) for (auto& s : last_) for (auto& k : s) k.fill(-1);
+    if (!on_) for (auto& k : loop_last_) k.fill(-1);
     horse.again();
 
     // Everything from the root of the horse: there the ground it lies on stands nearly still.
@@ -419,8 +505,6 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
     const Quat look = horse.look(), un = back(look);
     const auto in = [&](const Vec3& p) { return un * (p - root); };
     const auto bone = [&](int node, Vec3& place, Quat& turn) { horse.bone(node, place, turn); place = in(place); turn = un * turn; };
-    const XMMATRIX to_root = XMMatrixTranslation(-root.x, -root.y, -root.z) * XMMatrixRotationQuaternion(XMVectorSet(un.x, un.y, un.z, un.w));
-    thread_local std::vector<XMFLOAT4X4> bones, undo;
     Vec3 seat, unused;
     Quat seat_turn, head;
     bone(r.head, unused, head);
@@ -441,7 +525,69 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
         half[s] = length(strap->middle - strap->grip[s]);
         own_middle += (own[s][5] + own_turn[s][5] * (strap->middle - strap->grip[s])) * .5f;
     }
+    std::array<Vec3, kLoop> own_loop;
+    std::array<Quat, kLoop> own_loop_turn;
+    float loop_link = 0;
+    for (int i = 0; i < kLoop; ++i) {
+        const auto by = [&](int s) { return own[s][5] + own_turn[s][5] * (strap->loop[i] - strap->grip[s]); };
+        const float t = smooth((i - (kHalf - 2.f)) / 4);       // two bones carry it there: over to the other one about the middle
+        own_loop[i] = mix(by(0), by(1), t);
+        own_loop_turn[i] = mix(own_turn[0][5], own_turn[1][5], t);
+        if (i) loop_link += length(strap->loop[i] - strap->loop[i - 1]) / (kLoop - 1);
+    }
+    if (std::max(loose_[0], loose_[1]) > kFall || !on_) {      // the clip knows neither this saddle nor this skin: what lies in them comes out
+        prepare(horse);
+        const bool first = !on_;
+        const float follow = first ? 1 : 1 - std::exp(-15 * dt);
+        for (int s = 0; s < 2; ++s) {
+            auto line = own[s];
+            if (first) push_[s] = {}, own_last_[s].fill(kNowhere);
+            for (int i = 1; i < 6; ++i) line[i] += push_[s][i];
+            for (int round = 0; round < 3; ++round) {
+                for (int i = 0; i < kJoints; ++i) for (int k = i ? 0 : 1; k < kSamples; ++k) {
+                    const float part = part_of(k);
+                    const Vec3 p = mix(line[i], line[i + 1], part) + own_turn[s][i] * strap->off[s][i][k];
+                    for (std::size_t at = 0; at < grounds_.size(); ++at) {
+                        Plane plane;
+                        float deep = depth_in(r, grounds_[at]->side[s], 0, s ? -1.f : 1.f, p, bones_, undo_, own_last_[s][i * kSamples + k][at], plane);
+                        if (i >= 3) {                          // by the withers it is nearer to the top than to the side
+                            Plane up;
+                            const float d = depth_in(r, grounds_[at]->top, 1, 1, p, bones_, undo_, own_last_[s][i * kSamples + k][at], up);
+                            if (up.on && (!plane.on || d < deep)) plane = up, deep = d;
+                        }
+                        if (!plane.on) continue;
+                        const float u = i ? 1 - part : 0, by = std::min(deep, .06f) / std::max(u * u + part * part, .3f);
+                        line[i] += plane.n * (by * u);
+                        line[i + 1] += plane.n * (by * part);
+                    }
+                }
+                for (int i = 0; i < kJoints; ++i) line[i + 1] = line[i] + unit(line[i + 1] - line[i]) * link[s][i];
+            }
+            for (int i = 1; i < 6; ++i) push_[s][i] = mix(push_[s][i], (line[i] - own[s][i]) * .97f, follow), line[i] = own[s][i] + push_[s][i];
+            for (int i = 0; i < kJoints; ++i) own_turn[s][i] = unit(between(own[s][i + 1] - own[s][i], line[i + 1] - line[i]) * own_turn[s][i]);
+            own_turn[s][5] = own_turn[s][4];
+            own[s] = line;
+        }
+        own_middle = {};
+        for (int s = 0; s < 2; ++s) own_middle += (own[s][5] + own_turn[s][5] * (strap->middle - strap->grip[s])) * .5f;
+        if (first) own_loop_last_.fill(kNowhere);
+        for (int i = 0; i < kLoop; ++i) {
+            const float t = smooth((i - (kHalf - 2.f)) / 4), by_end = std::min(i, kLoop - 1 - i) / 2.f;
+            own_loop[i] += mix(push_[0][5], push_[1][5], t);
+            if (first) loop_push_[i] = {};
+            Vec3 p = own_loop[i] + loop_push_[i];
+            for (int round = 0; round < 2; ++round) for (std::size_t at = 0; at < grounds_.size(); ++at) {
+                Plane plane;
+                const float deep = depth_in(r, grounds_[at]->top, 1, 1, p, bones_, undo_, own_loop_last_[i][at], plane);
+                if (plane.on) p += plane.n * std::min(deep, .08f);
+            }
+            loop_push_[i] = mix(loop_push_[i], (p - own_loop[i]) * .97f, follow);
+            own_loop[i] += loop_push_[i] * std::min(by_end, 1.f);
+        }
+    }
     if (!on_ || length(at_[0][0] - own[0][0]) > .5f) {
+        loop_ = loop_was_ = own_loop;
+        loop_turned_ = own_loop_turn;
         for (int s = 0; s < 2; ++s) at_[s] = was_[s] = own[s], turned_[s] = own_turn[s], side_[s] = {}, loose_[s] = 9;
         middle_ = middle_was_ = own_middle;
         root_ = root;
@@ -468,30 +614,30 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
     if (std::min(loose_[0], loose_[1]) > kFall + kSettle) {
         for (int s = 0; s < 2; ++s) at_[s] = was_[s] = own[s], turned_[s] = own_turn[s];
         middle_ = middle_was_ = own_middle;
+        loop_ = loop_was_ = own_loop;
+        loop_turned_ = own_loop_turn;
     } else if (dt > 0) {
-        const auto& all = horse.matrices();
-        bones.resize(all.size());
-        undo.resize(all.size());
-        for (const int b : r.under) {
-            const XMMATRIX m = matrix(all[b]) * to_root;
-            XMStoreFloat4x4(&bones[b], m);
-            XMStoreFloat4x4(&undo[b], XMMatrixInverse(nullptr, m));
-        }
+        prepare(horse);
+        const auto& bones = bones_;
+        const auto& undo = undo_;
+        const auto& grounds = grounds_;
         const Vec3 speed = (root - root_) * (1 / dt);
         Vec3 push = (speed - root_speed_) * (-1 / dt);         // the horse gains speed, the rein stays behind
         if (const float l = length(push); l > 12) push = push * (12 / l);
         root_speed_ = speed;
         const Vec3 pull = un * (Vec3{0, -9.81f, 0} + push);
+        const Vec3 over = un * Vec3{0, 1, 0};
         const float h = dt / kSteps;
         const std::array<Vec3, 6> start[2] = {at_[0], at_[1]};
-        std::vector<const ReinModel::Body*> grounds;
-        for (const auto& b : r.bodies) if (grounds.size() < kGrounds && wears(b.choice, b.label)) grounds.push_back(&b);
         struct Touch { int s, link; float part; Vec3 off; Plane plane; };
         std::vector<Touch> touches;
+        struct Rest { int i; Plane plane; };
+        std::vector<Rest> rests;                               // of the loop
+        const bool both = side_[0].held && side_[1].held;      // then nothing of the arms hangs on the loop
         for (int step = 1; step <= kSteps; ++step) {
             const float t = static_cast<float>(step) / kSteps;
-            const auto swing = [&](Vec3& now, Vec3& was) {     // was: a sub-step ago
-                const Vec3 v = (now - was) * std::exp(-kDamp * h);
+            const auto swing = [&](Vec3& now, Vec3& was, float damp = kDamp) {     // was: a sub-step ago
+                const Vec3 v = (now - was) * std::exp(-damp * h);
                 was = now;
                 now = now + v + pull * (h * h);
             };
@@ -507,7 +653,7 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
             // where it is in something: a plane for each piece of it
             if (step % 2) {                                    // twice a picture is enough
             touches.clear();
-            for (int s = 0; s < 2; ++s) for (int i = 0; i <= kJoints; ++i) for (int k = i ? 0 : 1; k < kSamples; ++k) {   // beside the ring it lies on the cheek
+            for (int s = 0; s < 2; ++s) for (int i = 0; i <= kJoints - both; ++i) for (int k = i ? 0 : 1; k < kSamples; ++k) {   // beside the ring it lies on the cheek
                 const float part = part_of(k);
                 const Vec3 off = turned_[s][i] * strap->off[s][i][k], p = mix(point(s, i), point(s, i + 1), part) + off;
                 for (std::size_t at = 0; at < grounds.size(); ++at) {
@@ -569,20 +715,77 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
             const auto was_of = [&](int s, int i) -> Vec3& { return i < 6 ? was_[s][i] : middle_was_; };
             for (const auto& c : touches) for (int i = c.link; i <= c.link + 1; ++i) was_of(c.s, i) = mix(was_of(c.s, i), point(c.s, i), rub * .5f);
             for (int s = 0; s < 2; ++s) for (int i = 1; i < 7; ++i) {   // a point that was pushed does not fly off
-                const Vec3 v = point(s, i) - was_of(s, i);
-                if (const float l = length(v); l > 6 * h) was_of(s, i) = point(s, i) - v * (6 * h / l);
+                Vec3 v = point(s, i) - was_of(s, i);           // nor does it leap when the strap goes tight: leather and hands give way
+                if (const float up = dot(v, over); up > kLeap * h) v = v - over * (up - kLeap * h);
+                if (const float l = length(v); l > kFast * h) v = v * (kFast * h / l);
+                was_of(s, i) = point(s, i) - v;
             }
             for (int s = 0; s < 2; ++s) for (int i = 0; i <= kJoints; ++i) {
                 const Vec3 rest = (i + 1 < kJoints ? r.rest[s][i + 1] : i + 1 == kJoints ? strap->grip[s] : strap->middle) - (i < kJoints ? r.rest[s][i] : strap->grip[s]);
                 const Quat base = mix(head, seat_turn, i / 5.f);
                 turned_[s][i] = unit(between(base * rest, point(s, i + 1) - at_[s][i]) * base);
             }
+
+            // the loop between the hands: a chain that hangs, bends softly and lies on what is under it
+            for (int i = 1; i + 1 < kLoop; ++i) swing(loop_[i], loop_was_[i], kLoopDamp);
+            loop_[0] = at_[0][5];
+            loop_[kLoop - 1] = at_[1][5];
+            if (step % 2) {
+                rests.clear();
+                for (int i = 1; i + 1 < kLoop; ++i) {
+                    for (std::size_t at = 0; at < grounds.size(); ++at) {
+                        Plane plane;
+                        depth_in(r, grounds[at]->top, 1, 1, loop_[i], bones, undo, loop_last_[i][at], plane, &between_hands);
+                        if (plane.on) rests.push_back({i, plane});
+                    }
+                    if (hands.ridden) for (const auto& l : leg) {
+                        const Vec3 d = l[1] - l[0], c = l[0] + d * std::clamp(dot(loop_[i] - l[0], d) / std::max(dot(d, d), 1e-6f), 0.f, 1.f), n = unit(loop_[i] - c);
+                        if (length(loop_[i] - c) < kLeg) rests.push_back({i, {n, dot(n, c) + kLeg, true}});
+                    }
+                }
+            }
+            const auto apart = [&](int i, int k, float want, bool least, float share) {
+                Vec3 &a = loop_[i], &b = loop_[k];
+                const float l = length(b - a), wa = i ? 1.f : 0.f, wb = k + 1 < kLoop ? 1.f : 0.f;
+                if (l < 1e-6f || wa + wb <= 0 || (least && l >= want)) return;
+                const Vec3 by = (b - a) * ((l - want) / l / (wa + wb) * share);
+                a = a + by * wa;
+                b = b - by * wb;
+            };
+            for (int round = 0; round < kRounds; ++round) {
+                for (int i = 0; i + 2 < kLoop; ++i) apart(i, i + 2, 2 * loop_link * kStiff, true, .5f);
+                for (int i = 1; i + 1 < kLoop; ++i) loop_[i].y = std::min(loop_[i].y, std::max(loop_[0].y, loop_[kLoop - 1].y) + kAbove);
+                for (const auto& c : rests) if (const float miss = c.plane.d - dot(c.plane.n, loop_[c.i]); miss > 0) loop_[c.i] += c.plane.n * std::min(miss, kPush);
+                for (int i = 0; i + 1 < kLoop; ++i) apart(i, i + 1, loop_link, false, 1);
+                for (int i = kLoop - 2; i >= 0; --i) apart(i, i + 1, loop_link, false, 1);
+            }
+            for (const auto& c : rests) loop_was_[c.i] = mix(loop_was_[c.i], loop_[c.i], rub);
+            for (int i = 1; i + 1 < kLoop; ++i) {
+                const Vec3 v = loop_[i] - loop_was_[i];
+                if (const float l = length(v); l > 6 * h) loop_was_[i] = loop_[i] - v * (6 * h / l);
+            }
         }
     }
     root_ = root;
+    auto round = loop_;
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto was = round;
+        for (int i = 1; i + 1 < kLoop; ++i) round[i] = was[i] * .5f + (was[i - 1] + was[i + 1]) * .25f;
+    }
+    for (int i = 0; i < kLoop && std::min(loose_[0], loose_[1]) <= kFall + kSettle; ++i) {   // it goes on out of the fist and bends from point to point
+        const int a = std::max(i - 1, 0), b = std::min(i + 1, kLoop - 1);
+        const Vec3 rest = strap->loop[b] - strap->loop[a];
+        Vec3 way = round[b] - round[a];
+        if (i == 0 || i == kLoop - 1) {
+            const Vec3 on = unit(i ? at_[1][4] - at_[1][5] : at_[0][5] - at_[0][4]) + unit(way);
+            if (length(on) > .5f) way = on;
+        }
+        loop_turned_[i] = unit(between(seat_turn * rest, way) * seat_turn);
+    }
 
+    float over_[2];
     for (int s = 0; s < 2; ++s) {
-        const float over = side_[s].held ? 0 : smooth((loose_[s] - kFall) / kSettle);   // into the clip of the horse
+        const float over = over_[s] = side_[s].held ? 0 : smooth((loose_[s] - kFall) / kSettle);   // into the clip of the horse
         auto place = at_[s];
         auto turn = turned_[s];
         for (int i = 0; i < 6; ++i) place[i] = mix(place[i], own[s][i], over), turn[i] = mix(turn[i], own_turn[s][i], over);
@@ -590,8 +793,13 @@ void Rein::step(Figure& horse, const Hands& hands, float dt) {
         side_[s].short_by = side_[s].hold >= 1 && dt > 0 ? length(place[5] - palm[s]) : 0;
         for (int i = 0; i < 6; ++i) {
             shown_[s][i] = root + look * place[i];
-            horse.lay(i < kJoints ? r.bone[s][i] : r.end[s], shown_[s][i], look * turn[i]);
+            if (i < kJoints) horse.lay(r.bone[s][i], shown_[s][i], look * turn[i]);
         }
+    }
+    for (int i = 0; i < kLoop; ++i) {
+        const float over = i == kHalf ? std::max(over_[0], over_[1]) : over_[i > kHalf];
+        loop_shown_[i] = !i ? shown_[0][5] : i + 1 == kLoop ? shown_[1][5] : root + look * mix(round[i], own_loop[i], over);
+        horse.lay(r.loop[i], loop_shown_[i], look * mix(loop_turned_[i], own_loop_turn[i], over));
     }
 }
 

@@ -9,6 +9,7 @@
 namespace catalog {
 
 struct ReinModel;   // rein.hpp
+struct HangModel;   // hang.hpp
 struct FigureModel {   // what moves; shared by the game and whoever shows it
     struct Note {      // of a clip, from the .json
         bool loop = false;
@@ -23,6 +24,7 @@ struct FigureModel {   // what moves; shared by the game and whoever shows it
     std::vector<Note> notes;           // of each clip
     std::vector<Bone> bones;           // the vertices count from here
     std::shared_ptr<const ReinModel> rein;   // nullptr: it has none
+    std::shared_ptr<const HangModel> hang;   // the same
     int clip(const std::string& name) const;   // -1: there is none
     int node(const std::string& name) const;
 };

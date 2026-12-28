@@ -1,6 +1,6 @@
 // The rein of a ridden figure: held it is in the hand and keeps its length, too short it is let go and not drawn out, let go it hangs as the clip has it.
 // rein_tests <figure.glb>; without the file there is nothing to test (77: skipped).
-#include "rein.hpp"
+#include "hang.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -74,8 +74,29 @@ int main(int argc, char** argv) try {
         hands.ridden = false;
         run(2, 0, false);
         const Vec3 shown = node_at(horse, "rein_l_04");
+        for (int k = 0; k < 2; ++k) for (int i = 1; i < 6; ++i) {   // back in the clip, but on the horse and on what it wears
+            Rein::Last last;
+            last.fill(-1);
+            Vec3 out;
+            CHECK(rein.deep(horse, k, rein.line(k)[i], last, out) < .02f);
+        }
+        if (const auto& hung = got.model->hang) for (const auto& set : hung->sets) if (set.choice == strap.choice && set.label == strap.label) {
+            Hang hang;                                     // what hangs from it: down, and asleep when nothing moves
+            hang.step(horse, rein, 1 / 60.f);
+            CHECK(hang.awake() == int(set.swings.size()));
+            for (int i = 0; i < 360; ++i) hang.step(horse, rein, 1 / 60.f);
+            CHECK(hang.awake() == 0);
+            int up = 0;
+            for (const auto& w : set.swings) {
+                Vec3 p;
+                Quat q;
+                horse.bone(w.node, p, q);
+                up += (q * (w.tip - w.pivot)).y > 0;
+            }
+            CHECK(up == 0);
+        }
         horse.again();
-        CHECK(length(node_at(horse, "rein_l_04") - shown) < .002f);   // back in the clip
+        CHECK(length(node_at(horse, "rein_l_04") - shown) < .15f);
     }
     std::puts(failed ? "FAILED" : "ok");
     return failed != 0;
