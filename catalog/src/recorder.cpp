@@ -210,6 +210,12 @@ void Recorder::picture(gpu::Texture* shown, double at) {
     free->state = Place::Card;
 }
 
+bool Recorder::room() {
+    take(false);
+    const std::lock_guard hold(lock_);
+    return std::any_of(places_.begin(), places_.end(), [](const Place& p) { return p.state == Place::Free; });
+}
+
 void Recorder::take(bool wait) {   // what the card is done with goes to the thread, in its order; what the thread is done with is free again
     for (;;) {
         Place* next = nullptr;

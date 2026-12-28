@@ -95,6 +95,7 @@ void test_film(const fs::path& work) {
             if (i > 60 && i < 72) continue;   // a fifth of a second is lost
             const double t = i / 60. + (i % 7 == 3 ? -.003 : 0);
             const float grey = grey_at(t);
+            for (int k = 0; k < 4000 && !film.room(); ++k) Sleep(1);   // on a busy computer the thread is late, and then the program leaves pictures out: that is not what is looked at here
             r.context()->clear(paint, {grey, grey * .5f, .1f, 1});
             film.picture(shown, 100 + t);
             r.context()->flush();

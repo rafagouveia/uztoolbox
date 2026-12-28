@@ -26,6 +26,7 @@ public:
     Recorder& operator=(const Recorder&) = delete;
 
     void picture(gpu::Texture* shown, double at);   // RGBA8, as large as the film; at: seconds, of any clock. More than a film needs are left out; where one is missing the one before it stays
+    bool room();                                    // a picture that comes now is not left out because the thread is late
     void stop(double at);                           // the film ends there: what is on its way is still taken
     void poll();                                    // after stop(), until ended()
     bool ended();                                   // and the file is there, or error() says why not
