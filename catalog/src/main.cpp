@@ -88,7 +88,7 @@ Arguments parse() {
 }
 
 std::filesystem::path find_root(const Arguments& a) {
-    const auto good = [](const std::filesystem::path& p) { std::error_code none; return std::filesystem::exists(p / "Pipeline/panel/portal.py", none); };
+    const auto good = [](const std::filesystem::path& p) { std::error_code none; return std::filesystem::exists(p / "Pipeline/panel/portal.py", none) || std::filesystem::exists(p / "Pipeline/panel/cache/catalog.json", none); };   // the second alone: a folder that a package was imported into
     if (a.has("root")) {
         const auto root = std::filesystem::absolute(wide(a.get("root")));
         if (!good(root)) throw std::runtime_error("--root is not the project folder");

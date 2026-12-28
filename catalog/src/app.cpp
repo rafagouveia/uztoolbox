@@ -1145,8 +1145,8 @@ void App::run_helpers() {
     if (!lister_.running()) {
         if (refresh_at_ && now >= refresh_at_) {
             refresh_at_ = 0;
-            listing_ = lister_.start(L"python \"" + (root_ / "Pipeline/panel/portal.py").wstring() + L"\" --index", root_, cache_ / "catalog.log");
-            if (!listing_) status_ = "Python was not found: the list is the one of the last run.";
+            if (std::error_code none; !std::filesystem::exists(root_ / "Pipeline/panel/portal.py", none)) listing_ = false;   // creatures that came in packages alone: their entries came with them
+            else if (listing_ = lister_.start(L"python \"" + (root_ / "Pipeline/panel/portal.py").wstring() + L"\" --index", root_, cache_ / "catalog.log"); !listing_) status_ = "Python was not found: the list is the one of the last run.";
         } else if (pictures_due_) look_for_pictures();   // also while files are written for hours and a new list is always due
     }
     if (const auto code = composer_.finished()) scene_kept(*code);
