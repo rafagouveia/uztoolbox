@@ -2,7 +2,7 @@
 // camera, when to look for another pose); here is what it calls. A script that is saved takes over at once; one that cannot be read leaves the last good one at work.
 #pragma once
 #include "blockout.hpp"
-#include "figure.hpp"
+#include "rein.hpp"
 #include "motion.hpp"
 
 #include <array>
@@ -51,10 +51,11 @@ public:
     void read_instead(const std::filesystem::path& asked, const std::filesystem::path& file);   // of data(); empty: as asked. Another one starts the scripts again
     void set_figure(std::shared_ptr<const FigureModel> model);      // here it is, or a new version of it
     std::map<std::string, Figure>& figures() { return figures_; }
+    const Rein& rein(const std::string& figure) { return reins_[figure]; }
+    const Joints& places() const { return places_; }
     void tick(const Input& input, float seconds);      // one picture further; a long one in parts
 
     const std::string& error() const { return error_; }
-    const Joints& places() const { return places_; }
     const Turned& turns() const { return turns_; }
     const Eye& eye() const { return eye_; }
     const Blockout& world() const { return world_; }
@@ -114,6 +115,8 @@ private:
     struct Left { Vec3 at; float look = 0; std::vector<double> more; };
     std::map<std::string, Left> left_;         // by ground: where the player stood when it was left. A figure stays where it is
     struct Ride { Figure* figure = nullptr; int clip = 0, node = 0; float at = 0, hold = 1; } ride_;   // said anew in every picture
+    std::map<std::string, Rein> reins_;        // of each figure
+    void hold_reins(const Figure* ridden, float dt);
     struct Seat { int clip = -1; float at = 0; Vec3 was, speed, off, off_speed; Quat had; Vec3 turn, turn_speed, spin; } seat_;   // the saddle of the clip, and what is left of the one before
     bool stopped_ = false;                     // by a mistake while it ran, until it is saved again
     double lua_ms_ = 0;

@@ -824,6 +824,13 @@ void Game::set_figure(std::shared_ptr<const FigureModel> model) {
     load(false);   // the scripts asked for it, and went on without
 }
 
+void Game::hold_reins(const Figure* ridden, float dt) {
+    for (auto& [name, figure] : figures_) {
+        if (!figure.model().rein) continue;
+        reins_[name].step(figure, &figure == ridden ? Rein::hands_of(*skeleton_, places_) : Rein::Hands{}, dt);
+    }
+}
+
 void Game::place_body(float dt) {
     if (moved_far_ || !feet_on_) { feet_.forget(); moved_far_ = false; }
     if (!animator_->playing()) animator_->play(0, 2, true, 0, .1f);
@@ -875,8 +882,11 @@ void Game::place_body(float dt) {
         const Vec3 to = mix(was, is, ride_.hold);
         for (auto& p : places_) p = to + turn * (p - was);
         for (auto& q : turns_) q = turn * q;
-        ride_.figure = nullptr;
-    } else seat_.clip = -1;
+        hold_reins(std::exchange(ride_.figure, nullptr), dt);
+    } else {
+        seat_.clip = -1;
+        hold_reins(nullptr, dt);
+    }
     if (!feet_on_) return;
     const bool carries[] = {animator_->carries(0), animator_->carries(1)};
     feet_.set(*skeleton_, [&](float x, float z, float from) { Feet::Ground g; g.height = world_.ground(x, z, from, &g.normal); return g; }, at_.y, carries, dt, places_, turns_);

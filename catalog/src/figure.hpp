@@ -8,6 +8,7 @@
 
 namespace catalog {
 
+struct ReinModel;   // rein.hpp
 struct FigureModel {   // what moves; shared by the game and whoever shows it
     struct Note {      // of a clip, from the .json
         bool loop = false;
@@ -21,6 +22,7 @@ struct FigureModel {   // what moves; shared by the game and whoever shows it
     Model model;                       // nodes, clips and keys; its mesh and its pictures are in FigureMesh
     std::vector<Note> notes;           // of each clip
     std::vector<Bone> bones;           // the vertices count from here
+    std::shared_ptr<const ReinModel> rein;   // nullptr: it has none
     int clip(const std::string& name) const;   // -1: there is none
     int node(const std::string& name) const;
 };
@@ -55,6 +57,8 @@ public:
     float seconds() const { return model_->notes[clip_].seconds; }
     bool passed(const std::string& mark) const;               // by the last step
     void bone(int node, Vec3& place, Quat& turn);             // in the world, as it is shown
+    void again() { stale_ = true; }                           // as the clip has it, without what was laid
+    void lay(int node, const Vec3& place, const Quat& turn);  // this bone stands there, in the world, until the next step; its children are not moved
     void bone_of(int clip, float at, int node, Vec3& place, Quat& turn) const;   // from its root, as that clip has it
     const std::vector<Matrix34>& matrices() { compose(); return matrices_; }
     std::map<std::string, std::string> worn;                  // what is on it now, by the name of the choice ("saddle"); told by who dresses it
@@ -63,6 +67,7 @@ private:
     void read();                                              // the clip as it is now, and a sixtieth of a second earlier
     template <class Change> void lead_on(Change&& change);
     void compose();
+    void pose_skin(std::size_t bone);
     std::shared_ptr<const FigureModel> model_;
     int clip_ = 0, mixed_ = -1;
     float weight_ = 0, time_ = 0, from_ = 0, to_ = 0, blend_ = .1f;

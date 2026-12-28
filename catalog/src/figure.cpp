@@ -1,4 +1,5 @@
 #include "figure.hpp"
+#include "rein.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -92,6 +93,7 @@ FigureFile load_figure(const std::filesystem::path& glb) {
         }
         mesh.parts.push_back(part);
     }
+    f.rein = rein_of(f, mesh);
     mesh.images = std::move(m.images);
     m.images.clear(); m.vertices = {}; m.indices = {};
 
@@ -237,13 +239,22 @@ void Figure::compose() {
         turns_[i] = (parent >= 0 ? turns_[parent] : look_) * r;
     }
     matrices_.resize(model_->bones.size());
-    for (std::size_t i = 0; i < matrices_.size(); ++i) {
-        const auto& b = model_->bones[i];
-        XMFLOAT3X4 rows;
-        XMStoreFloat3x4(&rows, XMLoadFloat4x4(&b.inverse_bind) * XMLoadFloat4x4(&world_[b.node]));
-        static_assert(sizeof rows == sizeof(Matrix34));
-        std::copy_n(&rows.m[0][0], 12, &matrices_[i].m[0][0]);
-    }
+    for (std::size_t i = 0; i < matrices_.size(); ++i) pose_skin(i);
+}
+
+void Figure::pose_skin(std::size_t i) {
+    const auto& b = model_->bones[i];
+    XMFLOAT3X4 rows;
+    XMStoreFloat3x4(&rows, XMLoadFloat4x4(&b.inverse_bind) * XMLoadFloat4x4(&world_[b.node]));
+    static_assert(sizeof rows == sizeof(Matrix34));
+    std::copy_n(&rows.m[0][0], 12, &matrices_[i].m[0][0]);
+}
+
+void Figure::lay(int node, const Vec3& place, const Quat& turn) {
+    compose();
+    XMStoreFloat4x4(&world_[node], XMMatrixRotationQuaternion(XMVectorSet(turn.x, turn.y, turn.z, turn.w)) * XMMatrixTranslation(place.x, place.y, place.z));
+    turns_[node] = turn;
+    for (std::size_t i = 0; i < matrices_.size(); ++i) if (model_->bones[i].node == node) pose_skin(i);
 }
 
 void Figure::bone(int node, Vec3& place, Quat& turn) {

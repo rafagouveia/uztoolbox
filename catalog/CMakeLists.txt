@@ -76,7 +76,7 @@ set(MESHOPT ../third_party/meshoptimizer)
 add_custom_target(catalog_version COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated/version.h" -P "${CMAKE_CURRENT_SOURCE_DIR}/version.cmake"
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h" VERBATIM)
 add_library(catalog_core STATIC src/rhi/dx11/device.cpp src/rhi/dx12/device.cpp src/gpu.cpp src/fall.cpp src/library.cpp src/now.cpp src/model.cpp src/cloth.cpp src/picture.cpp src/renderer.cpp src/renderer_day.cpp src/renderer_studio.cpp src/renderer_photo.cpp src/sound.cpp src/stage.cpp src/live.cpp src/stage_light.cpp
-    src/recorder.cpp src/vfx.cpp src/arena.cpp src/bench.cpp src/blockout.cpp src/figure.cpp src/motion.cpp src/play.cpp
+    src/recorder.cpp src/vfx.cpp src/arena.cpp src/bench.cpp src/blockout.cpp src/figure.cpp src/rein.cpp src/motion.cpp src/play.cpp
     ${MESHOPT}/allocator.cpp ${MESHOPT}/simplifier.cpp ${SHADER_HEADERS})
 target_include_directories(catalog_core PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(catalog_core SYSTEM PUBLIC ../third_party PRIVATE ${MESHOPT})
@@ -105,6 +105,14 @@ if(BUILD_TESTING)
     add_executable(catalog_tests tests/catalog_tests.cpp)
     target_link_libraries(catalog_tests PRIVATE catalog_app)
     target_compile_options(catalog_tests PRIVATE /W4 /permissive- /utf-8)
+    add_executable(rein_probe EXCLUDE_FROM_ALL tests/rein_probe.cpp)   # the riding ground without a window, for whoever changes a rein or the clips
+    target_link_libraries(rein_probe PRIVATE catalog_core)
+    target_compile_options(rein_probe PRIVATE /W4 /permissive- /utf-8)
+    add_executable(rein_tests tests/rein_tests.cpp)
+    target_link_libraries(rein_tests PRIVATE catalog_core)
+    target_compile_options(rein_tests PRIVATE /W4 /permissive- /utf-8)
+    add_test(NAME rein_tests COMMAND rein_tests "${CMAKE_CURRENT_SOURCE_DIR}/../../Races/Animations/Play/horse.glb")
+    set_tests_properties(rein_tests PROPERTIES SKIP_RETURN_CODE 77)
     foreach(backend d3d11 d3d12)
         add_test(NAME catalog_tests_${backend} COMMAND catalog_tests "${CMAKE_CURRENT_BINARY_DIR}/test-work-${backend}" --backend ${backend})
     endforeach()
