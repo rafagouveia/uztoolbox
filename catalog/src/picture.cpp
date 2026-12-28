@@ -20,12 +20,14 @@ void check(HRESULT hr, const char* what) {
 IWICImagingFactory* factory() {   // free-threaded; every calling thread joins the multithreaded apartment first
     thread_local const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     (void)apartment;
-    static const ComPtr<IWICImagingFactory> shared = [] {
+    static IWICImagingFactory* const shared = [] {
+        CO_MTA_USAGE_COOKIE kept;                            // when the last thread of the apartment ends, Windows unloads the component under us
+        check(CoIncrementMTAUsage(&kept), "no imaging component");
         ComPtr<IWICImagingFactory> made;
         check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&made)), "no imaging component");
-        return made;
+        return made.Detach();                                // for as long as the program runs: at its end the component may be gone already
     }();
-    return shared.Get();
+    return shared;
 }
 
 Picture decode(IWICBitmapDecoder* decoder, int side, Cut cut) {
