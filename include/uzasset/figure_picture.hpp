@@ -41,6 +41,9 @@ struct FigureCamera {
     double shift_x{}, shift_y{};  // of the picture, in parts of the side `fit`; to the right and up
     std::uint32_t pixels_x{700}, pixels_y{700};
     double near_plane{0.01}, far_plane{0};  // metres along the view; far 0: none
+    // studio: three lamps and a soft sky; rake: one low lamp from the side and a dark sky, for the form of a surface; flat: the same light from every
+    // side, no lamp, nothing mirrored; unlit: the colour alone, as the map has it.
+    enum class Light { studio, rake, flat, unlit } light{Light::studio};
     std::optional<fbx::Double3> key;  // toward the key lamp, in the world; none: over the left shoulder of the camera
     FigurePose pose;
 };
@@ -50,6 +53,7 @@ struct FigureOptions {
     bool directx{};      // green of the normal maps runs down
     std::uint32_t samples{2};  // per pixel and axis
     std::uint32_t dome{48};    // directions of the soft light, each with its own shadow
+    bool round{};              // the shadows of the light from every side are worked out too: a camera with Light::flat needs them
     unsigned threads{4};
     std::array<std::uint8_t, 3> ground{46, 46, 46};
 };

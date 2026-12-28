@@ -25,6 +25,7 @@ and `cameras` (JSON); writes `<camera>.png` for every camera.
 | `shift` | the picture moved over the sensor, parts of the fitted side |
 | `size` | pixels; else `--size` for both sides |
 | `near`, `far`, `key` | what is cut before and behind; the direction the main light comes from |
+| `light` | `studio` (default): three lamps and a soft sky; `rake`: one low lamp from the left and a dark sky, shows bumps and dents; `flat`: the same white light from every side, no lamp, nothing mirrored; `unlit`: the colour alone, as the map has it. The last two take no `key` |
 | `clip`, `frame` | a frame of a clip of the document |
 | `pose` | the place of a bone in its parent, over that frame or the rest: `translation`, `rotation` (x, y, z, w) |
 

@@ -143,6 +143,12 @@ FigureCamera read_camera(const std::string& name, const Ordered& v, double reach
     }
     c.near_plane = r.number("near", c.parallel ? -1e9 : .01), c.far_plane = r.number("far", 0);
     if (!c.parallel && c.near_plane <= 0) r.refuse("near", "must be above 0 for a camera with a lens");
+    const std::string light = r.text("light", "studio");
+    if (light == "rake") c.light = FigureCamera::Light::rake;
+    else if (light == "flat") c.light = FigureCamera::Light::flat;
+    else if (light == "unlit") c.light = FigureCamera::Light::unlit;
+    else if (light != "studio") r.refuse("light", "must be studio, rake, flat or unlit");
+    if (r.has("key") && (light == "flat" || light == "unlit")) r.refuse("key", "does not go with a light that has no lamp");
     if (r.has("key")) c.key = unit(r.numbers<3>("key"), "camera " + name + ": key");
     c.pose.clip = r.text("clip", "");
     const double frame = r.number("frame", 0);
@@ -208,6 +214,8 @@ Result run_picture(const Json& p, const std::map<std::string, fs::path>& sources
     options.threads = p.at("threads").get<unsigned>();
     options.ground.fill(p.at("ground").get<std::uint8_t>());
     const bool cut_out = p.at("cut_out").get<bool>();
+
+    for (const FigureCamera& c : cameras) options.round = options.round || c.light == FigureCamera::Light::flat;
 
     // Cameras with one pose share the shadows of the soft light.
     std::vector<std::vector<fbx::Mat4>> bones;
@@ -537,7 +545,7 @@ Family surface_work_family() {
                integer_parameter("threads", "--threads", 1, 64, 4, "Threads; the pictures do not depend on them")},
               notes, true,
               "Pictures of a figure at rest, in a frame of a clip or in a given pose, from cameras with a lens or parallel ones, in clay or painted: one PNG for each camera, on the processor and without a window. "
-              "cameras: JSON, for each name a camera (docs/geometry.md) or a view as in geometry.clay. A camera that sees nothing is a defect (exit code 2)",
+              "cameras: JSON, for each name a camera (docs/geometry.md) or a view as in geometry.clay; its light is studio, rake (one low lamp), flat (the same from every side) or unlit (the colour alone). A camera that sees nothing is a defect (exit code 2)",
               {"uzsource", "json"}},
              {"geometry.lay_on", 1, {"input", "target", "how"}, {}, notes, true,
               "Lays one mesh on another: to the nearest place, along the normals or along an axis; on it, only out of it or above it, at a distance, as far as a region and a limit let it. "

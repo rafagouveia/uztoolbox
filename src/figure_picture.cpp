@@ -338,8 +338,8 @@ struct FigureScene::State {
     std::map<std::string, std::unique_ptr<Map>> maps;
     D3 middle{};
     double radius{};
-    std::vector<Shadow> dome;
-    std::vector<D3> dome_way;
+    std::vector<Shadow> dome, round;
+    std::vector<D3> dome_way, round_way;
 
     Shadow shadow(const D3& toward, int side) const {
         Shadow s;
@@ -444,6 +444,12 @@ FigureScene::FigureScene(fbx::Scene scene, const std::filesystem::path& folder, 
         st.dome.push_back(st.shadow(st.dome_way.back(), 768));
     }
     on_threads(st.dome.size(), options.threads, [&](std::size_t i) { raster(st.dome[i].view, st.triangles, st.surfaces, 0, st.dome[i].view.h, st.dome[i].depth, nullptr); });
+    for (std::uint32_t i = 0; options.round && i < options.dome * 2; ++i) {  // evenly over the whole ball
+        const double z = 1 - (i + .5) / options.dome, a = i * std::numbers::pi * (3 - std::sqrt(5.0)), r = std::sqrt(std::max(1 - z * z, 0.0));
+        st.round_way.push_back({r * std::cos(a), r * std::sin(a), z});
+        st.round.push_back(st.shadow(st.round_way.back(), 768));
+    }
+    on_threads(st.round.size(), options.threads, [&](std::size_t i) { raster(st.round[i].view, st.triangles, st.surfaces, 0, st.round[i].view.h, st.round[i].depth, nullptr); });
 }
 
 FigureImage FigureScene::draw(const FigureCamera& c) const {
@@ -462,15 +468,19 @@ FigureImage FigureScene::draw(const FigureCamera& c) const {
                [&](std::size_t i) { raster(view, st.triangles, st.surfaces, static_cast<int>(i) * band, std::min(static_cast<int>(i + 1) * band, view.h), depth, &face); });
 
     const auto lamp = [&](double x, double y, double z) { return unit(c.right * x + c.up * y + c.back * z); };
-    const D3 key = c.key ? unit(*c.key) : lamp(-.6, .7, .65), fill = lamp(.85, .05, .5), rim = lamp(.45, .55, -.75);
+    const bool rake = c.light == FigureCamera::Light::rake, unlit = c.light == FigureCamera::Light::unlit, even = unlit || c.light == FigureCamera::Light::flat;
+    const D3 key = c.key ? unit(*c.key) : rake ? lamp(-1, .38, .22) : lamp(-.6, .7, .65), fill = lamp(.85, .05, .5), rim = lamp(.45, .55, -.75);
     Shadow dark = st.shadow(key, 2048);
-    on_threads(static_cast<std::size_t>(2048 / band), o.threads, [&](std::size_t i) { raster(dark.view, st.triangles, st.surfaces, static_cast<int>(i) * band, static_cast<int>(i + 1) * band, dark.depth, nullptr); });
+    if (!even) on_threads(static_cast<std::size_t>(2048 / band), o.threads, [&](std::size_t i) { raster(dark.view, st.triangles, st.surfaces, static_cast<int>(i) * band, static_cast<int>(i + 1) * band, dark.depth, nullptr); });
 
     struct Lamp {
         D3 way;
         double strength, wide;  // the breadth of what it mirrors in, as the cosine width
     };
-    const Lamp lamps[3] = {{key, 2.6, .05}, {fill, .55, .12}, {rim, .9, .05}};
+    const Lamp lamps[3] = {{key, rake ? 3.2 : 2.6, .05}, {fill, rake ? 0 : .55, .12}, {rim, rake ? 0 : .9, .05}};
+    const double air = rake ? .07 : .62;
+    const std::vector<Shadow>& dome = even ? st.round : st.dome;
+    const std::vector<D3>& dome_way = even ? st.round_way : st.dome_way;
     const auto sky = [](double z) { return z > 0 ? .55 + .45 * z : .55 * std::pow(1 + z, 2.0) + .10; };
 
     FigureImage image{c.pixels_x, c.pixels_y, std::vector<std::uint8_t>(static_cast<std::size_t>(c.pixels_x) * c.pixels_y * 4), 0, {c.pixels_x, c.pixels_y, 0, 0}};
@@ -517,27 +527,36 @@ FigureImage FigureScene::draw(const FigureCamera& c) const {
                     const auto m = look.emissive->at(uv[0], uv[1], part);
                     for (int k = 0; k < 3; ++k) glow[k] *= linear(m[k]);
                 }
+                if (unlit) {
+                    for (int k = 0; k < 3; ++k) sum[k] += screen(std::clamp(color[k], 0.0, 1.0)) * 255;
+                    continue;
+                }
                 rough = std::clamp(rough, .06, 1.0);
 
                 const D3 lifted = p + flat * (1.5 * dark.texel);
-                double open[3] = {dot(flat, key) > 0 ? dark.soft(lifted) : 0.0, 1, 1};
+                double open[3] = {!even && dot(flat, key) > 0 ? dark.soft(lifted) : 0.0, 1, 1};
                 double soft = 0, whole = 0, seen = 0;
-                for (std::size_t d = 0; d < st.dome.size(); ++d) {
-                    const double facing = dot(normal, st.dome_way[d]);
+                for (std::size_t d = 0; d < dome.size(); ++d) {
+                    const double facing = dot(normal, dome_way[d]);
                     if (facing <= 0) continue;
-                    const double weight = facing * sky(st.dome_way[d][2]);
+                    const double weight = facing * sky(dome_way[d][2]);
                     whole += facing;
-                    if (dot(flat, st.dome_way[d]) > 0 && st.dome[d].lit(p + flat * (1.5 * st.dome[d].texel))) soft += weight, seen += facing;
+                    if (dot(flat, dome_way[d]) > 0 && dome[d].lit(p + flat * (1.5 * dome[d].texel))) soft += weight, seen += facing;
                 }
                 if (whole > 0) soft /= whole, seen /= whole;
                 else soft = sky(normal[2]), seen = 1;
                 open[1] = open[2] = std::min(1.0, seen * 1.3);
 
-                double light = .62 * soft * hollow;
+                if (even) {
+                    for (int k = 0; k < 3; ++k) sum[k] += screen(std::clamp(color[k] * seen * hollow + glow[k], 0.0, 1.0)) * 255;
+                    continue;
+                }
+
+                double light = air * soft * hollow;
                 const double facing = std::clamp(dot(normal, eye), .02, 1.0);
                 const D3 mirror = unit(normal * (2 * facing) - eye);
                 const double spread = rough * rough;
-                double shine = .62 * sky(mirror[2]) * seen * hollow;
+                double shine = air * sky(mirror[2]) * seen * hollow;
                 for (int k = 0; k < 3; ++k) {
                     const double in = std::max(dot(normal, lamps[k].way), 0.0);
                     light += lamps[k].strength / std::numbers::pi * in * open[k];

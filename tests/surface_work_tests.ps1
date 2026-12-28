@@ -79,9 +79,19 @@ try {
     $grey = Pixel 'd/rest.png' 130 70
     Check ([Math]::Abs($grey.R - $grey.G) -lt 20 -and (Pixel 'd/rest.png' 10 10).R -eq 46) "clay has no colour, and a ground: $grey"
 
+    # The light of a camera: the bare colour, the same light from every side, and one lamp low from the left.
+    $views = (@('studio', 'rake', 'flat', 'unlit') | ForEach-Object { "`"$_`": {$view, `"light`": `"$_`"}" }) -join ', '
+    Check ((Picture 'g' $bar "{$views}" @('--painted', '--cut-out')) -eq 0) "the lights run: $said"
+    Check ((Hash 'g/studio.png') -eq (Hash 'c/rest.png')) 'studio is the light without a word'
+    foreach ($even in 'flat', 'unlit') { $at = Pixel "g/$even.png" 130 70; Check ($at.R -eq 255 -and $at.G -eq 0) "$even has the bare colour where nothing stands before it: $at" }
+    $views = (@('rake', 'flat', 'unlit') | ForEach-Object { "`"$_`": {`"azimuth`": 0, `"elevation`": 90, `"target`": [0.5, 0.5, 0.5], `"width`": 2.4, `"size`": [240, 240], `"light`": `"$_`"}" }) -join ', '
+    Check ((Picture 'h' $boxes "{$views}" @('--cut-out')) -eq 0) "the lights over two boxes run: $said"
+    $lit = @{}; foreach ($name in 'rake', 'flat', 'unlit') { $lit[$name] = (Pixel "h/$name.png" 120 120).R }
+    Check ($lit.unlit -ge $lit.flat -and $lit.flat -gt $lit.rake) "a level face is darkest under a low lamp: $($lit.unlit) $($lit.flat) $($lit.rake)"
+
     Check ((Picture 'e' $boxes '{"away": {"eye": [0, -2, 0], "target": [0, -4, 0], "lens": 50}}' @()) -eq 2) 'a camera that sees nothing is a defect'
     foreach ($bad in @(@('{"a": {"azimuth": 0, "target": [0, 0, 0]}}', 'width|lens'), @("{`"a`": {$view, `"clip`": `"jump`"}}", 'jump'), @("{`"a`": {$view, `"clip`": `"fall`", `"frame`": 9}}", 'frame'),
-            @("{`"a`": {$view, `"pose`": {`"tail`": {`"translation`": [0, 0, 0]}}}}", 'tail'), @("{`"a`": {$view, `"zoom`": 2}}", 'zoom'), @("{`"cameras`": {`"a`": {$view}}, `"hide`": [`"Hat`"]}", 'Hat'))) {
+            @("{`"a`": {$view, `"pose`": {`"tail`": {`"translation`": [0, 0, 0]}}}}", 'tail'), @("{`"a`": {$view, `"zoom`": 2}}", 'zoom'), @("{`"a`": {$view, `"light`": `"moon`"}}", 'light'), @("{`"a`": {$view, `"light`": `"flat`", `"key`": [0, 0, 1]}}", 'key'), @("{`"cameras`": {`"a`": {$view}}, `"hide`": [`"Hat`"]}", 'Hat'))) {
         Check ((Picture 'f' $bar $bad[0] @()) -eq 1 -and $said -match $bad[1]) "refused with a name ($($bad[1])): $said"
     }
     Check (-not (Test-Path -LiteralPath (Join-Path $work 'f'))) 'a refused call writes nothing'
