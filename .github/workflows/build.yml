@@ -59,18 +59,27 @@ jobs:
   uzcatalog:
     name: UzCatalog (MSVC, Direct3D 11)
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
 
+      # The runner has no graphics card: the tests draw on WARP, the software device of Direct3D, and need their own time limit.
+      # Left out here, because they need a real card (they run with every other test on a machine that has one):
+      #   film               records a clip against the clock, 30 pictures a second at 1080p, which a software device cannot hold;
+      #   scene, heavy       show the scene that is lit like a photograph, and a single picture of it takes a software device
+      #                      minutes; 'heavy' repeats 'program', 'map', 'look' and 'beside' too, and those run here by themselves;
+      #   catalog_tests_d3d12 (below) the software device of this image has no Shader Model 6.6, so the program falls back to
+      #                      Direct3D 11 and the same tests would only run a second time.
+      # The limit: what is left takes 13 minutes on four cores (measured with the same options), and a runner may be slower.
       - name: Configure
-        run: cmake -S catalog -B out/catalog -G "Visual Studio 17 2022" -A x64
+        run: >-
+          cmake -S catalog -B out/catalog -G "Visual Studio 17 2022" -A x64
+          -DCATALOG_TESTS_SOFTWARE=ON -DCATALOG_TESTS_WITHOUT=film,scene,heavy -DCATALOG_TESTS_SECONDS=1500
 
       - name: Build
         run: cmake --build out/catalog --config Release --parallel 4
 
-      # The runner has no GPU: the renderer falls back to WARP, the software device of Direct3D.
       - name: Tests
-        run: ctest --test-dir out/catalog -C Release --output-on-failure --no-tests=error
+        run: ctest --test-dir out/catalog -C Release --output-on-failure --no-tests=error -E "^catalog_tests_d3d12$"

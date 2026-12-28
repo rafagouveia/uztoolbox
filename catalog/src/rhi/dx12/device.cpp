@@ -306,7 +306,7 @@ Device::Device(const RHIDeviceDesc& desc) {
                SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof options)) && options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
     };
     ComPtr<IDXGIAdapter1> own;
-    if (FAILED(factory->EnumAdapters1(0, &own)) || !fits(own.Get())) {   // no usable card: the software renderer draws the same picture
+    if (desc.software || FAILED(factory->EnumAdapters1(0, &own)) || !fits(own.Get())) {   // no usable card: the software renderer draws the same picture
         own.Reset();
         if (FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&own))) || !fits(own.Get())) Check(E_NOINTERFACE, "no card with Direct3D 12 and Shader Model 6.6");
     }

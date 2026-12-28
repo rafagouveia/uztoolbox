@@ -1727,10 +1727,17 @@ void test_told(const fs::path& work) {   // what the maker of a file says of it:
     write_told(work / "blue.glb", work / "cloth.glb", nullptr, {{"skin", 1}});
     const auto front = [](const fs::path& file, Mode mode, float sun, Weather weather) { return at(side_of(file, mode, 1, sun, weather), 100, 100); };   // the light on the side that is looked at
     const auto light = [](Pixel p) { return p.r + p.g + p.b; };
-    const auto lit = front(work / "skin.glb", Mode::Render, 0, Weather::Sun), shade = front(work / "skin.glb", Mode::Render, 180, Weather::Sun), grey = front(work / "skin.glb", Mode::Render, 0, Weather::Overcast);
-    const auto hard = front(work / "bare.glb", Mode::Render, 0, Weather::Sun), black = front(work / "bare.glb", Mode::Render, 180, Weather::Sun);
-    CHECK(light(lit) < light(hard) && light(lit) > light(shade) && (light(lit) - light(shade)) * 3 < (light(hard) - light(black)) * 2);   // sun and shade are closer than on a wall of the same colour
-    CHECK(std::abs(light(lit) - light(grey)) < 70);
+    const auto middle = [&](const char* name, float sun, Weather weather) {   // the mean of its middle: the shade is grainy, and one point of it is a little brighter or darker on another card
+        const auto seen = side_of(work / name, Mode::Render, 1, sun, weather);
+        double sum = 0;
+        for (int y = 90; y <= 110; ++y) for (int x = 90; x <= 110; ++x) sum += light(at(seen, x, y));
+        return sum / (21 * 21);
+    };
+    const double lit = middle("skin.glb", 0, Weather::Sun), shade = middle("skin.glb", 180, Weather::Sun), grey = middle("skin.glb", 0, Weather::Overcast);
+    const double hard = middle("bare.glb", 0, Weather::Sun), hidden = middle("bare.glb", 180, Weather::Sun);
+    const auto black = front(work / "bare.glb", Mode::Render, 180, Weather::Sun);
+    CHECK(lit < hard && lit > shade && (lit - shade) * 3 < (hard - hidden) * 2);   // sun and shade are closer than on a wall of the same colour
+    CHECK(std::abs(lit - grey) < 70);
     CHECK(apart(front(work / "cloth.glb", Mode::Render, 0, Weather::Sun), front(work / "blue.glb", Mode::Render, 0, Weather::Sun)) == 0);   // what is not of the colour of skin stays as it was
     const auto lamp = [&](const char* name) { return front(work / name, Mode::Textured, 0, Weather::Sun); };
     CHECK(apart(lamp("skin.glb"), lamp("bare.glb")) == 0);   // the studio does not know of skin that is found by its colour
@@ -4915,12 +4922,20 @@ void test_restless(const fs::path& work) {
 int main(int count, char** list) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // what was found before a crash is worth reading
     if (fall::reader()) return 0;   // one of its own processes has fallen
+    std::string without;   // tests that are left out, with commas
+    if (count > 3 && !std::strcmp(list[count - 2], "--without")) {
+        without = ',' + std::string(list[count - 1]) + ',';
+        count -= 2;
+    }
+    const bool software = count > 2 && !std::strcmp(list[count - 1], "--software");   // as on a machine without a card
+    count -= software;
     if (count > 3 && !std::strcmp(list[count - 2], "--backend")) {
         Renderer::wanted = {.backend = std::strcmp(list[count - 1], "d3d12") ? uz::RHIBackend::DX11 : uz::RHIBackend::DX12, .debug = true};
         count -= 2;
     }
+    Renderer::wanted.software = software;
     if (count == 4 && !std::strcmp(list[1], "--crash-test")) return fallen(list[2], list[3]);
-    if (count < 2 || count > 3) { std::printf("usage: catalog_tests FOLDER [TEST] [--backend d3d11|d3d12]\n"); return 2; }   // a test starts this program as its own helper, with more words: that is refused
+    if (count < 2 || count > 3) { std::printf("usage: catalog_tests FOLDER [TEST] [--backend d3d11|d3d12] [--software] [--without TEST,TEST]\n"); return 2; }   // a test starts this program as its own helper, with more words: that is refused
     const auto work = fs::absolute(list[1]);
     fs::remove_all(work);
     fs::create_directories(work);
@@ -4935,6 +4950,7 @@ int main(int count, char** list) {
                                                                       {"background", test_background}, {"pace", [](const fs::path&) { test_pace(); }}, {"stand", test_stand}, {"pointed", test_pointed}, {"control", test_control}, {"pieces", test_pieces}, {"choices", test_choices}, {"mounts", test_mounts}, {"film", test_film}, {"icons", test_icons}, {"program", test_program}, {"process", test_process}, {"follow", test_follow}, {"scene", test_scene}, {"map", test_map}, {"look", test_look}, {"set", test_set}, {"live", test_live}, {"day", test_day}, {"edit", test_edit}, {"sound", test_sound}, {"groups", test_groups}, {"sides", test_sides}, {"one-row", test_one_row}, {"foot", test_foot}, {"now", test_now}, {"to-see", test_to_see}, {"beside", test_beside}, {"heavy", test_heavy}, {"helpers", test_helpers}, {"moves", test_moves}, {"cloth", test_cloth}, {"fall", test_fall}, {"restless", test_restless}};
     for (const auto& [name, run] : tests) {
         if (count > 2 && std::string(list[2]) != name) continue;
+        if (without.find(',' + std::string(name) + ',') != without.npos) { std::printf("left %s\n", name); continue; }
         const int before = failures;
         try { run(work); } catch (const std::exception& e) { ++failures; std::printf("%s: %s\n", name, e.what()); }
         std::printf("%s %s\n", failures == before ? "ok  " : "FAIL", name);

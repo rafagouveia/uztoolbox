@@ -104,7 +104,7 @@ public:
         onError = desc.onError;
         const D3D_FEATURE_LEVEL wanted[] = {D3D_FEATURE_LEVEL_11_0};
         const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | (desc.debug ? D3D11_CREATE_DEVICE_DEBUG : 0u);
-        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, wanted, 1, D3D11_SDK_VERSION, &device, nullptr, &context);
+        HRESULT hr = desc.software ? DXGI_ERROR_UNSUPPORTED : D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, wanted, 1, D3D11_SDK_VERSION, &device, nullptr, &context);
         if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, wanted, 1, D3D11_SDK_VERSION, &device, nullptr, &context);   // no usable card (a remote session, a test machine): the software renderer draws the same picture
         Check(hr, "no Direct3D 11 device");
         ComPtr<IDXGIDevice> dxgi;

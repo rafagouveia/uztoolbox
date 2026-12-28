@@ -361,6 +361,9 @@ cmake --build out/catalog --config Release --parallel
 ctest --test-dir out/catalog -C Release --output-on-failure
 ```
 
+A machine without a graphics card draws the tests on the software renderer: configure with `-DCATALOG_TESTS_SOFTWARE=ON` and leave out by
+name what needs a card, as `.github/workflows/build.yml` does.
+
 </details>
 
 <details>

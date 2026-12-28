@@ -244,6 +244,7 @@ struct RHIDeviceDesc {
     RHIBackend backend = RHIBackend::DX12;
     bool debug = false;                                        // with the debug layer; what it finds goes to stderr
     bool validate = false;                                     // + and what the shaders do is looked at on the card itself: slow
+    bool software = false;                                     // + the software renderer, also where there is a card: what a machine without one draws
     void (*onError)(long result, const char* doing) = nullptr;   // + told before the exception
 };
 std::unique_ptr<IRHIDevice> CreateRHIDevice(const RHIDeviceDesc& desc);   // throws std::runtime_error
