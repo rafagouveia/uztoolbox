@@ -188,8 +188,13 @@ void App::wear_tiles(ImVec2 at, ImVec2 size) {
     tiles_high_ = 0;
     if (wardrobe_.empty() || in_render() || in_effect() || in_scene() || !renderer_.model()) return;
     std::vector<TileRow> rows;
-    for (const auto& c : wardrobe_) rows.push_back({c.name, &c.options, worn(c.name), true, locked(*renderer_.model(), c.name, worn_here())});
-    if (const auto taken = tile_rows(rows, at, size, px(full_ ? 48 : 10))) wear(wardrobe_[taken->first].name, taken->second);
+    for (const auto& c : wardrobe_) {
+        const auto now = worn(c.name);
+        if (c.options.size() == 1 && now == c.options[0].label && now == worn_of(*renderer_.model(), c.name, {})) continue;   // nothing to choose: it is worn as it comes (the loose mane of a horse)
+        rows.push_back({c.name, &c.options, now, true, locked(*renderer_.model(), c.name, worn_here())});
+    }
+    if (rows.empty()) return;
+    if (const auto taken = tile_rows(rows, at, size, px(full_ ? 48 : 10))) wear(rows[taken->first].name, taken->second);
 }
 
 // In the riding ground: the mount, its colour and its saddle.
