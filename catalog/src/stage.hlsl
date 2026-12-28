@@ -13,6 +13,7 @@ cbuffer Frame : BLOCK(0) {
     float4 finish;              // exposure in stops, saturation, vignette, bloom
     float4 cube;                // low, span, edge of the colour cube; grain of the last bit
     float4 meltEdge;            // half size of the near and of the far picture of the melt
+    float4 zenith, horizon, under;   // the sky by day, overhead and at its edge, and what lies below it far away; zenith.w 0: there is none
 };
 cbuffer Draw : BLOCK(1) {
     uint kind;
@@ -21,7 +22,9 @@ cbuffer Draw : BLOCK(1) {
     float share;                // one over the rounds of light so far
     float4 size;                // of the picture that is read, and one over it
     uint chosen;                // the piece that is being moved; its edge shines
-    float3 drawPad;
+    float cutoff;               // of the alpha of its colour; 0: opaque
+    float evenRough;            // of a strand
+    float drawPad;
 };
 struct Part { float4 r0, r1, r2; float4 tune; };   // object to world; tone, glow of the model, shift, glow of a prop or how bright flesh is
 struct Place { uint part; uint light; int piece; };
@@ -42,7 +45,7 @@ SamplerState tiling : register(s0);
 SamplerState edge : register(s1);
 SamplerState around : register(s5);   // wraps to the sides only
 
-static const uint MODEL = 0, PROP = 1, BASALT = 2, STONE = 3, CRUST = 4, MELT = 5, STANDIN = 6, EMBER = 7, ASHES = 8, FUR = 9;
+static const uint MODEL = 0, PROP = 1, BASALT = 2, STONE = 3, CRUST = 4, MELT = 5, STANDIN = 6, EMBER = 7, ASHES = 8, FUR = 9, STRAND = 10;
 static const float3 ASH = float3(.125, .115, .112);
 static const float PI = 3.14159265;
 
@@ -237,6 +240,9 @@ Skin skin_of(Mid i, Part p) {
     } else if (kind == FUR) {   // its colours lie strand by strand, root and tip, in one picture
         s.colour = map0.Sample(tiling, i.uv).rgb;
         s.rough = .62;
+    } else if (kind == STRAND) {   // hair without a light of its own for hair: its third map tells of the strands, not of a surface
+        s.colour = map0.Sample(tiling, i.uv).rgb;
+        s.rough = evenRough;
     } else if (kind == EMBER) {
         s.colour = 0;
         s.glow = melt_colour(i.a.r) * lerp(1, float3(1, 1.6, 2.4), i.a.g) * 14 * p.tune.x;      // open fire is more golden: FIRE of stage.py
@@ -254,7 +260,9 @@ float3 through_air(float3 c, float far) {
 // Bright spots are folded before the samples of a pixel are averaged, so that an ember does not leave a staircase; how far ahead it is in alpha.
 float4 folded(float3 c, float far) { return float4(c / (1 + max(c.r, max(c.g, c.b))), far); }
 
-float4 PSSet(Mid i, bool front : SV_IsFrontFace) : SV_Target {
+void cut(float2 uv) { if (cutoff > 0) clip(map0.Sample(tiling, uv).a - cutoff); }
+
+float4 piece_of(Mid i) {
     const Part p = parts[i.part];
     Skin s = skin_of(i, p);
     const float3 way = eye - i.world, v = normalize(way);
@@ -273,7 +281,8 @@ float4 PSSet(Mid i, bool front : SV_IsFrontFace) : SV_Target {
     const float seen = saturate(1.6 * luma(max(i.light, 0)) / luma(base));                     // in the shade the bright things do not mirror either
     const float nv = saturate(abs(dot(s.normal, v)) + 1e-4);
     const float rough = calmer(clamp(s.rough, .06, 1), s.normal), coatRough = calmer(s.coatRough, s.normal);
-    const float3 f0 = lerp(.04, s.colour, s.metal);
+    float3 f0 = lerp(.04, s.colour, s.metal);
+    if (kind == STRAND) f0 = lerp(.015, .04, saturate(luma(s.colour) / .03));             // a black one swallows it between its neighbours
     const float2 ab = split(rough, nv);
     float3 r = reflect(-v, s.normal);
     r = normalize(r + plain * max(0, -dot(r, plain)) * 1.02);                            // never from below the surface
@@ -288,6 +297,10 @@ float4 PSSet(Mid i, bool front : SV_IsFrontFace) : SV_Target {
     if (live && chosen && i.piece == (int)chosen - 1) s.glow += float3(.84, .79, .65) * (pow(1 - nv, 3) * .8 + .015);
     return folded(through_air(c + s.glow, far), i.pos.w);
 }
+
+// A shader that can drop a pixel keeps the card from leaving out what is hidden before it is computed, also where nothing is dropped: only what is cut goes through the second.
+float4 PSSet(Mid i) : SV_Target { return piece_of(i); }
+float4 PSSetCut(Mid i) : SV_Target { cut(i.uv); return piece_of(i); }
 
 // ---- the lens and the finish
 
@@ -368,10 +381,10 @@ float4 PSFinish(Screen i) : SV_Target {
 
 struct Cast {                   // something that shines, and the camera that looks out of it
     float3 at; float reach;     // reach: one over the tangent of half its view
-    float3 right; uint form;    // 0: a round face, 1: a flame, a quarter of all sides at a time, 2: a place that light lands on
+    float3 right; uint form;    // 0: a round face, 1: a flame, a quarter of all sides at a time, 2: a place that light lands on, 3: a side of the sky, its light from one way alone
     float3 up; float edge;      // tangent of half the angle its light is held in; 0: not held
     float3 dir; float even;     // what makes a narrow lamp as strong in all as a wide one
-    float3 colour; float pad;   // times its watts
+    float3 colour; float near2; // times its watts; of form 2: the square of how near it is taken to be at most
 };
 struct Spot { float3 at; uint normal; };
 cbuffer Round : BLOCK(2) {
@@ -388,13 +401,25 @@ BOUND RWStructuredBuffer<Cast> castsOut PLACE_TO(1);
 
 static const float NEAR = .05, FAR = 60, DEEP = FAR / (FAR - NEAR), FLAT = -NEAR * FAR / (FAR - NEAR);
 
-float4 VSCast(In v, uint copy : SV_InstanceID) : SV_Position {
+float4 cast_at(In v, uint copy) {
     const Part p = parts[places[firstPlace + copy].part];
     const Cast c = casts[which];
     const float3 q = float3(dot(p.r0, float4(v.at, 1)), dot(p.r1, float4(v.at, 1)), dot(p.r2, float4(v.at, 1))) - c.at;
     const float far = dot(q, c.dir);
+    if (c.form == 3) return float4(dot(q, c.right) * c.reach, dot(q, c.up) * c.reach, far / FAR, 1);
     return float4(dot(q, c.right) * c.reach, dot(q, c.up) * c.reach, far * DEEP + FLAT, far);
 }
+
+float4 VSCast(In v, uint copy : SV_InstanceID) : SV_Position { return cast_at(v, copy); }
+
+struct CutMid { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+CutMid VSCastCut(In v, uint copy : SV_InstanceID) {
+    CutMid o;
+    o.pos = cast_at(v, copy);
+    o.uv = float2(v.uv.x, 1 - v.uv.y);
+    return o;
+}
+void PSCastCut(CutMid i) { cut(i.uv); }
 
 [numthreads(64, 1, 1)] void CSGather(uint id : SV_DispatchThreadID) {
     if (id >= count) return;
@@ -402,6 +427,18 @@ float4 VSCast(In v, uint copy : SV_InstanceID) : SV_Position {
     const Spot p = spots[id];
     const float3 n = normalize(float3(p.normal & 1023, (p.normal >> 10) & 1023, (p.normal >> 20) & 1023) / 1023. * 2 - 1);
     const bool flesh = p.normal >> 31;
+    if (c.form == 3) {
+        float open = dot(n, -c.dir);
+        if (flesh) open = (open + .18) / 1.18;
+        if (open <= 0) return;
+        const float3 q = p.at + (n - c.dir) * (.006 + 2.4 / (c.reach * side)) - c.at;
+        const float2 uv = float2(dot(q, c.right), -dot(q, c.up)) * c.reach * .5 + .5;
+        const float lit = any(uv < 0) || any(uv > 1) ? 1 : shadowMap.SampleCmpLevelZero(nearer, uv, saturate(dot(q, c.dir) / FAR));
+        const float3 more = c.colour * open * lit;
+        sum[id].light.rgb += more;
+        sum[id].way.xyz -= c.dir * luma(more);
+        return;
+    }
     const float3 d = c.at - p.at;
     float r2 = max(dot(d, d), 1e-4);
     const float3 l = d * rsqrt(r2);
@@ -412,7 +449,7 @@ float4 VSCast(In v, uint copy : SV_InstanceID) : SV_Position {
     float e = leaves / PI;                                                                // of a watt, for each steradian
     if (c.form == 0) { if (c.edge > 0) e *= max(c.edge - sqrt(saturate(1 - leaves * leaves)) / leaves, 0) * c.even; }
     else if (c.form == 1) { if (leaves < .5) return; e = 1 / PI; }
-    else r2 = max(r2, .16);                                                               // one place stands for many: no hot spot beside it
+    else r2 = max(r2, max(.16, c.near2));                                                               // one place stands for many: no hot spot beside it
     if (e <= 0) return;
     const float grain = 2 * sqrt(r2) / (c.reach * side);
     const float3 q = p.at + (n + l) * (.006 + grain * 1.2) - c.at;
@@ -427,8 +464,8 @@ float4 VSCast(In v, uint copy : SV_InstanceID) : SV_Position {
 
 float3 seen_at(Cast c, int2 texel, out float depth) {
     depth = shadowMap.Load(int3(clamp(texel, 0, (int)side - 1), 0));
-    const float far = FLAT / (min(depth, .99999) - DEEP);
-    const float2 xy = ((texel + .5) / side * 2 - 1) * float2(1, -1) * far / c.reach;
+    const float far = c.form == 3 ? depth * FAR : FLAT / (min(depth, .99999) - DEEP);
+    const float2 xy = ((texel + .5) / side * 2 - 1) * float2(1, -1) * (c.form == 3 ? 1 : far) / c.reach;
     return c.at + c.dir * far + c.right * xy.x + c.up * xy.y;
 }
 
@@ -447,7 +484,8 @@ float3 seen_at(Cast c, int2 texel, out float depth) {
     o.up = cross(n, o.right);
     o.reach = .364;                      // 140 degrees
     o.form = 2;
-    o.edge = o.even = o.pad = 0;
+    o.edge = o.even = 0;
+    o.near2 = roundPad.x;
     o.colour = depth < 1 && max(length(a), length(b)) < .5 ? c.colour * matte.rgb * matte.w : 0;
     castsOut[1] = o;
 }
@@ -470,6 +508,8 @@ float3 towards(float2 uv) {
     return float3(sin(a) * cos(e), cos(a) * cos(e), sin(e));
 }
 
+float3 sky_of(float3 d) { return d.z > 0 ? lerp(horizon.rgb, zenith.rgb, sqrt(d.z)) : lerp(horizon.rgb, under.rgb, saturate(-d.z * 12)); }
+
 float4 PSRound(Screen i) : SV_Target {
     const float3 d = towards(i.uv), w = abs(d);
     const uint k = w.x > w.y && w.x > w.z ? (d.x > 0 ? 0 : 1) : w.y > w.z ? (d.y > 0 ? 2 : 3) : (d.z > 0 ? 4 : 5);
@@ -477,6 +517,7 @@ float4 PSRound(Screen i) : SV_Target {
     const float4 c = sides.SampleLevel(edge, float3(float2(dot(d, cross(AHEAD[k], ABOVE[k])), -dot(d, ABOVE[k])) / ahead * .5 + .5, k), 0);
     float3 o = unfolded(c);
     const float far = c.a / ahead;
+    if (zenith.w > 0) o += sky_of(d) * smoothstep(15, 59.5, c.a);
     [loop] for (uint n = 0; n < shinings; ++n) {
         const Shining s = shining[n];
         if (s.radius < 0) {
@@ -567,6 +608,14 @@ float4 PSAir(Screen i) : SV_Target {
     return float4(min(o * DUST * airThick, 20), far);
 }
 
+float4 PSOpen(Screen i) : SV_Target {
+    const float2 xy = i.uv * float2(2, -2) + float2(-1, 1);
+    return folded(sky_of(normalize(airAhead + airAcross * xy.x + airAbove * xy.y)), FAR);
+}
+
 // ---- what a click hits
 
-int PSPick(Mid i) : SV_Target { return i.piece; }
+int PSPick(Mid i) : SV_Target {
+    cut(i.uv);
+    return i.piece;
+}

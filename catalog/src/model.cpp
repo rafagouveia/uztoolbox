@@ -480,8 +480,33 @@ void sample(const std::vector<float>& keys, const Channel& c, float time, float*
 
 std::size_t Mesh::triangles() const {
     std::size_t n = 0;
-    for (const auto& d : draws) n += std::size_t{d.index_count / 3} * d.instances;
+    for (const auto& d : draws) if (worn(d)) n += std::size_t{d.index_count / 3} * d.instances;
     return n;
+}
+
+static std::string wanted_of(const Mesh& mesh, const std::string& choice, const Worn& worn) {
+    const auto wanted = worn.find(choice);
+    if (wanted != worn.end() && (wanted->second.empty() || std::any_of(mesh.objects.begin(), mesh.objects.end(), [&](const Object& o) { return o.choice == choice && o.label == wanted->second; }))) return wanted->second;
+    const auto marked = std::find_if(mesh.objects.begin(), mesh.objects.end(), [&](const Object& o) { return o.choice == choice && o.by_default; });
+    return marked == mesh.objects.end() ? std::string() : marked->label;
+}
+
+bool locked(const Mesh& mesh, const std::string& choice, const Worn& worn) {
+    return std::any_of(mesh.objects.begin(), mesh.objects.end(), [&](const Object& o) {
+        return o.choice != choice && std::find(o.locks.begin(), o.locks.end(), choice) != o.locks.end() && wanted_of(mesh, o.choice, worn) == o.label;
+    });
+}
+
+std::string worn_of(const Mesh& mesh, const std::string& choice, const Worn& worn) { return locked(mesh, choice, worn) ? std::string() : wanted_of(mesh, choice, worn); }
+
+std::vector<char> unworn_of(const Mesh& mesh, const Worn& worn) {
+    if (std::all_of(mesh.objects.begin(), mesh.objects.end(), [](const Object& o) { return o.choice.empty(); })) return {};
+    std::vector<char> out;
+    for (const auto& d : mesh.draws) {
+        const auto& o = mesh.objects[d.object];
+        out.push_back(!o.choice.empty() && worn_of(mesh, o.choice, worn) != o.label);
+    }
+    return out;
 }
 
 std::size_t Mesh::points() const {
@@ -507,14 +532,19 @@ int Model::start_clip() const {
     return clips.empty() ? -1 : at == clips.end() ? 0 : static_cast<int>(at - clips.begin());
 }
 
-void pose_nodes(const Model& model, int clip, float time, std::vector<XMFLOAT4X4>& world) {
-    std::vector<Pose> local(model.nodes.size());
+void pose_local(const Model& model, int clip, float time, std::vector<Pose>& local) {
+    local.resize(model.nodes.size());
     for (std::size_t i = 0; i < local.size(); ++i) local[i] = model.nodes[i].rest;
     if (clip >= 0)
         for (const auto& c : model.clips[clip].channels) {
             auto& p = local[c.node];
             sample(model.keys, c, time, c.path == Path::Translation ? &p.t.x : c.path == Path::Rotation ? &p.r.x : &p.s.x);
         }
+}
+
+void pose_nodes(const Model& model, int clip, float time, std::vector<XMFLOAT4X4>& world) {
+    std::vector<Pose> local;
+    pose_local(model, clip, time, local);
     world.resize(local.size());
     for (std::size_t i = 0; i < local.size(); ++i) {   // glTF column-major storage is DirectXMath row-vector storage
         const auto& p = local[i];
@@ -527,7 +557,10 @@ void pose_nodes(const Model& model, int clip, float time, std::vector<XMFLOAT4X4
 
 void palette(const Model& model, const std::vector<XMFLOAT4X4>& world, std::vector<XMFLOAT3X4>& bones) {
     bones.resize(model.palette_size);
+    std::uint32_t filled = 0;   // a skeleton of several meshes is posed once
     for (const auto& d : model.draws) {
+        if (d.bone_base < filled) continue;
+        filled = d.bone_base + 1;
         if (d.placed) {
             const XMMATRIX node = XMLoadFloat4x4(&world[d.node]);
             for (std::uint32_t i = 0; i < d.instances; ++i) XMStoreFloat3x4(&bones[d.bone_base + i], XMLoadFloat4x4(&model.places[d.first_place + i]) * node);
@@ -550,7 +583,7 @@ Box XM_CALLCONV pose_box(const Model& model, int clip, float time, FXMMATRIX tur
     palette(model, world, bones);
     XMVECTOR lo = XMVectorReplicate(1e30f), hi = XMVectorReplicate(-1e30f);
     for (const auto& d : model.draws) {
-        if (only >= 0 && d.object != only) continue;
+        if (only >= 0 ? d.object != only : !model.worn(d)) continue;
         std::vector<XMFLOAT4X4> ready(d.skin >= 0 ? model.skins[d.skin].joints.size() : d.instances);
         for (std::size_t i = 0; i < ready.size(); ++i) XMStoreFloat4x4(&ready[i], XMLoadFloat3x4(&bones[d.bone_base + i]) * turn);
         std::vector<char> used(model.vertices.size() - d.base_vertex);
@@ -711,6 +744,23 @@ std::optional<float> height_at(const std::vector<XMFLOAT3>& corners, float x, fl
     return found;
 }
 
+// The points of each object, as the artist counts them.
+static void count_points(Model& model) {
+    std::vector<std::vector<std::array<float, 3>>> of(model.objects.size());
+    for (const auto& d : model.draws) {
+        std::vector<char> used(model.vertices.size() - d.base_vertex);
+        for (std::uint32_t i = 0; i < d.index_count; ++i)
+            if (const auto at = model.indices[d.first_index + i]; !std::exchange(used[at], char{1})) {
+                const auto& p = model.vertices[d.base_vertex + at].position;
+                of[d.object].push_back({p.x, p.y, p.z});
+            }
+    }
+    for (std::size_t i = 0; i < of.size(); ++i) {
+        std::sort(of[i].begin(), of[i].end());
+        model.objects[i].points = static_cast<std::size_t>(std::unique(of[i].begin(), of[i].end()) - of[i].begin());
+    }
+}
+
 Mesh fit_level(Model&& level, const Model& model) {
     const auto bone = [&](int node) {
         const auto& name = level.nodes[node].name;
@@ -772,6 +822,7 @@ Model load_glb(const std::filesystem::path& file, const std::function<bool()>& s
         model.skins.push_back(std::move(skin));
     }
     std::unordered_map<int, int> objects;   // of the node that names them
+    std::vector<int> bases(model.skins.size(), -1);   // meshes on the same skeleton read the same bones: a file with several saddles would not fit otherwise
     for (cgltf_size i = 0; i < data->nodes_count; ++i) {
         const auto& n = data->nodes[i];
         if (!n.mesh) continue;
@@ -779,9 +830,14 @@ Model load_glb(const std::filesystem::path& file, const std::function<bool()>& s
         const auto [object, fresh] = objects.try_emplace(named, static_cast<int>(model.objects.size()));
         if (fresh) {
             auto& o = model.objects.emplace_back(Object{.name = model.nodes[named].name});
-            if (const auto told = extras_of(n.extras); told.is_object())
-                for (const auto& [key, to] : {std::pair{"state", &o.state}, {"note", &o.note}, {"time", &o.time}})
+            if (const auto told = extras_of(n.extras); told.is_object()) {
+                for (const auto& [key, to] : {std::pair{"state", &o.state}, {"note", &o.note}, {"time", &o.time}, {"choice", &o.choice}, {"label", &o.label}, {"picture", &o.picture}})
                     if (told.contains(key) && told[key].is_string()) *to = told[key].get<std::string>();
+                o.by_default = told.contains("default") && told["default"] == true;
+                if (const auto locks = told.find("locks"); locks != told.end() && locks->is_array())
+                    for (const auto& one : *locks) if (one.is_string()) o.locks.push_back(one.get<std::string>());
+            }
+            if (o.label.empty()) o.label = o.name;
         }
         for (cgltf_size p = 0; p < n.mesh->primitives_count; ++p) {
             if (n.mesh->primitives[p].type != cgltf_primitive_type_triangles) continue;
@@ -797,9 +853,10 @@ Model load_glb(const std::filesystem::path& file, const std::function<bool()>& s
                 read_places(n, model, d);
             }
             model.objects[d.object].triangles += std::size_t{d.index_count / 3} * d.instances;
-            d.bone_base = model.palette_size;
             const auto joints = d.skin >= 0 ? static_cast<std::uint32_t>(model.skins[d.skin].joints.size()) : 1u;
-            model.palette_size += d.placed ? d.instances : joints;
+            d.bone_base = d.skin >= 0 && bases[d.skin] >= 0 ? static_cast<std::uint32_t>(bases[d.skin]) : model.palette_size;
+            if (d.bone_base == model.palette_size) model.palette_size += d.placed ? d.instances : joints;
+            if (d.skin >= 0) bases[d.skin] = static_cast<int>(d.bone_base);
             for (std::size_t v = d.base_vertex; v < model.vertices.size(); ++v)
                 for (auto& joint : model.vertices[v].joints) {
                     if (d.skin < 0) joint = 0;
@@ -812,6 +869,8 @@ Model load_glb(const std::filesystem::path& file, const std::function<bool()>& s
     read_sheets(*data, model);
     if (stopped()) return {};
     read_clips(*data, place, model);
+    model.unworn = unworn_of(model);
+    if (!model.unworn.empty()) count_points(model);
     model.box = pose_box(model, -1, 0);
     for (std::size_t i = 0; i < model.objects.size(); ++i) model.objects[i].box = model.objects.size() == 1 ? model.box : pose_box(model, -1, 0, XMMatrixIdentity(), static_cast<int>(i));
     for (std::size_t i = 0; i < pictures.size(); ++i)

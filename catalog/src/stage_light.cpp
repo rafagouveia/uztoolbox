@@ -11,7 +11,10 @@
 #include "shaders/PSRound.hpp"
 #include "shaders/PSRough.hpp"
 #include "shaders/PSSmaller.hpp"
+#include "shaders/PSCastCut.hpp"
+#include "shaders/PSOpen.hpp"
 #include "shaders/VSCast.hpp"
+#include "shaders/VSCastCut.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -22,9 +25,10 @@ using namespace DirectX;
 namespace catalog {
 namespace {
 
-constexpr int kShadow = 2048, kSmallShadow = 1024, kSide = 256, kBounces = 3, kMostLamps = 48;
+constexpr int kShadow = 2048, kSmallShadow = 1024, kSide = 256, kBounces = 3, kMostLamps = 48, kSkies = 4;
 constexpr float kMatte[3] = {.075f, .070f, .070f};                     // how much of the light the stones of a set give back, by colour
 constexpr float kRough[] = {0, .12f, .28f, .45f, .62f, .8f, 1};       // as in mirrored() of stage.hlsl
+constexpr float kAway = 40, kWide = 15, kGround = 4, kSunMost = 40;    // by day, metres: how far off a side of the sky stands, half of what it looks at, half of where its light goes on from; how bright the sun is in the view all round
 
 struct Cast { XMFLOAT3 at; float reach; XMFLOAT3 right; unsigned form; XMFLOAT3 up; float edge; XMFLOAT3 dir; float even; XMFLOAT3 colour; float pad; };
 struct RoundData { unsigned which = 0, count = 0, side = 0, casters = 0; XMFLOAT2 lands{}; float pad[2]{}; XMFLOAT4 matte{}; };
@@ -86,7 +90,7 @@ template <class T> void put(gpu::Context* context, gpu::Buffer* to, std::size_t 
 
 void Stage::prepare_light() {
 #define SHADER(kind, member, name) member = device_->shader(shader_##name, uz::RHIShaderStages::kind, #name)
-    SHADER(Vertex, vs_cast_, VSCast);
+    SHADER(Vertex, vs_cast_, VSCast); SHADER(Vertex, vs_cast_cut_, VSCastCut); SHADER(Pixel, ps_cast_cut_, PSCastCut); SHADER(Pixel, ps_sky_, PSOpen);
     SHADER(Compute, cs_gather_, CSGather); SHADER(Compute, cs_bounce_, CSBounce); SHADER(Compute, cs_forget_, CSForget);
     SHADER(Pixel, ps_round_, PSRound); SHADER(Pixel, ps_smaller_, PSSmaller); SHADER(Pixel, ps_rough_, PSRough); SHADER(Pixel, ps_pick_, PSPick);
     SHADER(Pixel, ps_air_, PSAir);
@@ -132,7 +136,7 @@ void Stage::open_live() {
     points_ = list(device_, l.points.size(), l.points.data());
     casts_ = list<Cast>(device_, 2, nullptr, both);
     gathered_ = list<Gathered>(device_, l.points.size(), nullptr, both);
-    shining_ = list<Shining>(device_, kMostLamps, nullptr);
+    shining_ = list<Shining>(device_, kMostLamps + 1, nullptr);
     beams_ = list<Cast>(device_, kMostLamps, nullptr);
     parts_view_ = device_->view(parts_);
     places_view_ = device_->view(places_);
@@ -200,6 +204,7 @@ void Stage::cast(unsigned which, const Shadow& s, bool open, const XMFLOAT4* see
     context_->pixel_shader(nullptr);
     context_->raster(both_sides_);
     context_->depth(depth_on_);
+    bool cut = false;
     for (const auto& b : set_.live->batches) {
         if (b.kind == 5 || b.kind == 7 || b.kind == 8 || (open && b.shell)) continue;   // melt, embers and ash throw no shadow
         const auto seen = [&](std::uint32_t k) {
@@ -207,10 +212,21 @@ void Stage::cast(unsigned which, const Shadow& s, bool open, const XMFLOAT4* see
             for (int n = 0; sees && n < 5; ++n) if (sees[n].x * o.x + sees[n].y * o.y + sees[n].z * o.z + sees[n].w < -o.w * 1.001f - .001f) return false;
             return true;
         };
+        if ((b.cutoff > 0) != cut) {   // hair throws the shadow of its strands, not of the strips they are painted on
+            cut = !cut;
+            context_->vertex_shader(cut ? vs_cast_cut_ : vs_cast_);
+            context_->pixel_shader(cut ? ps_cast_cut_.get() : nullptr);
+        }
+        if (cut) {
+            const auto t = textures_.find(set_.textures[b.maps[0]].file);
+            gpu::View* colour[] = {t == textures_.end() ? nullptr : t->second.view.get()};
+            context_->resources(1, colour);
+        }
         for (std::uint32_t k = b.first, end = b.first + b.count; k < end;) {   // those side by side that it sees, in one go
             if (!seen(k)) { ++k; continue; }
             DrawData d;
             d.first = k;
+            d.cutoff = b.cutoff;
             while (k < end && seen(k)) ++k;
             context_->write(draw_, &d, sizeof d);
             context_->draw_indexed(b.range.count, k - d.first, b.range.first, static_cast<int>(b.range.base));
@@ -293,6 +309,61 @@ void Stage::one_round() {
             renderer_.lap("rays that go on");
         }
     }
+    if (set_.live->day) cast_daylight();
+}
+
+// By day: the sun and some sides of the sky, each as light that comes from one way alone; from round to round other sides, and another point of the sun.
+void Stage::cast_daylight() {
+    const auto& day = *set_.live->day;
+    const int k = rounds_;
+    const auto light = [&](FXMVECTOR from, const XMFLOAT3& colour, int number, int rays) {   // colour: on a sheet that faces it, over pi
+        Lamp far_off;
+        far_off.at = three(XMLoadFloat3(&set_.live->target) + from * kAway);
+        far_off.colour = {1, 1, 1};
+        far_off.spread = 180;
+        auto c = cast_of(far_off, -from, 0, 0);
+        c.form = 3;
+        c.reach = 1 / kWide;
+        c.colour = colour;
+        put(context_, casts_, 0, 1, &c);
+        cast(0, shadow_, true);
+        gather(0, shadow_);
+        for (int m = 0; m < rays; ++m) {
+            const float share = XM_PI * 4 * kGround * kGround / rays;
+            bounce_daylight(k * 31.0 + number * 7.0 + m + 1, {day.returns.x * share, day.returns.y * share, day.returns.z * share});
+            cast(1, small_shadow_);
+            gather(1, small_shadow_);
+        }
+    };
+    const auto to_sun = set_.live->sun_way();
+    const XMVECTOR sun = XMLoadFloat3(&to_sun), side = XMVector3Normalize(XMVector3Cross(sun, std::abs(to_sun.z) < .98f ? XMVectorSet(0, 0, 1, 0) : XMVectorSet(1, 0, 0, 0))), above = XMVector3Cross(side, sun);
+    if (bright(day.sun) > 0) {
+        const float out = std::sqrt(part(.5 + k * .7548776662)) * std::tan(XMConvertToRadians(day.size) / 2), round = XM_2PI * part(.5 + k * .5698402910);
+        light(XMVector3Normalize(sun + side * (out * std::cos(round)) + above * (out * std::sin(round))), day.sun, 0, 3);
+    }
+    for (int m = 0; m < kSkies; ++m) {
+        const double s = k * double(kSkies) + m + 1;
+        const float z = part(s * .7548776662), flat = std::sqrt(1 - z * z), a = XM_2PI * part(s * .5698402910);
+        const XMVECTOR seen = XMVectorLerp(XMLoadFloat3(&day.horizon), XMLoadFloat3(&day.zenith), std::sqrt(z)) * (2.f / kSkies);   // as sky_of() of stage.hlsl
+        light(XMVectorSet(flat * std::cos(a), flat * std::sin(a), z, 0), three(seen), m + 1, 1);
+    }
+    renderer_.lap("light of the day");
+}
+
+void Stage::bounce_daylight(double number, const XMFLOAT3& returns) {   // the light in casts_[0] goes on from one place round the middle, into casts_[1]
+    RoundData r;
+    r.side = kShadow;
+    r.lands = {.5f + (part(number * .7548776662) - .5f) * kGround / kWide, .5f + (part(number * .5698402910) - .5f) * kGround / kWide};
+    r.pad[0] = .25f;
+    r.matte = {returns.x, returns.y, returns.z, 1};
+    context_->write(round_data_, &r, sizeof r);
+    context_->constants(2, {round_data_});
+    context_->compute_resources(14, {shadow_.srv});
+    context_->compute_writes(1, {casts_to_});
+    context_->compute_shader(cs_bounce_);
+    context_->dispatch(1, 1, 1);
+    context_->no_compute_writes();
+    context_->no_compute_resources(14, 1);
 }
 
 void Stage::refine(int rounds) {
@@ -339,13 +410,37 @@ void Stage::light_beams() {   // which lamps are seen in the air: the held ones 
     put(context_, beams_, 0, all.size(), all.data());
 }
 
-void Stage::draw_air(const Lens& lens) {   // into air_, as far as folded_ says; the big triangle is bound
+namespace {
+
+AirData ways_of(const Lens& lens, float tall) {   // the ways of the camera, to the edges of a picture this much taller than wide
     AirData a{};
     const XMVECTOR ahead = XMVector3Normalize(XMLoadFloat3(&lens.target) - XMLoadFloat3(&lens.at)), across = XMVector3Normalize(XMVector3Cross(ahead, XMVectorSet(0, 0, 1, 0)));
     const float wide = kFrame / 2 / lens.mm;
     a.ahead = three(ahead);
     a.across = three(across * wide);
-    a.above = three(XMVector3Cross(across, ahead) * (wide * folded_.height / folded_.width));
+    a.above = three(XMVector3Cross(across, ahead) * (wide * tall));
+    return a;
+}
+
+}  // namespace
+
+void Stage::draw_sky(const Lens& lens) {   // behind everything, into the target that is bound
+    const auto a = ways_of(lens, static_cast<float>(folded_.height) / folded_.width);
+    context_->write(air_data_, &a, sizeof a);
+    context_->constants(0, {frame_, draw_});
+    context_->constants(3, {air_data_});
+    context_->layout(nullptr);
+    context_->topology(gpu::Topology::TriangleList);
+    context_->raster(both_sides_);
+    context_->blend(opaque_);
+    context_->depth(depth_off_);
+    context_->vertex_shader(vs_whole_);
+    context_->pixel_shader(ps_sky_);
+    context_->draw(3);
+}
+
+void Stage::draw_air(const Lens& lens) {   // into air_, as far as folded_ says; the big triangle is bound
+    auto a = ways_of(lens, static_cast<float>(folded_.height) / folded_.width);
     a.thick = set_.fog;
     a.beams = static_cast<unsigned>(beam_count_);
     a.all = static_cast<unsigned>(air_count_);
@@ -366,6 +461,7 @@ void Stage::look_round() {   // what the smooth surfaces mirror, seen from the m
     f.eye = l.target;
     f.steep = set_.steep;
     f.melt_edge = set_.melt_edge;
+    put_sky(f, set_);
     static constexpr float ahead[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}, above[6][3] = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};   // as in stage.hlsl
     context_->no_resources(6, 1);
     context_->no_resources(15, 1);
@@ -376,8 +472,7 @@ void Stage::look_round() {   // what the smooth surfaces mirror, seen from the m
         context_->targets(sides_[k], sides_depth_);
         context_->clear(sides_[k], empty);
         context_->clear_depth(sides_depth_);
-        context_->pixel_shader(ps_set_);
-        draw_pieces(f, false, 0);
+        draw_pieces(f, false, 0, ps_set_, ps_set_cut_);
     }
     std::vector<Shining> all;
     for (const auto& p : lamps_) {
@@ -390,6 +485,15 @@ void Stage::look_round() {   // what the smooth surfaces mirror, seen from the m
         s.edge = e.tangent;
         s.even = e.even;
         s.colour = {p.colour.x * k, p.colour.y * k, p.colour.z * k};
+        all.push_back(s);
+    }
+    if (l.day && bright(l.day->sun) > 0) {   // as wide as it has to be to stay below what the picture can hold
+        Shining s{};
+        const auto way = l.sun_way();
+        const float round = std::sqrt(bright(l.day->sun) / kSunMost), k = 1 / (round * round);
+        s.at = three(XMLoadFloat3(&l.target) + XMLoadFloat3(&way) * kAway);
+        s.radius = -kAway * std::tan(round);
+        s.colour = {l.day->sun.x * k, l.day->sun.y * k, l.day->sun.z * k};
         all.push_back(s);
     }
     put(context_, shining_, 0, all.size(), all.data());
@@ -439,6 +543,7 @@ void Stage::look_round() {   // what the smooth surfaces mirror, seen from the m
     for (const auto& p : lamps_) { hue.x += p.colour.x * p.power; hue.y += p.colour.y * p.power; hue.z += p.colour.z * p.power; }
     const float k = bright(hue) > 0 ? bright({set_.matt[0].x, set_.matt[0].y, set_.matt[0].z}) * .282095f * .55f / bright(hue) : 0;
     set_.fog_colour = {hue.x * k, hue.y * k, hue.z * k};
+    if (l.day) set_.fog_colour = three(XMLoadFloat3(&l.day->horizon) * .9f);
 }
 
 int Stage::piece_at(const Lens& lens, float x, float y, int width, int height) {
@@ -453,8 +558,7 @@ int Stage::piece_at(const Lens& lens, float x, float y, int width, int height) {
     const float empty[4] = {-1, 0, 0, 0};
     context_->clear(one.rtv, empty);
     context_->clear_depth(dsv);
-    context_->pixel_shader(ps_pick_);
-    draw_pieces(f, true, 0);
+    draw_pieces(f, true, 0, ps_pick_, ps_pick_);
     context_->no_targets();
     int out = -1;
     std::memcpy(&out, context_->read(one.texture, 0, 0, 1, 1).data(), sizeof out);

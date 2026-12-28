@@ -15,9 +15,16 @@ static_assert(sizeof(ImDrawIdx) == 4);
 
 struct Kept { gpu::Ref<gpu::Texture> texture; gpu::Ref<gpu::View> view; };   // of a texture that ImGui has made
 
+std::vector<gpu::Ref<gpu::View>> of_the_frame;   // what texture_of_frame() was given since the last frame
+
 void ready_again(const ImDrawList*, const ImDrawCmd*) {}   // only a sign for draw()
 
 }  // namespace
+
+ImTextureID texture_of_frame(gpu::View* picture) {
+    if (picture) of_the_frame.emplace_back(picture);
+    return reinterpret_cast<ImTextureID>(picture);
+}
 
 UiDraw::UiDraw(gpu::Device& device) : device_(device), context_(device.context()) {
     corner_ = device_.shader(shader_VSUi, uz::RHIShaderStages::Vertex, "VSUi");
@@ -33,6 +40,7 @@ UiDraw::UiDraw(gpu::Device& device) : device_(device), context_(device.context()
 }
 
 UiDraw::~UiDraw() {
+    of_the_frame.clear();
     for (auto* t : ImGui::GetPlatformIO().Textures) if (t->RefCount == 1) drop(*t);
     ImGui::GetIO().BackendFlags &= ~(ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_RendererHasTextures);
     ImGui::GetIO().BackendRendererName = nullptr;
@@ -79,6 +87,12 @@ void UiDraw::ready(const ImDrawData& d) {
 }
 
 void UiDraw::draw(ImDrawData* d) {
+    put(*d);
+    of_the_frame.clear();
+}
+
+void UiDraw::put(ImDrawData& data) {
+    auto* d = &data;
     if (d->DisplaySize.x <= 0 || d->DisplaySize.y <= 0) return;
     if (d->Textures) for (auto* t : *d->Textures) if (t->Status != ImTextureStatus_OK) bring(*t);
     if (d->TotalVtxCount == 0) return;

@@ -71,7 +71,19 @@ void read_body(const std::filesystem::path& file, Skeleton& s, BodyMesh& mesh) {
         if (const auto& one = s.fingers.back(); one.bone < 1 || one.bone >= n || one.hand < 0 || one.hand > 1) throw std::runtime_error("body.bin: a finger without its bone");
     }
     mesh.maps = j.at("maps").get<std::map<std::string, std::string>>();
-    take_all(b, take_all(b, 32 + text, mesh.vertices, points), mesh.indices, corners);
+    struct Packed { float place[3]; std::int16_t normal[4]; float uv[2]; std::uint8_t bones[4], weights[4]; };   // as the file has it: fewer than 256 bones
+    static_assert(sizeof(Packed) == 36);
+    std::vector<Packed> packed;
+    take_all(b, take_all(b, 32 + text, packed, points), mesh.indices, corners);
+    mesh.vertices.reserve(packed.size());
+    for (const auto& from : packed) {
+        auto& to = mesh.vertices.emplace_back();
+        std::copy(std::begin(from.place), std::end(from.place), to.place);
+        std::copy(std::begin(from.normal), std::end(from.normal), to.normal);
+        std::copy(std::begin(from.uv), std::end(from.uv), to.uv);
+        std::copy(std::begin(from.bones), std::end(from.bones), to.bones);
+        std::copy(std::begin(from.weights), std::end(from.weights), to.weights);
+    }
     for (const auto i : mesh.indices) if (i >= points) throw std::runtime_error("body.bin: a triangle without its vertex");
     for (const auto& v : mesh.vertices) for (const auto bone : v.bones) if (bone >= n) throw std::runtime_error("body.bin: a vertex without its bone");
 }
@@ -473,6 +485,16 @@ void Animator::play(int first, int frames, bool loop, float at, float blend) {
             off_curl_speed_[k] += ((old.curl[k] - old_before.curl[k]) - (source_.curl[k] - before_.curl[k])) * kMotionRate;
         }
     }
+    show();
+}
+
+void Animator::rebase(const Vec3& move, const Quat& turn) {
+    for (auto* p : {&source_, &before_}) { p->hip = turn * p->hip + move; p->turn[0] = turn * p->turn[0]; }
+    off_hip_ = turn * off_hip_;
+    off_hip_speed_ = turn * off_hip_speed_;
+    hip_speed_ = turn * hip_speed_;
+    off_[0] = turn * off_[0] * back(turn);
+    off_speed_[0] = turn * off_speed_[0];
     show();
 }
 

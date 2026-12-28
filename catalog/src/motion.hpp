@@ -31,7 +31,7 @@ struct Skeleton {
 };
 
 struct BodyMesh {
-    struct Vertex { float place[3]; std::int16_t normal[4]; float uv[2]; std::uint8_t bones[4], weights[4]; };
+    struct Vertex { float place[3]; std::int16_t normal[4]; float uv[2]; std::uint16_t bones[4]; std::uint8_t weights[4]; };
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
     std::map<std::string, std::string> maps;   // colour, normal, orm: files from the folder of the animations
@@ -121,6 +121,7 @@ public:
     int span_first() const { return first_; }
     int span_frames() const { return frames_; }
     float at() const { return at_; }
+    float blend() const { return blend_; }     // seconds until half of the old clip is gone
     float left() const { return loop_ ? 1e9f : (frames_ - 1 - at_) / kMotionRate; }   // seconds until the end
     bool playing() const { return frames_ > 0; }
     bool loops() const { return loop_; }
@@ -131,6 +132,9 @@ public:
 private:
     void sample(float at, BodyPose& pose, BodyPose& before) const;
     Root travelled(float from, float to) const;
+public:
+    void rebase(const Vec3& move, const Quat& turn);   // the same pose seen from another root; play() has to follow at once
+private:
     void show();
     const Moves* moves_;
     int first_ = 0, frames_ = 0;

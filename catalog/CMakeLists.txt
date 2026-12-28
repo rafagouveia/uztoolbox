@@ -79,10 +79,10 @@ endfunction()
 shaders(shaders.hlsl READS src/tiling.hlsli src/skin.hlsli src/eye.hlsli src/hair.hlsli ENTRIES VSLit VSDepth VSScreen VSFloor VSLine VSUv VSPicture
     PSLit PSCloth PSCutout PSContact PSMomentsV PSMomentsH PSBlur PSFloor PSLine PSPicture PSPictureUi PSDepth PSUnder PSSpread PSStudio PSPortrait PSPortraitShares PSFade)
 shaders(many.hlsl READS src/shaders.hlsl src/tiling.hlsli src/skin.hlsli src/eye.hlsli src/hair.hlsli ENTRIES PSMany PSManyCloth PSManyUnder PSManyTorn PSManyCut)
-shaders(stage.hlsl ENTRIES VSSet PSSet VSWhole PSLens PSBright PSHalve PSDouble PSFinish VSCast CSGather CSBounce CSForget PSRound PSSmaller PSRough PSPick PSAir)
+shaders(stage.hlsl ENTRIES VSSet PSSet PSSetCut VSWhole PSLens PSBright PSHalve PSDouble PSFinish VSCast VSCastCut PSCastCut PSOpen CSGather CSBounce CSForget PSRound PSSmaller PSRough PSPick PSAir)
 shaders(render.hlsl READS src/shaders.hlsl src/tiling.hlsli src/skin.hlsli src/eye.hlsli src/hair.hlsli src/leaf.hlsli
     ENTRIES VSDay VSGround VSGrass VSSky PSDayCut PSDay PSGround PSGrass PSSky PSAverage PSGlare PSGlareWide PSDevelop)
-shaders(arena.hlsl READS src/skin.hlsli ENTRIES VSWorld VSWorldShadow VSBody VSBodyShadow VSAll PSWorld PSBody PSBehind PSNear PSShow)
+shaders(arena.hlsl READS src/skin.hlsli ENTRIES VSWorld VSWorldShadow VSBody VSBodyShadow VSAll PSWorld PSBody PSBehind PSNear PSShow VSFigureShadow PSFigureShadow PSFigure)
 shaders(photo.hlsl READS src/shaders.hlsl src/tiling.hlsli src/skin.hlsli src/eye.hlsli src/hair.hlsli ENTRIES VSPlant VSEarth VSBehind HSEarth DSEarth PSCut PSCutOne PSLeaf PSHard PSEarth PSClouds PSPanorama
     PSSides PSBeams PSCount PSGather PSBloom PSBloomWide PSFilm CSMatter CSShine CSFollow)
 shaders(fsr.hlsl READS third_party/fsr1/ffx_a.h third_party/fsr1/ffx_fsr1.h ENTRIES PSEasu PSRcas)
@@ -133,7 +133,7 @@ endif()
 add_custom_target(catalog_version COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated/version.h" -P "${CMAKE_CURRENT_SOURCE_DIR}/version.cmake"
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h" VERBATIM)
 add_library(catalog_core STATIC ${OF_THE_SYSTEM} src/system.cpp src/gpu.cpp src/fall.cpp src/library.cpp src/now.cpp src/model.cpp src/cloth.cpp src/renderer.cpp src/renderer_day.cpp src/renderer_studio.cpp src/renderer_photo.cpp src/sound.cpp src/stage.cpp src/live.cpp src/stage_light.cpp
-    src/recorder.cpp src/vfx.cpp src/arena.cpp src/bench.cpp src/blockout.cpp src/motion.cpp src/play.cpp
+    src/recorder.cpp src/vfx.cpp src/arena.cpp src/bench.cpp src/blockout.cpp src/figure.cpp src/motion.cpp src/play.cpp
     ${MESHOPT}/allocator.cpp ${MESHOPT}/simplifier.cpp ${SHADER_HEADERS})
 target_include_directories(catalog_core PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(catalog_core SYSTEM PUBLIC ../third_party PRIVATE ${MESHOPT})
@@ -147,7 +147,7 @@ else()
 endif()
 add_dependencies(catalog_core catalog_version)
 
-add_library(catalog_app STATIC src/ui_draw.cpp src/icons.cpp src/app.cpp src/app_ui.cpp src/app_frame.cpp src/app_activity.cpp src/app_stage.cpp src/app_edit.cpp src/app_render.cpp src/app_vfx.cpp src/app_pieces.cpp src/pieces.cpp src/app_record.cpp src/background.cpp src/hidden_run.cpp src/moves_room.cpp src/restless.cpp)
+add_library(catalog_app STATIC src/ui_draw.cpp src/icons.cpp src/app.cpp src/app_ui.cpp src/app_frame.cpp src/app_activity.cpp src/app_stage.cpp src/app_edit.cpp src/app_render.cpp src/app_vfx.cpp src/app_pieces.cpp src/pieces.cpp src/app_record.cpp src/background.cpp src/hidden_run.cpp src/mounts.cpp src/moves_room.cpp src/restless.cpp)
 target_include_directories(catalog_app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(catalog_app PUBLIC catalog_core catalog_imgui)
 if(WIN32)

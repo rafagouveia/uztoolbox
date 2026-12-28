@@ -36,6 +36,11 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
   (shadows, light thrown back by the room, reflections, beams in the air), with a free camera (lens, aperture, focus, light)
   and a button that takes further pictures. The scene can be changed there: pieces, the pose of the creature and every lamp.
   An effect of UzVFX in the list plays at a click, moving, on both backends (`vfx/uzvfx-live.dll` beside the program); `--effect` draws one without a window.
+  The list "Para ver" holds what became ready and was not seen yet, laid from outside as small files, with "aceito" and "refazer" on each item.
+  In the riding ground the mount, its colour and its saddle are chosen on the same tiles as the saddles of a model: every mount of
+  `Play/mounts.json` is there without a restart, a colour is a change of maps and the choice is kept (`--mount "NAME/COLOUR/SADDLE"`).
+  A piece one wears can lock other choices: extras `"locks": ["saddle"]` beside `choice` dims those tiles while it is worn, in the model view and in the riding ground.
+  Every ground of the game stays as it was left while the program runs: place, look, camera, and who rode sits again.
   `--tab` also opens a window on that tab. The sounds of a creature (`Audios/sounds.json`) are played in time with its clips, with volume and mute.
 - **Delivery:** `delivery.consolidate` joins the pieces of a creature into one skinned mesh with material atlases,
   sockets, collision boxes and LODs. `delivery.cook_uzengine` writes the UzEngine files of a delivery.
@@ -44,6 +49,8 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
 - **FBX:** `export.fbx` writes binary FBX (meshes, material slots, skeleton, weights, clips) from a `.uzsource` document,
   without the Autodesk SDK and without Blender. Every file is read back with ufbx before it is published.
   `import.fbx` reads an FBX of any right-handed axes and unit into such a document and names what it could not take.
+- **Read a .blend:** `import.blend` reads a `.blend` of Blender 5 (meshes, UV, colours, normals, materials, skeleton, weights, clips; sockets and
+  objects in the report) into a `.uzsource` document, without Blender. What it does not compute it refuses by name.
 - **Measures on a mesh:** `geometry.thickness` (way to the next surface behind and in front of every polygon) and
   `geometry.distance` (every vertex to the surface of another mesh), from and to `.uzsource` documents.
 - **Two pieces:** `geometry.distance --signed` says how much of a piece lies behind the surface of another one: how many

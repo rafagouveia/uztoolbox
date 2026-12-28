@@ -63,12 +63,12 @@ UzToolbox is at version **0.1.0**, in development — see [`CHANGELOG.md`](CHANG
 |------|------------|----------------|
 | **Inspection** | `asset.inspect` | Static triangle meshes; no animation or morphs ([details](docs/inspection.md)) |
 | **UV** | `uv.islands`, `uv.audit`, `uv.charts`, `uv.charts_locked`, `uv.charts_floor`, `uv.floor_repair`, `uv.repair`, `uv.checker` | Automatic charts do not replace a hand-planned layout ([details](docs/uv.md)) |
-| **Geometry** | `geometry.validate`, `geometry.simplify`, `geometry.lod`, `geometry.lod_chain`, `geometry.remesh`, `geometry.layers`, `geometry.layer_search`, `geometry.thickness`, `geometry.distance`, `geometry.clay`, `geometry.compare`, `geometry.smooth`, `geometry.carry` | No authored quad flow ([details](docs/geometry.md)) |
+| **Geometry** | `geometry.validate`, `geometry.simplify`, `geometry.lod`, `geometry.lod_chain`, `geometry.remesh`, `geometry.layers`, `geometry.layer_search`, `geometry.thickness`, `geometry.distance`, `geometry.clay`, `geometry.compare`, `geometry.smooth`, `geometry.carry`, `geometry.picture`, `geometry.lay_on`, `geometry.cut`, `geometry.cut_with`, `geometry.tangents` | No authored quad flow ([details](docs/geometry.md)) |
 | **Bake** | `bake.normal_ao`, `bake.maps`, `bake.maps_cage` | CPU only; 16-bit PNG, no EXR ([details](docs/bake.md)) |
 | **References and assembly** | `references.readiness`, `assembly.measure`, `assembly.apply`, `assembly.evidence` | Rigid placement only ([details](docs/assembly.md)) |
 | **Hair** | `hair.atlas`, `hair.cards`, `hair.lod`, `hair.cards_glb`, `hair.cards_skinned_glb`, `hair.motion`, `hair.contracts` | Cards only; groom export is refused as not implemented ([details](docs/hair.md)) |
 | **Rig** | `rig.validate_skeleton`, `rig.weights`, `rig.weights_masked`, `rig.weights_transfer`, `rig.rom`, `rig.rom_evidence` | Linear blend skinning; no physics ([details](docs/rig.md)) |
-| **Export and delivery** | `export.skinned_glb`, `export.textured_glb`, `export.skinned_textured_glb`, `export.fbx`, `import.fbx`, `export.blend`, `delivery.consolidate`, `delivery.cook_uzengine` | GLB, UzEngine files and FBX of meshes, skeletons and clips, written and read; `.blend` written without Blender; no blend shapes ([details](docs/export-and-delivery.md), [.blend](docs/blend-export.md), [source document](docs/source-document.md)) |
+| **Export and delivery** | `export.skinned_glb`, `export.textured_glb`, `export.skinned_textured_glb`, `export.fbx`, `import.fbx`, `export.blend`, `import.blend`, `delivery.consolidate`, `delivery.cook_uzengine` | GLB, UzEngine files and FBX of meshes, skeletons and clips, written and read; `.blend` written without Blender; no blend shapes ([details](docs/export-and-delivery.md), [.blend](docs/blend-export.md), [source document](docs/source-document.md)) |
 | **Production log** | `production.inspect` | Read-only replay of an Assets3D log ([details](docs/production.md)) |
 
 An operation report is a measurement, not the approval of an asset.
@@ -131,9 +131,9 @@ These are build requirements. The built executable needs none of them.
 ```powershell
 git clone git@github.com:uzmigames/uztoolbox.git
 cd uztoolbox
-cmake -S . -B out -G "Visual Studio 17 2022" -A x64
-cmake --build out --config Release --parallel
-.\out\Release\UzAsset3D.exe --version
+cmake -S . -B out/fbx -G "Visual Studio 17 2022" -A x64
+cmake --build out/fbx --config Release --parallel
+.\out\fbx\Release\UzAsset3D.exe --version
 ```
 
 On Linux the executable is `out/UzAsset3D`, and the window is a program beside it, `out/UzAsset3DWorkbench`:
@@ -147,30 +147,30 @@ ctest --test-dir out --output-on-failure --parallel 4
 To write the package (the executable, its SBOM and the SHA-256 manifest; on Linux also the window and its licence):
 
 ```powershell
-cmake --install out --config Release --prefix out/package
+cmake --install out/fbx --config Release --prefix out/package
 ```
 
 ### Run
 
 ```powershell
 # List every operation with its parameters.
-.\out\Release\UzAsset3D.exe operations
+.\out\fbx\Release\UzAsset3D.exe operations
 
 # Measure the UV of a mesh.
-.\out\Release\UzAsset3D.exe op uv.islands low.glb --output islands.json
+.\out\fbx\Release\UzAsset3D.exe op uv.islands low.glb --output islands.json
 
 # Bake every mesh map from a high to a low.
-.\out\Release\UzAsset3D.exe op bake.maps --source low=low.glb --source high=high.glb --output-dir bake --resolution 4096
+.\out\fbx\Release\UzAsset3D.exe op bake.maps --source low=low.glb --source high=high.glb --output-dir bake --resolution 4096
 
 # Simplify a mesh to half of its triangles.
-.\out\Release\UzAsset3D.exe op geometry.simplify --source input=mesh.glb --output-dir lod1 --ratio 0.5
+.\out\fbx\Release\UzAsset3D.exe op geometry.simplify --source input=mesh.glb --output-dir lod1 --ratio 0.5
 ```
 
 ### Test
 
 ```powershell
-ctest --test-dir out -C Release -LE release --output-on-failure --parallel 4   # unit and integration tests
-ctest --test-dir out -C Release -L release --output-on-failure                 # release qualification
+ctest --test-dir out/fbx -C Release -LE release --output-on-failure --parallel 4   # unit and integration tests
+ctest --test-dir out/fbx -C Release -L release --output-on-failure                 # release qualification
 ```
 
 Desktop and GPU tests are off by default (`-DUZASSET_WORKBENCH_TESTS=ON`, `-DUZASSET_PREVIEW_RUNTIME=<dll>`).

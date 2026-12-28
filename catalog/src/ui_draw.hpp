@@ -2,10 +2,12 @@
 #pragma once
 #include "gpu.hpp"
 
-struct ImDrawData;
-struct ImTextureData;
+#include <imgui.h>
 
 namespace catalog {
+
+// A picture for the draw list of this frame. The list keeps only its address: whatever is let go of while the frame is still being put together (a newer small picture, a set that is left) stays until the frame is drawn.
+ImTextureID texture_of_frame(gpu::View* picture);
 
 class UiDraw {   // of the ImGui context that is current when it is made
 public:
@@ -14,6 +16,7 @@ public:
     void draw(ImDrawData* data);   // into the target that is bound
 
 private:
+    void put(ImDrawData& data);
     void ready(const ImDrawData& data);
     void bring(ImTextureData& texture);
     void drop(ImTextureData& texture);

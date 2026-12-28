@@ -278,15 +278,15 @@ struct Symbols {   // of one log: read by addr2line of binutils
 void* card_library() { return dlopen("libnvidia-ml.so.1", RTLD_NOW); }
 void* call_of(void* library, const char* name) { return dlsym(library, name); }
 std::string card_of_kernel() {   // the largest one that it looks after itself (amdgpu)
-    double used = 0, total = 0;
+    std::uint64_t used = 0, total = 0;
     std::error_code none;
     for (const auto& card : fs::directory_iterator("/sys/class/drm", none)) {
-        double u = 0, t = 0;
+        std::uint64_t u = 0, t = 0;
         std::ifstream(card.path() / "device/mem_info_vram_used") >> u;
         std::ifstream(card.path() / "device/mem_info_vram_total") >> t;
         if (t > total) { total = t; used = u; }
     }
-    return total ? card_line(used, total) : std::string();
+    return total ? card_line(total, total - std::min(used, total), used) : std::string();
 }
 
 bool asks(const std::string& text) {   // yes or no

@@ -3,6 +3,7 @@
 #include "app.hpp"
 #include "vfx.hpp"
 #include "icons.hpp"
+#include "ui_draw.hpp"
 #include "ui_parts.hpp"
 
 #include <imgui_internal.h>
@@ -209,7 +210,7 @@ bool App::row(const Entry& entry, const Listed& model, bool sub, bool selected) 
     if (!sub && entry.scenery)
         for (const auto& m : entry.models) if (!m.picture.empty()) { face = &m; break; }
     const auto* t = tile(entry, *face);
-    if (t && t->texture.picture) draw->AddImageRounded(reinterpret_cast<ImTextureID>(t->texture.picture.get()), lo, hi, {0, 0}, {1, 1}, IM_COL32_WHITE, px(3));
+    if (t && t->texture.picture) draw->AddImageRounded(texture_of_frame(t->texture.picture.get()), lo, hi, {0, 0}, {1, 1}, IM_COL32_WHITE, px(3));
     else draw->AddRectFilled(lo, hi, IM_COL32(0x3f, 0x40, 0x44, 255), px(3));
     const float x = hi.x + px(9), room = end.x - x - pad, line = ImGui::GetTextLineHeight();
     if (sub) {
@@ -463,7 +464,7 @@ void App::picture(ImDrawList* draw, const Texture& texture, ImVec2 lo, ImVec2 hi
         const auto& d = *static_cast<const Data*>(cmd->UserCallbackData);
         d.renderer->begin_picture_ui(d.view, d.mask);
     }, const_cast<Data*>(&data), sizeof data);
-    draw->AddImage(reinterpret_cast<ImTextureID>(texture.picture.get()), lo, hi, uv0, uv1);
+    draw->AddImage(texture_of_frame(texture.picture.get()), lo, hi, uv0, uv1);
     draw->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState);
 }
 
@@ -588,6 +589,7 @@ void App::middle(ImVec2 at, ImVec2 size) {
         GetWindowDrawList()->AddRectFilled(lo, {lo.x + wide.x + px(16), lo.y + wide.y + px(8)}, (kBack & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 190), px(4));
         GetWindowDrawList()->AddText({lo.x + px(8), lo.y + px(4)}, told[0].ink, text.c_str());
     }
+    wear_tiles(at, size);
     piece_list(at, size);
     ImGui::End();
 }
@@ -600,7 +602,7 @@ void App::arrival(ImVec2 at, ImVec2 size) {
     const float side = std::min(px(128), std::min(size.x, size.y) * .4f), line = ImGui::GetTextLineHeight(), radius = px(8);
     const float x = std::round(at.x + size.x / 2);
     float y = std::round(at.y + (size.y - side - line * 2 - px(24)) / 2);
-    if (face && face->texture.picture) draw->AddImageRounded(reinterpret_cast<ImTextureID>(face->texture.picture.get()), {x - side / 2, y}, {x + side / 2, y + side}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 150), px(6));
+    if (face && face->texture.picture) draw->AddImageRounded(texture_of_frame(face->texture.picture.get()), {x - side / 2, y}, {x + side / 2, y + side}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 150), px(6));
     else draw->AddRectFilled({x - side / 2, y}, {x + side / 2, y + side}, kRaised, px(6));
     y += side + px(14);
     ImGui::PushFont(bold(), 0);
@@ -619,7 +621,7 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
     const ImVec2 drawn = film_size(size), to{at.x + std::floor(size.x), at.y + std::floor(size.y)};
     const int w = static_cast<int>(drawn.x), h = static_cast<int>(drawn.y);
     if (renderer_.away()) {   // the next model is on its way to the card
-        if (drawn_ && !model_changed_) GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, to);
+        if (drawn_ && !model_changed_) GetWindowDrawList()->AddImage(texture_of_frame(drawn_), at, to);
         return;
     }
     const bool swings = [&] { const Tempo::In part(tempo_, Tempo::Cloth); return renderer_.move_cloth(now, passed_, animating() ? speed : 0); }();
@@ -657,7 +659,7 @@ void App::draw_model(const View& asked, ImVec2 at, ImVec2 size, bool in_hand) {
     }
     if (swings && !animating()) wake(2);   // the clip stands, the cloth not yet
     film_picture();
-    GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, to);
+    GetWindowDrawList()->AddImage(texture_of_frame(drawn_), at, to);
 }
 
 // The middle is the last thing used here: its hover and its clicks are those of the scene.
@@ -810,9 +812,12 @@ void App::counts(ImVec2 at, float width) {
     const bool alone = view_.only >= 0, own = alone && on_own_file();   // its own file: nothing was left out, and it may be another state than the one of the scene
     const auto of = alone ? object_counts(view_.only) : Counted{"", shown_.triangles, shown_.vertices, {}};
     const auto here = static_cast<std::int64_t>(alone ? model.objects[view_.only].triangles : model.triangles());
-    lines.push_back(thousands(level_ || own || !of.triangles ? here : of.triangles) + " triangles");
-    if (!level_ && !own && shown_.reduced && here < of.triangles) lines.back() += " (" + shortened(here) + " on screen)";
-    lines.push_back(thousands(level_ ? static_cast<std::int64_t>(level_points_) : own ? static_cast<std::int64_t>(own_points_) : of.vertices ? of.vertices : static_cast<std::int64_t>(model.vertices.size())) + " vertices");
+    const bool some = !alone && !wardrobe_.empty();   // the index counts all saddles of the file, not the one that is worn
+    std::size_t worn_points = 0;
+    for (const auto& o : model.objects) if (o.choice.empty() || worn(o.choice) == o.label) worn_points += o.points;
+    lines.push_back(thousands(some || level_ || own || !of.triangles ? here : of.triangles) + " triangles");
+    if (!some && !level_ && !own && shown_.reduced && here < of.triangles) lines.back() += " (" + shortened(here) + " on screen)";
+    lines.push_back(thousands(some ? static_cast<std::int64_t>(worn_points) : level_ ? static_cast<std::int64_t>(level_points_) : own ? static_cast<std::int64_t>(own_points_) : of.vertices ? of.vertices : static_cast<std::int64_t>(model.vertices.size())) + " vertices");
     count_pieces(lines[0], lines[1]);
     lines.push_back(!drawing ? "idle" : pace_ > 0 ? std::to_string(std::lround(pace_)) + " fps" : "\xe2\x80\xa6 fps");
     if (const double ms = renderer_.frame_ms(); ms > 0) {
@@ -1030,8 +1035,11 @@ void App::data_column(ImVec2 at, ImVec2 size) {
             const auto& b = alone ? model->objects[view_.only].box : model->box;
             if (level_) line("level of detail", "LOD" + std::to_string(level_));
             if (!of.state.empty()) line("step", of.state);
-            line("triangles", thousands(count(level_ || own ? 0 : of.triangles, here)));
-            line("vertices", thousands(level_ ? static_cast<std::int64_t>(level_points_) : own ? static_cast<std::int64_t>(own_points_) : count(of.vertices, model->vertices.size())));
+            const bool some = !alone && !wardrobe_.empty();
+            std::size_t worn_points = 0;
+            for (const auto& o : model->objects) if (o.choice.empty() || worn(o.choice) == o.label) worn_points += o.points;
+            line("triangles", thousands(count(some || level_ || own ? 0 : of.triangles, here)));
+            line("vertices", thousands(some ? static_cast<std::int64_t>(worn_points) : level_ ? static_cast<std::int64_t>(level_points_) : own ? static_cast<std::int64_t>(own_points_) : count(of.vertices, model->vertices.size())));
             if (!scene || alone) line("size (W \xc3\x97 D \xc3\x97 H)", cm(b.lo.x, b.hi.x) + " \xc3\x97 " + cm(b.lo.z, b.hi.z) + " \xc3\x97 " + cm(b.lo.y, b.hi.y) + " cm");
             if (shown_.objects > 1 && !alone) line(scene ? shown_.unit.c_str() : "objects", thousands(shown_.objects));
             if (!scene) line("materials", thousands(count(shown_.materials, model->materials.size() - 1)));

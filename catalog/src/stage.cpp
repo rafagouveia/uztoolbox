@@ -7,6 +7,7 @@
 #include "shaders/PSHalve.hpp"
 #include "shaders/PSLens.hpp"
 #include "shaders/PSSet.hpp"
+#include "shaders/PSSetCut.hpp"
 #include "shaders/VSSet.hpp"
 #include "shaders/VSWhole.hpp"
 
@@ -192,7 +193,7 @@ Set read_set(const std::filesystem::path& file, const std::filesystem::path& roo
 Stage::Stage(Renderer& renderer) : renderer_(renderer), device_(renderer.device()), context_(renderer.context()) {
 #define SHADER(kind, member, name) member = device_->shader(shader_##name, uz::RHIShaderStages::kind, #name)
     SHADER(Vertex, vs_set_, VSSet); SHADER(Vertex, vs_whole_, VSWhole);
-    SHADER(Pixel, ps_set_, PSSet); SHADER(Pixel, ps_lens_, PSLens); SHADER(Pixel, ps_bright_, PSBright);
+    SHADER(Pixel, ps_set_, PSSet); SHADER(Pixel, ps_set_cut_, PSSetCut); SHADER(Pixel, ps_lens_, PSLens); SHADER(Pixel, ps_bright_, PSBright);
     SHADER(Pixel, ps_halve_, PSHalve); SHADER(Pixel, ps_double_, PSDouble); SHADER(Pixel, ps_finish_, PSFinish);
 #undef SHADER
     layout_ = device_->layout({{"POSITION", 0, gpu::Format::RGB32Float, 0}, {"NORMAL", 0, gpu::Format::RGBA16Snorm, 12}, {"TEXCOORD", 0, gpu::Format::RG16Unorm, 20},
@@ -322,7 +323,7 @@ void Stage::pass(gpu::Shader* shader, const Target& to, const Target& from, cons
     context_->draw(3);
 }
 
-void Stage::draw_pieces(const FrameData& f, bool with_model, int chosen) {   // into the target and with the pixel shader that are bound
+void Stage::draw_pieces(const FrameData& f, bool with_model, int chosen, gpu::Shader* whole, gpu::Shader* cut) {   // into the target that is bound; cut: for what has holes painted in it
     context_->write(frame_, &f, sizeof f);
     context_->constants(0, {frame_, draw_});
     context_->resources(0, {parts_view_});
@@ -352,12 +353,17 @@ void Stage::draw_pieces(const FrameData& f, bool with_model, int chosen) {   // 
         o.share = 1.f / std::max(rounds_, 1);
         o.chosen = chosen;
         for (const auto& b : set_.live->batches) {
-            if (!with_model && !b.kind) continue;
+            if (!with_model && (!b.kind || b.kind == kStrand)) continue;
             o.first = b.first;
+            o.cutoff = b.cutoff;
+            o.even = b.even;
             next(b.kind, b.maps);
+            context_->pixel_shader(b.cutoff > 0 ? cut : whole);
             context_->draw_indexed(b.range.count, b.count, b.range.first, static_cast<int>(b.range.base));
         }
     }
+    o.cutoff = o.even = 0;
+    context_->pixel_shader(whole);
     for (const auto& d : set_.draws) {
         next(d.kind, d.maps);
         context_->draw_indexed(d.count, 1, d.first, 0);
@@ -390,16 +396,20 @@ gpu::View* Stage::draw(const Lens& lens, int width, int height, bool marked) {
     f.finish = {set_.exposure + lens.light, set_.saturation, set_.vignette, set_.bloom};
     f.cube = {set_.cube_low, set_.cube_span, static_cast<float>(set_.cube_side), 1 / 255.f};
     f.melt_edge = set_.melt_edge;
+    put_sky(f, set_);
 
     context_->viewport(width, height);
     context_->resources(6, {round_});
-    context_->pixel_shader(ps_set_);
     context_->targets(samples_.rtv, dsv_);
     const float haze = 1 - std::exp(-set_.fog * 25);   // a gap in the backdrop shows the air of the room, not a black hole
     const float empty[4] = {set_.fog_colour.x * haze, set_.fog_colour.y * haze, set_.fog_colour.z * haze, 60};
     context_->clear(samples_.rtv, empty);
     context_->clear_depth(dsv_);
-    draw_pieces(f, true, marked ? chosen_ : 0);
+    if (f.zenith.w > 0) {
+        context_->write(frame_, &f, sizeof f);
+        draw_sky(lens);
+    }
+    draw_pieces(f, true, marked ? chosen_ : 0, ps_set_, ps_set_cut_);
     renderer_.lap("pieces");
     context_->no_targets();
     context_->resolve(folded_.texture, samples_.texture);

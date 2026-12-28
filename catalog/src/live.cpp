@@ -111,6 +111,13 @@ std::shared_ptr<Live> Live::read(const json& j, const std::vector<std::uint8_t>&
     s.floor_ = j.at("floor");
     s.reach = j.at("reach"); s.haze = j.at("haze"); s.lift = j.at("lift"); s.pitch = j.at("pitch");
     s.sky = triple(j.at("sky"));
+    if (j.contains("daylight")) {
+        const auto& d = j.at("daylight");
+        const auto& sun = d.at("sun");   // turn, up, size, light, colour: as a lamp of the rig, without its distance
+        const float light = sun.at(3);
+        const auto hue = triple(sun.at(4));
+        s.day = Daylight{triple(d.at("zenith")), triple(d.at("horizon")), triple(d.at("ground")), {hue.x * light, hue.y * light, hue.z * light}, triple(d.at("returns")), sun.at(0), sun.at(1), sun.at(2)};
+    }
     s.mood = j.at("mood").get<std::map<std::string, float>>();
     s.props = j.at("props").get<std::vector<std::string>>();
     s.camera = triple(j.at("camera").at("at"));
@@ -122,7 +129,7 @@ std::shared_ptr<Live> Live::read(const json& j, const std::vector<std::uint8_t>&
         s.pieces.push_back(o);
     }
     for (const auto& p : j.value("left", nlohmann::json::array())) s.left_out.push_back({p.at("name"), p.at("group"), p.at("what")});
-    for (const auto& c : j.at("creatures")) s.actors.push_back({c.at("clip"), c.at("frame"), c.at("at").at(0), c.at("at").at(1), c.at("turn"), c.value("scale", 1.f), c.value("glow", 1.f), c.value("model", 0)});
+    for (const auto& c : j.at("creatures")) s.actors.push_back({c.at("clip"), c.at("frame"), c.at("at").at(0), c.at("at").at(1), c.at("turn"), c.value("scale", 1.f), c.value("glow", 1.f), c.value("model", 0), c.value("wear", Worn{})});
     for (const auto& [name, l] : j.at("lights").items()) {
         const auto c = triple(l.at(5));
         s.rig.push_back({name, l.at(0), l.at(1), l.at(2), l.at(3), l.at(4), c, l.size() > 6 ? l.at(6).get<float>() : 70.f});
@@ -210,12 +217,21 @@ std::shared_ptr<Live> Live::read(const json& j, const std::vector<std::uint8_t>&
     const json models = j.contains("models") ? j.at("models") : json::array({j.at("model")});
     std::vector<std::future<Model>> loading;
     for (const auto& m : models) loading.push_back(std::async(std::launch::async, [file = m.contains("glb") ? root / wide(m.at("glb")) : glb] { return load_glb(file, {}, false); }));
+    for (const auto& a : s.actors) if (a.model < 0 || a.model >= static_cast<int>(models.size())) throw std::runtime_error("this set names a model it does not have");
+    s.bare_.resize(s.actors.size());
     for (auto& l : loading) {
+        const int which = static_cast<int>(s.bodies_.size());
         auto& b = s.bodies_.emplace_back();
         b.model = l.get();
+        std::vector<char> worn(b.model.draws.size(), 0);   // by one of them at least
+        for (std::size_t a = 0; a < s.actors.size(); ++a) {
+            if (s.actors[a].model != which) continue;
+            s.bare_[a] = unworn_of(b.model, s.actors[a].wear);
+            for (std::size_t d = 0; d < worn.size(); ++d) if (s.wears(static_cast<int>(a), static_cast<int>(d))) worn[d] = 1;
+        }
         for (std::size_t d = 0; d < b.model.draws.size(); ++d) {
             const auto& from = b.model.draws[d];
-            if (b.model.materials[from.material].blended) continue;   // it has no way of drawing it: a shade would be a solid shell
+            if (b.model.materials[from.material].blended || !worn[d]) continue;   // it has no way of drawing it: a shade would be a solid shell
             Skinned o{static_cast<int>(d), 0, static_cast<std::uint32_t>(s.indices.size())};
             for (std::uint32_t k = 0; k < from.index_count; ++k) { const auto i = b.model.indices[from.first_index + k]; s.indices.push_back(i); o.corners = std::max(o.corners, i + 1); }
             b.skinned.push_back(o);
@@ -224,7 +240,6 @@ std::shared_ptr<Live> Live::read(const json& j, const std::vector<std::uint8_t>&
     }
     for (std::size_t a = 0; a < s.actors.size(); ++a) {
         const int which = s.actors[a].model;
-        if (which < 0 || which >= static_cast<int>(s.bodies_.size())) throw std::runtime_error("this set names a model it does not have");
         const auto& body = s.bodies_[which];
         const auto& skins = models.at(which);
         const auto part = static_cast<std::uint32_t>(s.parts.size());
@@ -234,15 +249,23 @@ std::shared_ptr<Live> Live::read(const json& j, const std::vector<std::uint8_t>&
         s.of_piece.push_back(-2 - static_cast<int>(a));
         s.placed_of_.emplace_back();
         std::uint32_t base = s.body_.back();
-        s.vertices.resize(s.vertices.size() + body.corners);
+        std::uint32_t corners = 0;
+        for (const auto& d : body.skinned) if (s.wears(static_cast<int>(a), d.draw)) corners += d.corners;
+        s.vertices.resize(s.vertices.size() + corners);
+        const auto strands = skins.value("strands", json::object());   // hair by object: how rough it is; its third map tells of strands, not of a surface
         for (const auto& d : body.skinned) {
+            if (!s.wears(static_cast<int>(a), d.draw)) continue;
             const auto& from = body.model.draws[d.draw];
+            const auto& material = body.model.materials[from.material];
             const auto& tools = skins.at("tools");
             const auto& name = body.model.objects[from.object].name;
+            const auto part_of = name + "/" + material.name;   // an object of two materials has maps for each
             Batch b;
-            b.kind = body.model.materials[from.material].name == "Hair" ? kFur : 0;
+            b.kind = strands.contains(name) ? kStrand : material.name == "Hair" ? kFur : 0;
+            if (b.kind == kStrand) b.even = strands.at(name);
             int n = 0;
-            for (const auto& t : tools.contains(name) ? tools.at(name) : skins.at("maps")) if (n < 4) b.maps[n++] = t;
+            for (const auto& t : tools.contains(part_of) ? tools.at(part_of) : tools.contains(name) ? tools.at(name) : skins.at("maps")) if (n < 4) b.maps[n++] = t;
+            if (b.maps[0] >= 0) b.cutoff = material.cutoff;
             b.range = {d.first_index, from.index_count, base, d.corners};
             b.first = static_cast<std::uint32_t>(s.placed.size());
             b.count = 1;
@@ -287,7 +310,7 @@ void Live::put_points(std::uint32_t which) {
         const auto& v = vertices[b.range.base + k];
         auto& o = points[p.light + k];
         XMStoreFloat3(reinterpret_cast<XMFLOAT3*>(o.at), XMVector3Transform(XMVectorSet(v.at[0], v.at[1], v.at[2], 1), m));
-        o.normal = packed(XMVector3Normalize(XMVector3TransformNormal(XMVectorSet(v.normal[0], v.normal[1], v.normal[2], 0), m)), b.kind == 0 || b.kind == kFur);
+        o.normal = packed(XMVector3Normalize(XMVector3TransformNormal(XMVectorSet(v.normal[0], v.normal[1], v.normal[2], 0), m)), b.kind == 0 || b.kind == kFur || b.kind == kStrand);
     }
     new_points.push_back({p.light, b.range.points});
 }
@@ -303,6 +326,11 @@ void Live::place_piece(int piece) {
         put(parts[i], matrix_of(laid_[i]) * move);
         for (const auto w : placed_of_[i]) put_points(w);
     }
+}
+
+XMFLOAT3 Live::sun_way() const {
+    const float a = std::atan2(camera.y - target.y, camera.x - target.x) + XMConvertToRadians(day->turn), up = XMConvertToRadians(day->up);
+    return {std::cos(a) * std::cos(up), std::sin(a) * std::cos(up), std::sin(up)};
 }
 
 void Live::place_actor(int actor) {
@@ -321,6 +349,7 @@ void Live::place_actor(int actor) {
     std::vector<float> under;
     std::uint32_t to = body_[actor];
     for (const auto& s : skinned_) {
+        if (!wears(actor, s.draw)) continue;
         const auto& d = model_.draws[s.draw];
         for (std::uint32_t k = 0; k < s.corners; ++k, ++to) {
             const auto& v = model_.vertices[d.base_vertex + k];

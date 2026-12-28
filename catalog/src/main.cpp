@@ -17,7 +17,7 @@
 //             [--live N: N pictures out-1.png ... two seconds apart, while files of that folder are swapped; with it what the program took over and refused]
 //   UzCatalog --screenshot out.png --effect FILE.uzvc [--effect-at x,y,z] [--effect-time s] [--model FILE] [--film N --every s]    no window: an effect of UzVFX, alone or on the model
 //   UzCatalog --screenshot out.png --ui [--click x,y [--soon N]] [--effect-time s] [--blocks list|work,below[=HEIGHT],details]    no window: the interface, after a click there (N frames after it, not waiting for what is read), with the effect that is open at that moment
-//             --blocks: only these blocks are open ("none": the model alone); [--at-work N] so many jobs are pretended; [--words "WORDS|NOTE"] as Pipeline/panel/show.py says them
+//             --blocks: only these blocks are open ("none": the model alone); [--at-work N] so many jobs are pretended; [--to-see N] so many items of "Para ver"; [--words "WORDS|NOTE"] as Pipeline/panel/show.py says them
 //   UzCatalog --check                                    no window: opens every model of the list
 //   UzCatalog --switches N --report out.json [--older DIR] [--hold S]    no window: video memory and time per switch; waits S
 //                                                        seconds on the first model and again on it at the end
@@ -28,6 +28,7 @@
 //   UzCatalog --hidden-run S --report out.json --record FILE.mp4 [--seconds N] --mode cinematic --model ID [--clip NAME] [--eye ...] [--upscale quality]   without showing it: the camera goes round, first
 //             unrecorded, then a film of it is taken; the report has the time of a picture in both, and what the film is
 //   UzCatalog --crash-test memory|worker|terminate|throw|purecall|parameter|stack|heap|card [--hidden-run 1]    falls on purpose: its log is in Pipeline/panel/cache/crash
+//   any of them with --list FILE     reads that list and not Pipeline/panel/cache/catalog.json, from the project folder: cache/catalog-work.json also has the photo sets still in work
 //   any of them with --backend d3d11|d3d12     how it talks to the video card (d3d12 when not said; on Linux there is only vulkan); with [--card-debug | --card-validate]: what the debug layer of Direct3D finds goes to stderr, and without a window the program ends with 3
 // Whoever falls starts the program again with --fell LOG and what belongs to it (fall.hpp); --again opens the window too.
 #include "app.hpp"
@@ -67,7 +68,7 @@ struct Arguments {
 };
 
 Arguments parse(const std::vector<std::string>& list) {
-    static const std::set<std::string> valued{"at-work", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live"},
+    static const std::set<std::string> valued{"wear", "at-work", "to-see", "words", "blocks", "hide", "only", "click", "soon", "effect", "effect-at", "effect-time", "studio", "root", "from", "model", "screenshot", "size", "mode", "side", "clip", "time", "off", "texture", "filter", "order", "switches", "report", "record", "seconds", "older", "hold", "hidden-run", "lod", "tab", "step", "object", "area", "upscale", "scaling", "shot", "edit", "look", "light", "sun", "eye", "moves", "keys", "film", "set", "cloth", "wind", "every", "restless", "seed", "crash-test", "fell", "process", "thread", "pointers", "bench", "backend", "skin-light", "skin-spread", "skin-all", "hair-cut", "animations", "ground", "live", "mount", "list"},
         plain{"again", "ui", "skeleton", "grid", "backdrop", "check", "root-motion", "moving", "tour", "card-debug", "card-validate"};
     Arguments out;
     for (std::size_t i = 1; i < list.size(); ++i) {
@@ -123,13 +124,25 @@ double opened_ms = 0;   // from the order to open a model until its first pictur
 int bench_of(App& app, const Arguments& a, int width, int height, bool clocked, const std::function<void(int)>& draw);
 
 // The room as it runs in the window, for so many pictures, one every two seconds: files that change meanwhile are taken over. Prints the longest wait for a picture.
+Ride ride_of(const std::string& text) {   // Destrier/Raven/Pack: the mount, its colour, its saddle
+    std::istringstream in(text);
+    std::string mount, coat, saddle;
+    std::getline(in, mount, '/'), std::getline(in, coat, '/'), std::getline(in, saddle, '/');
+    Ride out{mount, coat, {}};
+    if (!saddle.empty()) out.worn["saddle"] = saddle;
+    return out;
+}
 int moves_live(App& app, MovesRoom& room, const Arguments& a, int width, int height) {
     const auto out = std::filesystem::path(wide(a.get("screenshot")));
     auto last = ticks();
     double longest = 0;
     const int count = std::stoi(a.get("live"));
+    std::istringstream mounts(a.get("mount"));   // several with commas: another one before each picture
     for (int i = 1; i <= count; ++i) {
-        for (const auto from = ticks(); milliseconds(from) < 2000;) {
+        if (std::string one; std::getline(mounts, one, ',')) room.ride_with(ride_of(one));
+        double change = 0;
+        for (const auto from = ticks(); milliseconds(from) < 2000 || (room.changing() && milliseconds(from) < 60000);) {
+            if (room.changing()) change = milliseconds(from);
             const double passed = milliseconds(last);
             last = ticks();
             app.poll();
@@ -138,7 +151,7 @@ int moves_live(App& app, MovesRoom& room, const Arguments& a, int width, int hei
             longest = std::max(longest, milliseconds(last));
         }
         write_png(out.parent_path() / (out.stem().wstring() + L"-" + std::to_wstring(i) + L".png"), picture_of(app, width, height, 1));
-        std::printf("picture %d: %zu clips, longest %.0f ms%s%s\n", i, room.clips(), longest, room.refused().empty() ? "" : ", ", room.refused().c_str());
+        std::printf("picture %d: %zu clips, longest %.0f ms, changed after %.0f ms%s%s\n", i, room.clips(), longest, change, room.refused().empty() ? "" : ", ", room.refused().c_str());
         std::fflush(stdout);
         longest = 0;
         last = ticks();
@@ -153,6 +166,7 @@ int moves_picture(App& app, const Arguments& a, int width, int height) {
     auto& room = app.moves();
     if (!room.ready()) throw std::runtime_error(room.status());
     room.show_bones(a.has("skeleton"));
+    if (a.has("mount")) room.ride_with(ride_of(a.get("mount").substr(0, a.get("mount").find(','))));
     if (a.has("ground")) room.set_ground(a.get("ground"));
     if (a.has("live")) {
         if (a.get("moves") == "game") room.show_game();
@@ -270,6 +284,12 @@ int screenshot(App& app, const Arguments& a) {
             if (!app.look() || app.look()->name != (a.get("look") == "Render" || a.get("look") == "Cinematic" ? "Painted" : a.get("look")) || !app.on_own_file()) throw std::runtime_error(app.status().empty() ? "this piece has no such look, or its file was not made yet (Pipeline/panel/piece_look.py)" : app.status());
         }
     }
+    if (a.has("wear")) {   // --wear "saddle=Pack", --wear "saddle=": as a click on its tile
+        const auto told = a.get("wear");
+        const auto cut = told.find('=');
+        if (cut == std::string::npos) throw std::runtime_error("--wear wants choice=label, as in saddle=War.");
+        if (const auto wrong = app.wear(told.substr(0, cut), told.substr(cut + 1)); !wrong.empty()) throw std::runtime_error(wrong);
+    }
     if (a.has("hide") || a.has("only")) {   // --hide "Saddle,Coat", --only "Body": as the eyes of the list do it
         std::vector<std::string> names;
         std::istringstream list(a.get("hide"));
@@ -384,9 +404,9 @@ int screenshot(App& app, const Arguments& a) {
     if (a.has("blocks")) {
         const auto open = "," + a.get("blocks") + ",";
         const auto has = [&](const char* name) { return open.find("," + std::string(name) + ",") != std::string::npos; };
-        Sides sides{has("list") || has("work"), open.find(",below") != std::string::npos, has("details")};
+        Sides sides{has("list") || has("work") || has("to-see"), open.find(",below") != std::string::npos, has("details")};
         if (const auto high = open.find(",below="); high != std::string::npos) sides.below_high = std::clamp(std::stof(open.substr(high + 7)), 0.f, kHighest);
-        app.set_blocks(sides, has("work"));
+        app.set_blocks(sides, has("to-see") ? Beside::ToSee : has("work") ? Beside::Work : Beside::Area);
     }
     if (a.has("at-work")) {
         const auto now = static_cast<double>(std::time(nullptr));
@@ -396,6 +416,18 @@ int screenshot(App& app, const Arguments& a) {
             jobs.push_back({entries.empty() ? "" : entries[i * 7 % entries.size()].id, "high", i % 2 ? "the hands and the line on the forearms are being repaired, the second version follows" : "the high is made", {}, i % 2 ? 0 : 900., now - 75 - 200 * i, i > 2, {}});
         }
         app.pretend(jobs);
+        settle(app);
+    }
+    if (a.has("to-see")) {   // the second with its field open
+        const char* const said[][2] = {{"Cavalo: trança nova", "A queda da trança no pescoço e o laço na ponta."}, {"Goatfiend: pintura do peito", "Pele do peito e das mãos de perto, na luz do estúdio."}, {"Pátio do torneio: areia", "Se a pista parece usada, sem repetição visível."}};
+        const auto now = static_cast<double>(std::time(nullptr));
+        const auto& entries = app.library().entries;
+        std::vector<ToSee> items;
+        for (int i = 0; i < std::stoi(a.get("to-see")) && !entries.empty(); ++i) {
+            const auto& e = entries[i * 7 % entries.size()];
+            items.push_back({"item-" + std::to_string(i), said[i % 3][0], e.id, "model", e.models.empty() ? "" : e.models.front().picture, said[i % 3][1], 1, now - 1500 - 40000. * i});
+        }
+        app.pretend(std::move(items), "item-1");
         settle(app);
     }
     if (a.has("words")) {
@@ -539,6 +571,8 @@ int start(const std::vector<std::string>& list) {
         }
         const auto root = find_root(a);
         fall::watch(root, run, !quiet);
+        App::index_file = wide(a.get("list"));
+        if (a.has("list") && !std::filesystem::is_regular_file(root / App::index_file)) throw std::runtime_error("--list: no such file, " + a.get("list"));
         if (a.has("backend")) Renderer::wanted.backend = choose<uz::RHIBackend>(a.get("backend"), kBackends);
         Renderer::skin_in_studio = choose<bool>(a.get("skin-light", "on"), {{"on", true}, {"off", false}});
         Renderer::skin_spreads = choose<bool>(a.get("skin-spread", "on"), {{"on", true}, {"off", false}});

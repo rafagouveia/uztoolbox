@@ -346,3 +346,54 @@ on one island), `--attributes`. Which places a point may ask: `--same-part` only
 `--min-cosine` only faces that look its way (0 for the two sides of a thin sheet). `--influences` (8) and `--min-weight` cut the weights,
 which then add up to 1 again. `--max-distance`: a place farther away is a defect (exit code 2), and so is a point with no allowed place.
 The report counts both, the ways, and polygons whose UV has no area or turned over. Normals are not carried: they come from the form.
+
+## Contacts of posed parts (`src/ops_contacts.cpp`)
+
+Two questions about parts that move together: what goes through what (`geometry.crossings`), and what can be seen (`geometry.visible`).
+Both take one source, `input`, and answer for all its frames in one start. They judge on the processor; `--threads` limits their part of
+it (0: every hardware thread). The result does not depend on the number of threads.
+
+### The poses (`uzasset.poses/1`, `src/poses.cpp`)
+
+A document in the container of `.uzsource`, in metres: `points` (how many), `triangles`, `parts` (a name and the list of its triangles each),
+`clips` (a name and the places of the points, frame by frame). Optional: `rest`, `pairs` (which two parts to compare; a part with itself looks for
+folds), and for the rays `samples` (point and normal, per frame), `viewers` (a name, its samples, and the parts that may stand in the way), `per` (samples that make one result) and
+`directions`. **Points at one place have to be one point.** Points doubled along the seams of a UV are welded first, otherwise every
+triangle at a seam cuts its neighbour. `Pipeline/rig/contacts.py` welds, writes the document and reads the answer.
+
+### `geometry.crossings`
+
+For every pair and frame: the triangles that cut each other, the size of the cut, and how deep the points beside the cut lie in the other part. The size
+is the diagonal of the box round the centres of the triangles of the second part that are cut: how far the cut reaches, not the length of its line.
+A crossing in `rest` is counted apart, as `at_rest`; it was built so and is not a clash.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--reach` | 0.15 | how far the surface of the other part is looked for, in metres |
+| `--few` | 3 | parts that cross in `rest` already count only from this many new pairs of triangles on |
+| `--deep` | 0.01 | a clash: deeper than this, in metres |
+| `--cut` | 0.03 | a clash: a cut longer than this, in metres |
+
+A clash gives exit code 2. The summary holds per clip and pair the frames, triangles, the longest cut and the greatest depth, each with its frame; the
+file `crossings.uzsource` (`uzasset.crossings/1`) holds the triangle pairs themselves. The side of a point whose nearest place is an edge or a corner is
+decided by all the triangles that meet there, not by one of them. Limits: a part that lies wholly inside another without cutting it is not seen; two triangles that share a point never count; the depth is
+measured at points, so a flat part with few points can go deeper between them; near the open end of a part "inside" has no sharp meaning.
+
+### `geometry.visible`
+
+For every result (one sample, or `per` of them, such as the points of a face): the share of its rays that reach the open, the greatest one of all frames, and which part stops the others.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--rays` | 42 | rays over the half sphere, when the document brings no `directions` |
+| `--lowest` | 0.05 | the smallest cosine to the normal that a ray may have |
+| `--offset` | 0.001 | how far above the surface a ray starts, in metres |
+| `--reach` | 10 | where the open begins, in metres |
+| `--enough` | 0 | a result that this many rays have left in one frame is not asked again; 0 looks at every frame |
+| `--hidden` | 0 | a share up to this counts as hidden |
+
+It measures and does not judge: exit code 0. `visible.uzsource` (`uzasset.visible/1`) holds per viewer `share` and `by`, the part that stops most rays; the summary
+adds up the hidden ones and the parts in the way by name. A card with an alpha counts as solid.
+
+Tested by `contacts_tests` (the tree against the plain search, the length of a cut, the depth) and `contacts_integration` (a load laid 5 cm deep and
+a sheet through itself are found, a clean clip is not, one thread gives the same as many). Compared with the Blender scripts they replace: `Docs/analysis/blender-free/22-geometry.md` of the asset repository.

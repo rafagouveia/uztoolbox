@@ -430,6 +430,23 @@ std::size_t count_turned_faces(const fbx::Mesh& before, const fbx::Mesh& after) 
     return count;
 }
 
+void turn_normals(fbx::Mesh& mesh, const JoinedPlaces& skin, const std::vector<D3>& old_normals) {
+    if (mesh.vertex_normals.empty() && mesh.corner_normals.empty() && mesh.corner_tangents.empty()) return;
+    const std::vector<D3> now = smooth_normals(mesh, skin);
+    for (std::size_t v = 0; v < mesh.vertex_normals.size(); ++v)
+        if (const std::uint32_t i = skin.place[v]; now[i] != old_normals[i]) mesh.vertex_normals[v] = turned(mesh.vertex_normals[v], old_normals[i], now[i]);
+    for (std::size_t c = 0; c < mesh.corners.size(); ++c) {
+        const std::uint32_t i = skin.place[mesh.corners[c]];
+        if (now[i] == old_normals[i]) continue;
+        if (!mesh.corner_normals.empty()) mesh.corner_normals[c] = turned(mesh.corner_normals[c], old_normals[i], now[i]);
+        if (!mesh.corner_tangents.empty()) {
+            fbx::Double4& t = mesh.corner_tangents[c];
+            const D3 q = turned({t[0], t[1], t[2]}, old_normals[i], now[i]);
+            t = {q[0], q[1], q[2], t[3]};
+        }
+    }
+}
+
 EditReport smooth_region(fbx::Mesh& mesh, const JoinedPlaces& skin, const std::vector<double>& shares, const SmoothOptions& o) {
     if (shares.size() != mesh.positions.size()) throw std::invalid_argument("a share is needed for every vertex");
     const fbx::Mesh before = mesh;
@@ -480,22 +497,7 @@ EditReport smooth_region(fbx::Mesh& mesh, const JoinedPlaces& skin, const std::v
         report.way.push_back(length(sub(at[i], old[i])));
         report.moved += at[i] != old[i];
     }
-    // The normals and tangents that the document names follow the skin.
-    if (report.moved && (!mesh.vertex_normals.empty() || !mesh.corner_normals.empty() || !mesh.corner_tangents.empty())) {
-        const std::vector<D3> now = smooth_normals(mesh, skin);
-        for (std::size_t v = 0; v < mesh.vertex_normals.size(); ++v)
-            if (const std::uint32_t i = skin.place[v]; now[i] != old_normals[i]) mesh.vertex_normals[v] = turned(mesh.vertex_normals[v], old_normals[i], now[i]);
-        for (std::size_t c = 0; c < mesh.corners.size(); ++c) {
-            const std::uint32_t i = skin.place[mesh.corners[c]];
-            if (now[i] == old_normals[i]) continue;
-            if (!mesh.corner_normals.empty()) mesh.corner_normals[c] = turned(mesh.corner_normals[c], old_normals[i], now[i]);
-            if (!mesh.corner_tangents.empty()) {
-                fbx::Double4& t = mesh.corner_tangents[c];
-                const D3 q = turned({t[0], t[1], t[2]}, old_normals[i], now[i]);
-                t = {q[0], q[1], q[2], t[3]};
-            }
-        }
-    }
+    if (report.moved) turn_normals(mesh, skin, old_normals);
     report.turned_faces = count_turned_faces(before, mesh);
     report.volume_before = signed_volume(before), report.volume_after = signed_volume(mesh);
     return report;

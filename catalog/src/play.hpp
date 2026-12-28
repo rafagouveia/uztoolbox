@@ -2,6 +2,7 @@
 // camera, when to look for another pose); here is what it calls. A script that is saved takes over at once; one that cannot be read leaves the last good one at work.
 #pragma once
 #include "blockout.hpp"
+#include "figure.hpp"
 #include "motion.hpp"
 
 #include <array>
@@ -44,8 +45,12 @@ public:
     void adopt(const Skeleton& skeleton, const Moves& moves);   // other animations while it plays: what is shown leads on in the clip of the same name. The old ones have to be there until this returns
     std::vector<std::string> grounds() const;  // the names of Play/world*.lua
     const std::string& ground() const { return ground_; }
-    void set_ground(const std::string& name);  // and starts there
+    void set_ground(const std::string& name);  // goes on there as it was left; the first time from its start
     void restart();
+    const std::set<std::string>& asked() const { return asked_; }   // the figures that a script wants: Play/<name>.glb
+    void read_instead(const std::filesystem::path& asked, const std::filesystem::path& file);   // of data(); empty: as asked. Another one starts the scripts again
+    void set_figure(std::shared_ptr<const FigureModel> model);      // here it is, or a new version of it
+    std::map<std::string, Figure>& figures() { return figures_; }
     void tick(const Input& input, float seconds);      // one picture further; a long one in parts
 
     const std::string& error() const { return error_; }
@@ -69,7 +74,7 @@ public:
 
 private:
     friend struct Bridge;                      // what Lua sees (play.cpp)
-    bool load(bool first);
+    bool load(bool first, std::vector<double> more = {});   // more: what kept() of the script said, it follows the place into start()
     void place_body(float dt);
     std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> stamps() const;   // of every script, and of what they read
     struct Layer { int bone = 0; Animator animator; std::string clip; float weight = 0, goal = 1, fade = .1f, rate = 1; };   // a clip on one part of the body, over the other
@@ -80,6 +85,7 @@ private:
     const Moves* moves_;
     std::filesystem::path scripts_, tuning_;
     std::string ground_ = "world";
+    std::map<std::filesystem::path, std::filesystem::path> instead_;   // of a file that they ask for: this one
     std::set<std::filesystem::path> data_;     // what the scripts read besides
     lua_State* lua_ = nullptr;
     std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> read_;
@@ -103,6 +109,12 @@ private:
     std::vector<std::pair<std::string, std::string>> facts_;
     const Input* input_ = nullptr;
     std::set<std::string> down_before_;
+    std::set<std::string> asked_;
+    std::map<std::string, Figure> figures_;
+    struct Left { Vec3 at; float look = 0; std::vector<double> more; };
+    std::map<std::string, Left> left_;         // by ground: where the player stood when it was left. A figure stays where it is
+    struct Ride { Figure* figure = nullptr; int clip = 0, node = 0; float at = 0, hold = 1; } ride_;   // said anew in every picture
+    struct Seat { int clip = -1; float at = 0; Vec3 was, speed, off, off_speed; Quat had; Vec3 turn, turn_speed, spin; } seat_;   // the saddle of the clip, and what is left of the one before
     bool stopped_ = false;                     // by a mistake while it ran, until it is saved again
     double lua_ms_ = 0;
 };

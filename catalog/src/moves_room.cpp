@@ -1,5 +1,6 @@
 #include "moves_room.hpp"
 #include "icons.hpp"
+#include "ui_draw.hpp"
 #include "ui_parts.hpp"
 
 #include <imgui_internal.h>
@@ -8,6 +9,7 @@
 #endif
 
 #include <algorithm>
+#include <fstream>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -71,13 +73,248 @@ std::vector<MovesRoom::Stamp> MovesRoom::stamps() const {
     return out;
 }
 
+namespace {
+template <class Stamp> std::vector<Stamp> stamps_of_figure(const std::filesystem::path& folder, const std::string& name) {
+    std::vector<Stamp> out;
+    for (const char* end : {".glb", ".json"}) {
+        std::error_code no_time, no_size;
+        auto file = folder / "Play" / (name + end);
+        const auto time = std::filesystem::last_write_time(file, no_time);
+        const auto size = std::filesystem::file_size(file, no_size);
+        if (no_time || no_size) return {};
+        out.push_back({std::move(file), time, size});
+    }
+    return out;
+}
+}  // namespace
+
+constexpr const char* kRiding = "world_riding";   // the ground with the horse, Play/world_riding.lua
+constexpr const char* kMount = "horse";           // the figure that its scripts ask for: the chosen mount stands in for it
+
+const Mount* MovesRoom::mount() const {
+    const auto it = std::ranges::find(mounts_, ride_.mount, &Mount::name);
+    return it != mounts_.end() ? &*it : mounts_.empty() ? nullptr : &mounts_.front();
+}
+
+const Mount::Coat* MovesRoom::coat() const {
+    const auto* m = mount();
+    if (!m || m->coats.empty()) return nullptr;
+    const auto it = std::ranges::find(m->coats, ride_.coat, &Mount::Coat::name);
+    return it != m->coats.end() ? &*it : &m->coats.front();
+}
+
+std::string MovesRoom::file_of(const std::string& figure) const { return figure == kMount && mount() ? mount()->figure : figure; }
+
+std::map<std::string, std::string> MovesRoom::worn() const {
+    auto out = ride_.worn;
+    if (const auto* c = coat(); c && !c->saddle.empty()) out["saddle"] = c->saddle;
+    if (mounted_) for (const auto all = out; const auto& g : gear_) out[g.name] = worn_of(mounted_->model, g.name, all);
+    return out;
+}
+
+void MovesRoom::dress() {   // in the picture, and for the scripts
+    const auto on = worn();
+    arena_->wear(kMount, on);
+    game_->figures().at(kMount).worn = on;
+}
+
+void MovesRoom::know_mount() {
+    mount_tiles_.clear(), coat_tiles_.clear(), only_.clear();
+    for (const auto& m : mounts_) mount_tiles_.push_back({m.name, m.picture});
+    if (const auto* c = coat()) {
+        for (const auto& one : mount()->coats) coat_tiles_.push_back({one.name, one.picture});
+        for (const auto& g : gear_)
+            for (const auto& o : g.options)
+                if (g.name == "saddle" && o.label == c->saddle) only_ = {o};
+    }
+    if (game_) game_->read_instead("Riding/riding.json", mount() ? mount()->riding : std::string());
+}
+
+std::vector<TileRow> MovesRoom::rows() const {
+    std::vector<TileRow> out;
+    if (mode_ != Mode::Game || held_ || !ready() || mounts_.empty() || game_->ground() != kRiding) return out;
+    out.push_back({"Mount", &mount_tiles_, mount()->name, false});
+    if (coat()) out.push_back({"Colour", &coat_tiles_, coat()->name, false});
+    const auto on = worn();
+    for (const auto& g : gear_) {
+        const bool marked = std::ranges::any_of(mounted_->model.objects, [&](const Object& o) { return o.choice == g.name && o.by_default; });
+        auto name = g.name;
+        name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+        out.push_back({name, g.name == "saddle" && !only_.empty() ? &only_ : &g.options, on.at(g.name), !marked, locked(mounted_->model, g.name, ride_.worn)});
+    }
+    return out;
+}
+
+void MovesRoom::pick(const std::string& row, const std::string& label) {
+    auto next = ride_;
+    if (row == "Mount") next.mount = label;
+    else if (row == "Colour") next.coat = label;
+    else for (const auto& g : gear_) if (same_piece(g.name, row)) next.worn[g.name] = label;
+    ride_with(std::move(next));
+}
+
+void MovesRoom::ride_with(Ride next) {
+    const auto file = file_of(kMount);
+    const bool other = next.mount != ride_.mount || next.coat != ride_.coat;
+    ride_ = std::move(next);
+    know_mount();
+    if (!ready() || !game_->figures().contains(kMount)) return;   // it is read with this choice
+    if (file_of(kMount) != file) return change_mount();
+    dress();
+    if (other) lay_coat();
+}
+
+void MovesRoom::change_mount() {
+    auto& f = figures_[kMount];
+    f = {};
+    if (reading_ || !worker_) return;   // the next look finds it
+    f.seen = f.tried = stamps_of_figure<Stamp>(folder_, file_of(kMount));
+    if (!f.seen.empty()) read_figure(kMount);
+}
+
+bool MovesRoom::watch_mounts() {
+    std::vector<Stamp> seen;
+    std::error_code no_time, no_size;
+    auto file = folder_ / "Play/mounts.json";
+    const auto time = std::filesystem::last_write_time(file, no_time);
+    const auto size = std::filesystem::file_size(file, no_size);
+    if (!no_time && !no_size) seen.push_back({file, time, size});
+    if (mounts_known_ && seen == mounts_read_) return false;
+    if (mounts_known_ && seen != mounts_seen_) { mounts_seen_ = std::move(seen); return false; }   // it may still be written: the next look tells
+    mounts_known_ = true;
+    mounts_seen_ = mounts_read_ = seen;
+    const auto before = file_of(kMount);
+    try {
+        mounts_ = seen.empty() ? std::vector<Mount>() : read_mounts(file);
+        mounts_wrong_.clear();
+    } catch (const std::exception& e) { mounts_wrong_ = e.what(); return true; }   // the last good one goes on
+    know_mount();
+    if (!game_->figures().contains(kMount)) return true;
+    if (file_of(kMount) != before) change_mount();
+    else dress(), lay_coat();
+    return true;
+}
+
+// The maps of a coat: first their files, then their pictures.
+struct MovesRoom::Coat {
+    struct File { std::filesystem::path path; Texel texel; };
+    std::vector<File> files;
+    std::map<std::string, std::array<int, 3>> maps;
+    std::vector<Picture> pictures;
+    void read() {
+        for (const auto& f : files) pictures.push_back(picture_of(f.path));
+    }
+    static Picture picture_of(const std::filesystem::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+        if (bytes.empty()) throw std::runtime_error("the map " + path.filename().string() + " is not there");
+        return read_picture(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+    }
+};
+
+MovesRoom::Coat MovesRoom::maps_of(const std::filesystem::path& folder, const Mount::Coat* coat) {
+    Coat out;
+    if (coat) for (const auto& [material, maps] : coat->maps) {
+        auto& at = out.maps[material] = {-1, -1, -1};
+        constexpr Texel kinds[] = {Texel::Color, Texel::Normal, Texel::Data};
+        for (int k = 0; k < 3; ++k)
+            if (!maps[k].empty()) at[k] = static_cast<int>(out.files.size()), out.files.push_back({folder / "Play" / std::filesystem::path(maps[k]), kinds[k]});
+    }
+    return out;
+}
+
+// One picture after the other beside the running game, and all of them at once on the mount; until then it keeps the coat before.
+void MovesRoom::lay_coat(bool at_once) {
+    const unsigned mine = ++*coats_;
+    mounts_wrong_.clear();
+    laying_ = false;
+    auto next = std::make_shared<Coat>(maps_of(folder_, coat()));
+    if (at_once) next->read();
+    auto up = std::make_shared<std::vector<Texture>>();
+    if (at_once || next->files.empty()) {
+        for (std::size_t i = 0; i < next->files.size(); ++i) up->push_back(renderer_->upload(next->pictures[i], next->files[i].texel, true));
+        arena_->paint(kMount, next->maps, std::move(*up));
+        return;
+    }
+    laying_ = true;
+    for (std::size_t i = 0; i < next->files.size(); ++i)
+        worker_->post([this, mine, count = coats_, next, up, i]() -> Worker::Apply {
+            if (*count != mine) return [] {};
+            auto picture = std::make_shared<Picture>();
+            std::string failed;
+            try { *picture = Coat::picture_of(next->files[i].path); } catch (const std::exception& e) { failed = e.what(); }
+            return [this, mine, next, up, i, picture, failed] {
+                if (*coats_ != mine) return;
+                if (!failed.empty()) { ++*coats_; laying_ = false; mounts_wrong_ = "The coat was refused: " + failed; return; }
+                up->push_back(renderer_->upload(*picture, next->files[i].texel, true));
+                if (up->size() < next->files.size()) return;
+                laying_ = false;
+                arena_->paint(kMount, next->maps, std::move(*up));
+            };
+        });
+}
+
+bool MovesRoom::watch_figures() {
+    for (const auto& name : game_->asked()) {
+        auto& f = figures_[name];
+        auto seen = stamps_of_figure<Stamp>(folder_, file_of(name));
+        if (seen != f.seen) { f.seen = std::move(seen); continue; }   // it may still be written: the next look tells
+        if (seen.empty() || seen == f.tried) continue;
+        f.tried = std::move(seen);
+        read_figure(name);
+        return true;
+    }
+    return false;
+}
+
+void MovesRoom::read_figure(const std::string& name) {
+    reading_ = true;
+    const bool rides = name == kMount && mount();
+    const auto as = file_of(name), coat_name = rides && coat() ? coat()->name : std::string();
+    auto laid = std::make_shared<Coat>(rides ? maps_of(folder_, coat()) : Coat());   // with its coat: it does not show in another one first
+    worker_->post([this, file = folder_ / "Play" / (as + ".glb"), name, rides, as, coat_name, laid]() -> Worker::Apply {
+        auto got = std::make_shared<FigureFile>();
+        std::string failed, unlaid;
+        try { *got = load_figure(file); got->model->name = name; } catch (const std::exception& e) { failed = e.what(); }
+        try { laid->read(); } catch (const std::exception& e) { unlaid = e.what(); laid->maps.clear(), laid->files.clear(); }
+        return [this, got, failed, unlaid, name, rides, as, coat_name, laid] {
+            reading_ = false;
+            std::string why = failed;
+            if (why.empty()) try {
+                if (rides && file_of(name) != as) { figures_[name] = {}; return; }   // another one was chosen meanwhile
+                take_figure(*got);
+                if (rides) {
+                    std::vector<Texture> up;
+                    for (std::size_t i = 0; i < laid->files.size(); ++i) up.push_back(renderer_->upload(laid->pictures[i], laid->files[i].texel, true));
+                    arena_->paint(name, laid->maps, std::move(up));
+                    if (!unlaid.empty()) mounts_wrong_ = "The coat was refused: " + unlaid;
+                    if (coat() && coat()->name != coat_name) lay_coat();
+                }
+            } catch (const std::exception& e) { why = e.what(); }
+            if (!why.empty()) refused_ = name + " was refused: " + why;
+        };
+    });
+}
+
+void MovesRoom::take_figure(FigureFile& got) {
+    arena_->set_figure(got.model->name, got.mesh, got.model->bones.size());
+    game_->set_figure(got.model);
+    if (got.model->name != kMount) return;
+    mounted_ = got.model;
+    gear_ = choices_of(mounted_->model);
+    know_mount();
+    dress();
+}
+
 bool MovesRoom::watch() {
     const auto now = GetTickCount64();
     if (!worker_ || reading_ || now < next_look_) return false;
     next_look_ = now + 500;
+    const bool news = ready() && watch_mounts();
+    if (reading_ || (ready() && watch_figures())) return news;
     auto seen = stamps();
-    if (seen != seen_) { seen_ = std::move(seen); return false; }   // it may still be written: the next look tells
-    if (ready() && seen == read_) return !std::exchange(refused_, {}).empty();
+    if (seen != seen_) { seen_ = std::move(seen); return news; }   // it may still be written: the next look tells
+    if (ready() && seen == read_) return !std::exchange(refused_, {}).empty() || news;
     if (seen == not_taken_ && tries_ >= 3) return false;
     read();
     return false;
@@ -119,6 +356,7 @@ void MovesRoom::take_over(Loaded& got) {
     if (got.body) {
         arena = std::make_unique<Arena>(*renderer_);
         arena->set_body(next.skeleton, next.body, got.maps);
+        if (arena_) arena->take_figures(*arena_);
     }
     next.body = {};   // it is on the card now
     if (!ready()) {
@@ -346,7 +584,9 @@ void MovesRoom::game_scene(int width, int height) {
     places_ = game_->places();
     root_ = game_->at();
     skin(library_->skeleton, places_, game_->turns(), skin_);
-    picture_ = arena_->draw({eye_, root_, false}, skin_, width, height);
+    std::vector<Arena::Shown> figures;
+    for (auto& [name, figure] : game_->figures()) if (figure.placed() && game_->asked().contains(name)) figures.push_back({name, &figure.matrices()});
+    picture_ = arena_->draw({eye_, root_, false, true, std::move(figures)}, skin_, width, height);
 }
 
 void MovesRoom::overlay(const Eye& eye, ImVec2 lo, ImVec2 hi) {
@@ -425,7 +665,7 @@ void MovesRoom::middle(ImVec2 at, ImVec2 size, float bar) {
         game_scene(w, h);
     }
     auto* draw = GetWindowDrawList();
-    draw->AddImage(reinterpret_cast<ImTextureID>(picture_), lo, hi);
+    draw->AddImage(texture_of_frame(picture_), lo, hi);
     draw->PushClipRect(lo, hi, true);
     overlay(eye_, lo, hi);
     const auto say = [&](const std::string& text, float y, ImU32 colour) {
@@ -436,11 +676,18 @@ void MovesRoom::middle(ImVec2 at, ImVec2 size, float bar) {
         draw->AddText(nullptr, 0, to, colour, text.c_str(), nullptr, wrap);
     };
     if (!refused_.empty()) say(refused_, lo.y + px(20), kWarn);
+    else if (!mounts_wrong_.empty() && mode_ == Mode::Game && game_->ground() == kRiding) say(mounts_wrong_, lo.y + px(56), kWarn);
     if (mode_ == Mode::Game) {
         if (refused_.empty() && !game_->error().empty()) say(game_->error(), lo.y + px(20), kWarn);
+        if (const auto keys = game_->help(); game_->ground() == kRiding && !keys.empty()) {   // a ride has more keys than one guesses: they stay on the picture
+            const auto wide = ImGui::CalcTextSize(keys.c_str());
+            draw->AddRectFilled({lo.x + px(12), lo.y + px(12)}, {lo.x + px(32) + wide.x, lo.y + px(28) + wide.y}, IM_COL32(20, 20, 22, 190), px(5));
+            draw->AddText({lo.x + px(22), lo.y + px(20)}, kText, keys.c_str());
+        }
         if (!held_ && window_) say("Click to play.  Esc gives the mouse back.", hi.y - px(52), kText);
     }
     draw->PopClipRect();
+    if (tiles) tiles(lo, {hi.x - lo.x, hi.y - lo.y});
     ImGui::End();
     if (strip) bottom({at.x, hi.y}, size.x, bar);
 }
@@ -450,8 +697,18 @@ void MovesRoom::toolbar(ImVec2 at, float width, float height) {
     column("moves toolbar", at, {width, height}, ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::SetCursorPosY(std::floor((height - ImGui::GetFrameHeight()) / 2));
     GetWindowDrawList()->AddLine({at.x, at.y + height - 1}, {at.x + width, at.y + height - 1}, kLine);
-    static const char* const modes[] = {"clip", "game"};
-    if (const int to = segments("mode", modes, 2, static_cast<int>(mode_)); to >= 0) { mode_ = static_cast<Mode>(to); if (mode_ == Mode::Clip) hold_mouse(false); }
+    static const char* const modes[] = {"clip", "game", "riding"};
+    const int mode = mode_ == Mode::Game && ready() && game_->ground() == kRiding ? 2 : static_cast<int>(mode_);
+    const auto grounds = ready() ? game_->grounds() : std::vector<std::string>{};
+    const bool rides = std::ranges::count(grounds, kRiding) > 0;
+    if (const int to = segments("mode", modes, rides ? 3 : 2, mode); to >= 0) {
+        mode_ = to ? Mode::Game : Mode::Clip;
+        if (mode_ == Mode::Clip) hold_mouse(false);
+        else if (ready() && to != mode && (to == 2) != (game_->ground() == kRiding)) {
+            if (to == 2) game_ground_ = game_->ground();
+            game_->set_ground(to == 2 ? kRiding : std::ranges::count(grounds, game_ground_) ? game_ground_ : "world");
+        }
+    }
     ImGui::SameLine(0, px(18));
     if (mode_ == Mode::Clip) {
         static const char* const ways[] = {"in place", "root motion"};
@@ -642,6 +899,14 @@ void MovesRoom::data(ImVec2 at, ImVec2 size) {
 Picture MovesRoom::film(const std::string& keys, int count, int width, int height, std::string& report) {
     if (!ready()) throw std::runtime_error(status_);
     show_game();
+    watch_mounts();
+    for (const auto& name : std::set<std::string>(game_->asked()))
+        if (!game_->figures().contains(name) && std::filesystem::exists(folder_ / "Play" / (file_of(name) + ".glb"))) {
+            auto got = load_figure(folder_ / "Play" / (file_of(name) + ".glb"));
+            got.model->name = name;
+            take_figure(got);
+            if (name == kMount && mount()) lay_coat(true);
+        }
     if (!game_->error().empty()) throw std::runtime_error(game_->error());
     struct Part { Input input; float seconds, mouse; };
     std::vector<Part> parts;

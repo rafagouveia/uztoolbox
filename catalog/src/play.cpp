@@ -326,7 +326,114 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
     }
 
     // ---- the body, the world, the camera
-    static int place(lua_State* L) { auto& g = of(L); g.at_ = {f(L, 1), f(L, 2), f(L, 3)}; g.look_ = f(L, 4); return 0; }
+    static int place(lua_State* L) {   // body.place(x, y, z, look[, {keep = true}]): keep: what is shown stays where it is until the clip that is played next has it
+        auto& g = of(L);
+        const Vec3 to{f(L, 1), f(L, 2), f(L, 3)};
+        const float look = f(L, 4);
+        if (lua_istable(L, 5)) {
+            lua_getfield(L, 5, "keep");
+            if (lua_toboolean(L, -1) && g.animator_->playing()) g.animator_->rebase(looking(-look) * (g.at_ - to), looking(g.look_ - look));
+            lua_pop(L, 1);
+        }
+        g.at_ = to;
+        g.look_ = look;
+        return 0;
+    }
+
+    // ---- another figure
+    static Figure& figure_of(lua_State* L) { return *static_cast<Figure*>(lua_touserdata(L, lua_upvalueindex(1))); }
+    static int clip_of(lua_State* L, const Figure& f, int i) {
+        const char* name = luaL_checkstring(L, i);
+        const int clip = f.model().clip(name);
+        return clip >= 0 ? clip : luaL_error(L, "%s has no clip '%s'", f.model().name.c_str(), name);
+    }
+    static int node_of(lua_State* L, const Figure& f, int i) {
+        const char* name = luaL_checkstring(L, i);
+        const int node = f.model().node(name);
+        return node >= 0 ? node : luaL_error(L, "%s has no bone '%s'", f.model().name.c_str(), name);
+    }
+    static int push_place(lua_State* L, const Vec3& p, const Quat& q) {
+        for (const float x : {p.x, p.y, p.z, q.x, q.y, q.z, q.w}) lua_pushnumber(L, x);
+        return 7;
+    }
+    static int figure_play(lua_State* L) {   // play("walk", {at = seconds, blend = half in}): false: there is no such clip
+        auto& it = figure_of(L);
+        const int clip = it.model().clip(luaL_checkstring(L, 1));
+        if (clip >= 0) it.play(clip, lua_istable(L, 2) ? number_in(L, 2, "at", 0) : 0, lua_istable(L, 2) ? number_in(L, 2, "blend", .1f) : .1f);
+        lua_pushboolean(L, clip >= 0);
+        return 1;
+    }
+    static int figure_mix(lua_State* L) { auto& it = figure_of(L); it.mix(lua_isnoneornil(L, 1) ? -1 : clip_of(L, it, 1), f(L, 2, 0)); return 0; }
+    static int figure_step(lua_State* L) {   // forward, turned = step(dt[, rate])
+        const auto s = figure_of(L).step(f(L, 1), f(L, 2, 1));
+        lua_pushnumber(L, s.way);
+        lua_pushnumber(L, s.turn);
+        return 2;
+    }
+    static int figure_place(lua_State* L) { figure_of(L).place({f(L, 1), f(L, 2), f(L, 3)}, looking(f(L, 4)) * about({1, 0, 0}, -f(L, 5, 0))); return 0; }   // x, y, z, look[, pitch]: its head goes up
+    static int figure_where(lua_State* L) {   // x, y, z, look, or nil: it was never put anywhere
+        const auto& it = figure_of(L);
+        if (!it.placed()) { lua_pushnil(L); return 1; }
+        const Vec3 way = it.look() * Vec3{0, 0, 1};
+        for (const float x : {it.at().x, it.at().y, it.at().z, std::atan2(way.x, way.z)}) lua_pushnumber(L, x);
+        return 4;
+    }
+    static int figure_bone(lua_State* L) { auto& it = figure_of(L); Vec3 p; Quat q; it.bone(node_of(L, it, 1), p, q); return push_place(L, p, q); }
+    static int figure_now(lua_State* L) {   // clip, at, seconds = now()
+        const auto& it = figure_of(L);
+        lua_pushstring(L, it.model().model.clips[it.clip()].name.c_str());
+        lua_pushnumber(L, it.time());
+        lua_pushnumber(L, it.seconds());
+        return 3;
+    }
+    static int figure_has(lua_State* L) { lua_pushboolean(L, figure_of(L).model().clip(luaL_checkstring(L, 1)) >= 0); return 1; }
+    static int figure_clips(lua_State* L) {
+        lua_newtable(L);
+        int i = 0;
+        for (const auto& c : figure_of(L).model().model.clips) { lua_pushstring(L, c.name.c_str()); lua_rawseti(L, -2, ++i); }
+        return 1;
+    }
+    static int figure_info(lua_State* L) {   // what its .json says of the clip; nil: there is none
+        const auto& m = figure_of(L).model();
+        const int clip = m.clip(luaL_checkstring(L, 1));
+        if (clip < 0 || m.notes[clip].all.empty()) lua_pushnil(L);
+        else push_json(L, nlohmann::json::parse(m.notes[clip].all));
+        return 1;
+    }
+    static int figure_passed(lua_State* L) { lua_pushboolean(L, figure_of(L).passed(luaL_checkstring(L, 1))); return 1; }
+    static int figure_worn(lua_State* L) {   // horse.worn("saddle"): "War", as it is now, also when it was chosen after the scripts started; nil: none, or it has no such choice
+        const auto& worn = figure_of(L).worn;
+        const auto it = worn.find(luaL_checkstring(L, 1));
+        if (it == worn.end() || it->second.empty()) lua_pushnil(L);
+        else lua_pushstring(L, it->second.c_str());
+        return 1;
+    }
+    static int figure(lua_State* L) {   // horse = figure("horse"): Play/horse.glb; nil: it is not read yet, and the scripts start again when it is
+        auto& g = of(L);
+        const std::string name = luaL_checkstring(L, 1);
+        luaL_argcheck(L, plain(std::filesystem::path(name + ".glb")), 1, "a file of the folder Play, without .glb");
+        g.asked_.insert(name);
+        const auto it = g.figures_.find(name);
+        if (it == g.figures_.end()) { lua_pushnil(L); return 1; }
+        lua_newtable(L);
+        for (const auto& [word, function] : {std::pair<const char*, lua_CFunction>{"play", figure_play}, {"mix", figure_mix}, {"step", figure_step}, {"place", figure_place}, {"where", figure_where},
+                                             {"bone", figure_bone}, {"now", figure_now}, {"has", figure_has}, {"clips", figure_clips}, {"info", figure_info}, {"passed", figure_passed}, {"worn", figure_worn}}) {
+            lua_pushlightuserdata(L, &it->second);
+            lua_pushcclosure(L, function, 1);
+            lua_setfield(L, -2, word);
+        }
+        return 1;
+    }
+    static int ride(lua_State* L) {   // body.ride("horse", clip, at[, hold[, bone]]): the clip of the body was made on that clip of the horse; it goes with the saddle as it is now
+        auto& g = of(L);
+        const auto it = g.figures_.find(luaL_checkstring(L, 1));
+        if (it == g.figures_.end()) return luaL_error(L, "no figure called '%s'", lua_tostring(L, 1));
+        const char* bone = luaL_optstring(L, 5, "rider");
+        const int node = it->second.model().node(bone);
+        if (node < 0) return luaL_error(L, "%s has no bone '%s'", lua_tostring(L, 1), bone);
+        g.ride_ = {&it->second, clip_of(L, it->second, 2), node, f(L, 3), std::clamp(f(L, 4, 1), 0.f, 1.f)};
+        return 0;
+    }
     static int put_down(lua_State* L) { of(L).moved_far_ = true; return place(L); }
     static int feet(lua_State* L) {
         auto& t = of(L).feet_;
@@ -375,8 +482,9 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
     }
     static int data(lua_State* L) {   // data("Riding/riding.json"): a table; nil when the file is not there. A newer one starts the scripts again
         auto& g = of(L);
-        const std::filesystem::path file = luaL_checkstring(L, 1);
+        std::filesystem::path file = luaL_checkstring(L, 1);
         luaL_argcheck(L, plain(file) && file.extension() == ".json", 1, "a .json below Races/Animations");
+        if (const auto other = g.instead_.find(file); other != g.instead_.end()) file = other->second;
         g.data_.insert(file);
         std::string wrong;
         {
@@ -452,7 +560,7 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
         lua_setglobal(L, "T");
         for (const auto& [name, function] : {std::pair<const char*, lua_CFunction>{"tune", tune}, {"choose", choose}, {"set", set}, {"help", help}, {"fact", fact}, {"key", key}, {"pressed", pressed},
                                              {"mouse", mouse}, {"stick", stick}, {"spring_speed", spring_speed}, {"spring_to", spring_to}, {"spring_look", spring_look}, {"wrap", wrap},
-                                             {"camera", camera}, {"edge", edge}, {"feet", feet}, {"use", use}, {"data", data}})
+                                             {"camera", camera}, {"edge", edge}, {"feet", feet}, {"use", use}, {"data", data}, {"figure", figure}})
             lua_register(L, name, function);
         const auto table = [&](const char* name, std::initializer_list<luaL_Reg> all) {
             lua_newtable(L);
@@ -462,7 +570,7 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
         lua_pushstring(L, g.ground_.c_str());
         lua_setglobal(L, "GROUND");
         table("anim", {{"play", play}, {"match", match}, {"step", step}, {"now", now}, {"stop", stop}, {"has", has}, {"clips", clips}, {"info", info}, {"passed", passed}});
-        table("body", {{"place", place}, {"put_down", put_down}, {"bone", bone}});
+        table("body", {{"place", place}, {"put_down", put_down}, {"bone", bone}, {"ride", ride}});
         table("world", {{"move", move}, {"ground", ground}});
         for (const auto& [name, kind] : {std::pair{"box", Block::Kind::Box}, {"ramp", Block::Kind::Ramp}, {"post", Block::Kind::Post}}) {
             lua_pushinteger(L, static_cast<lua_Integer>(kind));
@@ -480,6 +588,18 @@ struct Bridge {   // the functions of the scripts; the Game is in the registry o
     }
 
     // Calls what lies on the stack with so many values; false: `error` says why.
+    static std::vector<double> kept(lua_State* L) {   // the numbers that the script wants back in start(), after the place: the camera
+        std::vector<double> out;
+        if (!L) return out;
+        const int before = lua_gettop(L);
+        if (global(L, "kept")) {
+            lua_sethook(L, too_long, LUA_MASKCOUNT, kLongest);
+            if (lua_pcall(L, 0, LUA_MULTRET, 0) == LUA_OK)
+                for (int i = before + 1; i <= std::min(lua_gettop(L), before + 16); ++i) out.push_back(lua_tonumber(L, i));
+        }
+        lua_settop(L, before);
+        return out;
+    }
     static bool call(lua_State* L, int given, std::string& error) {
         const int at = lua_gettop(L) - given;
         lua_pushcfunction(L, explained);
@@ -531,12 +651,25 @@ std::vector<std::string> Game::grounds() const {
 
 void Game::set_ground(const std::string& name) {
     if (name == ground_) return;
+    const Left here{at_, look_, Bridge::kept(lua_)};
     const auto before = std::exchange(ground_, name);
-    at_ = {};
-    look_ = 0;
-    if (load(true)) return;
-    ground_ = before;     // the last good one is at work again; the line says what was wrong
-    read_ = stamps();
+    const bool feet = std::exchange(feet_on_, true);
+    const auto it = left_.find(name);
+    const Left there = it == left_.end() ? Left{} : it->second;
+    at_ = there.at;
+    look_ = there.look;
+    if (!load(true, there.more)) {
+        ground_ = before;     // the last good one is at work again; the line says what was wrong
+        at_ = here.at;
+        look_ = here.look;
+        feet_on_ = feet;
+        read_ = stamps();
+        return;
+    }
+    left_[before] = here;
+    if (it == left_.end() || !world_.move(there.at, {}, .25f, 1.8f, .35f).blocked) return;
+    for (const auto& figure : asked_) if (const auto f = figures_.find(figure); f != figures_.end()) f->second.leave();
+    restart();                // something was built there meanwhile
 }
 
 int Game::part(const std::string& name) const {
@@ -597,7 +730,9 @@ void Game::restart() {
     load(true);
 }
 
-bool Game::load(bool first) {
+bool Game::load(bool first, std::vector<double> more) {
+    if (!first) more = Bridge::kept(lua_);
+    const auto old_asked = std::exchange(asked_, {});
     data_.clear();
     const auto old_tunables = std::move(tunables_);
     const auto old_world = std::move(world_);
@@ -627,7 +762,8 @@ bool Game::load(bool first) {
         Bridge::hand_over(*this);
         Bridge::global(lua_, "start");
         for (const float x : {at_.x, at_.y, at_.z, look_}) lua_pushnumber(lua_, x);
-        return Bridge::call(lua_, 4, error);
+        for (const double x : more) lua_pushnumber(lua_, x);
+        return Bridge::call(lua_, 4 + static_cast<int>(more.size()), error);
     };
     const bool good = run();
     read_ = stamps();
@@ -640,6 +776,7 @@ bool Game::load(bool first) {
         tunables_ = old_tunables;
         world_ = old_world;
         help_ = old_help;
+        asked_ = old_asked;
         return false;
     }
     if (old) lua_close(old);
@@ -673,6 +810,20 @@ void Game::tick(const Input& input, float seconds) {
     lua_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
+void Game::read_instead(const std::filesystem::path& asked, const std::filesystem::path& file) {
+    const auto it = instead_.find(asked);
+    if (it == instead_.end() ? file.empty() : it->second == file) return;
+    if (file.empty()) instead_.erase(it); else instead_[asked] = file;
+    load(false);
+}
+
+void Game::set_figure(std::shared_ptr<const FigureModel> model) {
+    if (const auto it = figures_.find(model->name); it != figures_.end()) { it->second.turn_to(std::move(model)); return; }
+    const std::string name = model->name;
+    figures_.emplace(name, Figure(std::move(model)));
+    load(false);   // the scripts asked for it, and went on without
+}
+
 void Game::place_body(float dt) {
     if (moved_far_ || !feet_on_) { feet_.forget(); moved_far_ = false; }
     if (!animator_->playing()) animator_->play(0, 2, true, 0, .1f);
@@ -686,6 +837,46 @@ void Game::place_body(float dt) {
     }
     std::erase_if(layers_, [](const Layer& l) { return l.goal == 0 && l.weight == 0; });
     stand_body(*skeleton_, at_, looking(look_), pose, places_, turns_);
+    if (ride_.figure) {   // from the saddle that the clip was made on to the saddle as it is
+        Vec3 is, was;
+        Quat turned, had;
+        ride_.figure->bone(ride_.node, is, turned);
+        ride_.figure->bone_of(ride_.clip, ride_.at, ride_.node, was, had);
+        // The pose goes over from clip to clip bit by bit; the saddle that belongs to it has to do the same, or the sway of the horse shows as a jump of the rider.
+        const auto speed_at = [&](float at, Vec3& p, Quat& q, Vec3& speed, Vec3& spin) {
+            Vec3 b;
+            Quat r;
+            const float from = std::max(at - 1 / kMotionRate, 0.f);
+            ride_.figure->bone_of(ride_.clip, at, ride_.node, p, q);
+            ride_.figure->bone_of(ride_.clip, from, ride_.node, b, r);
+            speed = (p - b) * kMotionRate;
+            spin = as_vector(q * back(r)) * kMotionRate;
+        };
+        if (seat_.clip < 0) seat_.off = seat_.off_speed = seat_.turn = seat_.turn_speed = {};
+        else if (seat_.clip != ride_.clip || std::abs(ride_.at - seat_.at - dt) > .04f) {
+            Vec3 p, speed, spin;
+            Quat q;
+            speed_at(std::max(ride_.at - dt, 0.f), p, q, speed, spin);
+            seat_.off = seat_.off + seat_.was - p;
+            seat_.off_speed = seat_.off_speed + seat_.speed - speed;
+            seat_.turn = as_vector(from_vector(seat_.turn) * seat_.had * back(q));
+            seat_.turn_speed = seat_.turn_speed + seat_.spin - spin;
+        }
+        fade(seat_.off, seat_.off_speed, animator_->blend(), dt);
+        fade(seat_.turn, seat_.turn_speed, animator_->blend(), dt);
+        seat_.clip = ride_.clip;
+        seat_.at = ride_.at;
+        speed_at(ride_.at, seat_.was, seat_.had, seat_.speed, seat_.spin);
+        was = was + seat_.off;
+        had = from_vector(seat_.turn) * had;
+        was = at_ + looking(look_) * was;
+        const Quat all = near_side(unit(turned * back(looking(look_) * had)));
+        const Quat turn = mix(Quat{0, 0, 0, 1}, all, ride_.hold);
+        const Vec3 to = mix(was, is, ride_.hold);
+        for (auto& p : places_) p = to + turn * (p - was);
+        for (auto& q : turns_) q = turn * q;
+        ride_.figure = nullptr;
+    } else seat_.clip = -1;
     if (!feet_on_) return;
     const bool carries[] = {animator_->carries(0), animator_->carries(1)};
     feet_.set(*skeleton_, [&](float x, float z, float from) { Feet::Ground g; g.height = world_.ground(x, z, from, &g.normal); return g; }, at_.y, carries, dt, places_, turns_);

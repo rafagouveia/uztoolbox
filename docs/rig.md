@@ -84,7 +84,7 @@ A shared library beside the executable, for programs that ask once per frame of 
 each pose would cost more than the answer. It is not part of the release package. Build and test:
 
 ```
-cmake --build Toolbox/out --config Release --target uzasset_rig limb_contacts_tests
+cmake --build Toolbox/out/fbx --config Release --target uzasset_rig limb_contacts_tests
 ```
 
 `include/uzasset/limb_contacts.hpp` (tests `limb_contacts_tests`) says which vertices of the free limbs lie inside the

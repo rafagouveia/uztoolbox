@@ -1,6 +1,7 @@
 // An effect of the tab VFX, played: alone, on the stage of UzVFX, seen from anywhere. A loop goes on without an end; what happens once comes again after a pause. Its pictures stay in the tab "process".
 #include "app.hpp"
 #include "icons.hpp"
+#include "ui_draw.hpp"
 #include "ui_parts.hpp"
 #include "vfx.hpp"
 
@@ -114,7 +115,7 @@ void App::effect_view(ImVec2 at, ImVec2 size) {
         drawn_scale_ = 1;
         model_changed_ = false;
     }
-    GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(drawn_), at, {at.x + w, at.y + h});
+    GetWindowDrawList()->AddImage(texture_of_frame(drawn_), at, {at.x + w, at.y + h});
     char text[64];
     if (!animating() || pace_ <= 0 || effect_->card_ms() <= 0) return;   // a number that is not known is not shown
     std::snprintf(text, sizeof text, "%ld fps \xc2\xb7 %.2f ms", std::lround(pace_), effect_->card_ms());

@@ -44,7 +44,7 @@ inline void column(const char* name, ImVec2 at, ImVec2 size, ImGuiWindowFlags mo
 void work_sign(ImDrawList* draw, ImVec2 middle, float radius, bool waiting);                // something is being made (app_ui.cpp)
 void share_bar(ImDrawList* draw, ImVec2 lo, float width, float height, float share);         // of the usual time of a job; nothing where nobody knows it
 
-std::string clock_of(double time);                                                          // 18:09 (app_activity.cpp)
+std::string clock_of(double time, const char* as = "%H:%M");                                                          // 18:09 (app_activity.cpp)
 
 inline std::string clipped(const std::string& text, float width) {   // with an ellipsis when it does not fit
     if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;

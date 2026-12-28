@@ -34,9 +34,11 @@ struct Strand { float way, own; };
 // How open a place lies inside the whole mass, 1 at its outside: the last number of the tangent, which hair needs for nothing else. The tool that lays the cards counts it (Pipeline/hair/long_hair.py); hair without it has 1 there.
 // Between two locks one looks into the dark: without this all hair of one colour is one flat grey.
 float hair_open(float w) { return abs(w); }
+// The same depth for the light that is thrown about from hair to hair: dark hair swallows it on the way, pale hair hands it on, so that the inside of a white mane is no dark slit. Not for the shines, which are the light of one hair.
+float hair_deep(float open, float3 colour) { return pow(max(open, 1e-4), 1 - .85 * saturate(dot(colour, float3(.2126, .7152, .0722)))); }
 
-// Two shines whose places differ from hair to hair, a darker root, and light that comes through thin ends. look: the first shine, the second, what is mirrored of the light round about, how far the number moves the shines.
-float3 hair_lamp_strand(float3 t, float3 n, float3 v, float3 l, float3 colour, float rough, Strand s, float4 look) {
+// Two shines whose places differ from hair to hair, a darker root, and light that comes through thin ends. look: the first shine, the second, what is mirrored of the light round about, how far the number moves the shines. open: hair_open; it is in the result.
+float3 hair_lamp_strand(float3 t, float3 n, float3 v, float3 l, float3 colour, float rough, Strand s, float4 look, float open) {
     const float lean = (s.own - .5) * look.w, other = frac(s.own * 7.31);
     const float tl = dot(t, l), tv = dot(t, v), sum = tl + tv, wide = clamp(rough * rough, .03, 1);
     const float cosL = sqrt(saturate(1 - tl * tl)), cosV = sqrt(saturate(1 - tv * tv));
@@ -46,7 +48,7 @@ float3 hair_lamp_strand(float3 t, float3 n, float3 v, float3 l, float3 colour, f
     float3 sum_ = HAIR_BANDS.x * look.x * hair_bell(wide * .9, sum + .07 + lean) * .25 * half_ * fresnel * lit;
     sum_ += HAIR_BANDS.y * look.y * hair_bell(wide * 2, sum - .12 + lean * 1.4) * .5 * pow(dye, .6 + HAIR_DYE) * exp(3.2 * turned - 3.4) * lit * lerp(.25, 1.75, other);   // in the colour of the hair, and stronger on some hairs than on others
     sum_ += HAIR_BANDS.z * hair_bell(wide * 1.5, sum - .035 + lean) * .5 * pow(dye, .5 / max(half_, .3)) * exp(-3.65 * turned - 3.98) * lerp(1, 1.8, s.way);   // straight through, most at the ends
-    sum_ += colour / 3.14159265 * lerp(saturate(dot(n, l) * .6 + .4), cosL * saturate(dot(vp, l) * .5 + .5), .4);
+    sum_ = sum_ * open + hair_deep(open, colour) * colour / 3.14159265 * lerp(saturate(dot(n, l) * .6 + .4), cosL * saturate(dot(vp, l) * .5 + .5), .4);
     return max(sum_, 0) * lerp(.6, 1, cosV);
 }
 // The light round about, mirrored by the hairs: without it a lock in the shade is one black surface. below, above: that light from the floor and from the sky.

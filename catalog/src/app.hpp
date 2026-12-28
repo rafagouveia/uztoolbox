@@ -29,6 +29,7 @@ std::string film_name(const std::string& model, const std::string& clip, int hou
 
 inline constexpr const char* kModes[] = {"textured", "clay", "wire", "uv", "render", "cinematic"};   // as Mode
 enum class Tab { Model, Process, Screenshots, Render };
+enum class Beside { Area, Work, ToSee };           // what stands in the side bar: a list, what is being made, what waits for the owner's word
 
 inline constexpr float kFlight = .9f;   // seconds the camera is on its way to where a photograph was taken
 
@@ -69,6 +70,7 @@ public:
 
     // ---- what is open
     void open(const std::string& wanted);        // an id of the list, or a GLB file; empty: the newest creature
+    static inline std::filesystem::path index_file;    // --list: the file that is read for the list, from the project folder; empty: the one of the cache
     void read_index(bool beside = false);        // beside: on a thread of its own, and it takes its place when it is read; else it is there at once
     bool settled() const;                        // nothing loading (windowless runs wait for it)
     const std::string& status() const { return status_; }
@@ -127,12 +129,17 @@ public:
     bool list_open() const { return sides_.list; }   // the side bar
     bool below_open() const { return sides_.below; }
     const Sides& sides() const { return sides_; }
-    void set_blocks(const Sides& sides, bool work) { sides_ = sides; work_side_ = work; wake(); }   // for a picture: nothing is kept
+    void set_blocks(const Sides& sides, Beside side) { sides_ = sides; side_ = side; wake(); }   // for a picture: nothing is kept
     void show_sides(bool list, bool panel);      // kept with the closed groups
     void show_below(bool below);                 // the clips and their time
-    void show_work(bool on);                     // in the side bar: everything that is being made now, in place of a list
+    void show_beside(Beside side);               // in the side bar, in place of a list; pressed again it closes the bar
     const std::vector<Cell>& foot() const { return foot_; }
-    bool work_shown() const { return work_side_ && sides_.list; }
+    bool work_shown() const { return side_ == Beside::Work && sides_.list; }
+    bool to_see_shown() const { return side_ == Beside::ToSee && sides_.list; }
+    const std::vector<ToSee>& to_see() const { return to_see_; }   // what waits for the owner's word, the newest first
+    struct Press { std::string key, what; ImVec2 lo, hi; };        // open, aceito, refazer, why, enviar: where it stood in the last picture
+    const std::vector<Press>& to_see_presses() const { return presses_; }
+    void pretend(std::vector<ToSee> items, const std::string& redo) { to_see_ = std::move(items); redo_ = redo; pretends_ = true; wake(); }   // for a picture; redo: the key of the one whose field is open
 
     void take_photograph();                    // from where the camera is: at once as it is seen, then the final one by the path tracer
     bool in_process() const { return !in_screenshots() && !shown_.steps.empty() && (tab_ == Tab::Process || (shown_.glb.empty() && !effect_)); }   // no 3D model yet: only the steps
@@ -226,6 +233,11 @@ public:
     bool shows_piece(const Piece& piece) const;
     std::string hide_pieces(const std::vector<std::string>& names, const std::string& only = {});   // these and no others; empty: every name was found
     ImVec2 piece_at(std::size_t i) const { return i < piece_at_.size() ? piece_at_[i] : all_at_; }    // where its row lies, else the one that shows all
+    // What is worn one at a time (the saddles of a horse): tiles with their pictures at the foot of the view, on the left.
+    const std::vector<WornOne>& wardrobe() const { return wardrobe_; }
+    std::string worn(const std::string& choice) const;                                     // its label; empty: none of them
+    std::string wear(const std::string& choice, const std::string& label);                 // the empty label takes it off. Nothing is loaded; empty: it is there and it is worn
+    const std::vector<std::pair<ImVec2, ImVec2>>& tiles() const { return tile_at_; }       // the corners of each, choice after choice, the one for none after the others
     void pretend(std::vector<Job> jobs) { pretended_ = std::move(jobs); look_at_ = 0; }   // these are at work, whatever the notes say: to measure it
 
 private:
@@ -260,6 +272,10 @@ private:
     void activity_bar(ImVec2 at, ImVec2 size);   // app_activity.cpp
     void side_bar(ImVec2 at, ImVec2 size, float bar);
     void work_column(ImVec2 at, ImVec2 size);
+    void see_column(ImVec2 at, ImVec2 size);     // what became ready and was not seen yet, with "aceito" and "refazer"
+    void take_to_see(std::vector<ToSee> found);
+    void show_item(const ToSee& item);           // its entry and its tab
+    void say(const ToSee& item, bool accepted);  // into a file for to_see.py; nothing else changes
     void status_bar(ImVec2 at, ImVec2 size);     // app_frame.cpp
     std::vector<Cell> messages();                // what is to be said now, the most urgent first
     void say(const std::string& what, ImU32 ink) { if (!what.empty()) said_.emplace_back(what, ink); }
@@ -339,6 +355,10 @@ private:
     void press_piece(const std::string& name, bool twice, bool alone);
     void pieces_switch();
     void piece_list(ImVec2 at, ImVec2 size);
+    void wear_tiles(ImVec2 at, ImVec2 size);
+    void ride_tiles(ImVec2 at, ImVec2 size);
+    std::optional<std::pair<std::size_t, std::string>> tile_rows(const std::vector<TileRow>& rows, ImVec2 at, ImVec2 size, float foot);   // which one was clicked, in which row
+    Worn worn_here() const;
     void count_pieces(std::string& triangles, std::string& vertices) const;   // while one is hidden
     void counts(ImVec2 at, float width);         // over the model: its triangles and vertices, the pace, the levels of detail
     void texture_window();
@@ -406,6 +426,11 @@ private:
     PieceChoice before_click_;
     std::string clicked_;
     std::vector<ImVec2> piece_at_;
+    Ride ride_;                                    // the mount of the riding ground as it was kept; the room holds it once it is there
+    std::vector<WornOne> wardrobe_;
+    std::map<std::string, std::string> worn_;      // by entry and choice, kept: all coats of a horse wear the same saddle
+    std::vector<std::pair<ImVec2, ImVec2>> tile_at_;
+    float tiles_high_ = 0;                         // what they take of the view: the list of the pieces ends above them
     ImVec2 all_at_{};
     bool pieces_open_ = true;
     View view_, drawn_view_;
@@ -465,7 +490,7 @@ private:
     Tab scene_tab_ = Tab::Render;                // the next scene like this one opens on it
     ImVec2 focus_mark_{-1, -1};
     Sides sides_;                                // the blocks that are open
-    bool work_side_ = false;                     // the side bar shows what is being made
+    Beside side_ = Beside::Area;                 // what the side bar shows
     bool has_below_ = false, has_panel_ = true;  // there is something to show in them now
     std::vector<Cell> foot_;                     // as it was drawn last
     std::vector<std::pair<std::string, ImU32>> said_;   // in this picture, by what is seen: the line at the foot shows it
@@ -514,6 +539,13 @@ private:
     ULONGLONG card_asked_ = 0;                   // when the log of a fall gets the memory on the card again
     std::vector<Job> jobs_;                      // what is worked on first, then what waits
     std::deque<Change> changes_;
+    std::vector<ToSee> to_see_;
+    std::set<std::pair<std::string, long long>> answered_;   // here; a look that began before may still bring them
+    std::vector<Press> presses_;
+    std::string redo_, why_;                     // the item whose reason is being written, and the reason
+    std::optional<ToSee> to_open_;               // clicked in the last frame
+    long long redo_version_ = 0;
+    bool to_write_ = false, pretends_ = false;   // the field is open since this picture; the items are not those of the folder
     Job own_build_, own_photo_;                  // what this window is making
     std::optional<std::vector<Job>> pretended_;
     ULONGLONG look_at_ = 0;                      // when the notes are read again

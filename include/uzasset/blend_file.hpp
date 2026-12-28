@@ -1,13 +1,14 @@
 #pragma once
 
-// The container of a .blend and the description of its structures (block DNA1), as far as writing and checking our own files
-// needs it. Read from files saved by Blender and from public descriptions of the format; no code of Blender (docs/blend-export.md).
+// The container of a .blend and the description of its structures (block DNA1), as far as writing our own files
+// and reading anybody's needs it. Read from files saved by Blender and from public descriptions of the format; no code of Blender (docs/blend-export.md).
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace uzasset::blend {
@@ -51,18 +52,23 @@ struct Block {
 
 class File {
 public:
-    explicit File(std::string bytes);  // plain or gzip
+    explicit File(std::string bytes);  // plain, gzip or Zstandard
 
+    int version() const { return version_; }  // of Blender: 503 is 5.3
     const Dna& dna() const { return dna_; }
     const std::vector<Block>& blocks() const { return blocks_; }
     std::vector<const Block*> with_code(std::string_view code) const;
-    const Block* find(std::uint64_t old) const;  // nullptr for 0
+    const Block* find(std::uint64_t old) const;  // the first block with that address; nullptr for 0
+    // What a pointer inside a block means. Blender writes each data-block with the data that it owns behind it, and an address
+    // may come back in another one: the data of the same data-block comes first, then the data-blocks of the file; data of
+    // another data-block is never meant (nullptr).
+    const Block* meant(const Block& from, std::uint64_t old) const;
     std::string_view content(const Block& block) const { return std::string_view(bytes_).substr(block.offset, block.size); }
 
     double number(const Block& block, std::string_view path, std::size_t row = 0, std::size_t element = 0) const;
     std::string text(const Block& block, std::string_view path, std::size_t row = 0) const;
     std::uint64_t pointer(const Block& block, std::string_view path, std::size_t row = 0) const;
-    const Block* follow(const Block& block, std::string_view path, std::size_t row = 0) const { return find(pointer(block, path, row)); }
+    const Block* follow(const Block& block, std::string_view path, std::size_t row = 0) const { return meant(block, pointer(block, path, row)); }
     std::vector<const Block*> chain(const Block& block, std::string_view list) const;  // a ListBase, by "next"
 
     // What a reader would stumble over: blocks whose size is not that of their structure, pointers that lead nowhere, raw
@@ -71,12 +77,16 @@ public:
 
 private:
     std::string bytes_;
+    int version_{};
     Dna dna_;
     std::vector<Block> blocks_;
     std::unordered_map<std::uint64_t, std::size_t> by_old_;
+    std::vector<std::pair<std::uint64_t, std::size_t>> addresses_;  // sorted
+    std::vector<std::size_t> owner_;                               // of a block: its data-block
 };
 
 std::string gzip(std::string_view bytes);
 std::string gunzip(std::string_view bytes);
+std::string unzstd(std::string_view bytes);  // all frames of the file
 
 } // namespace uzasset::blend

@@ -10,12 +10,15 @@ Family bake_maps_family();  // src/ops_bake_maps.cpp: bake.maps
 Family geometry_mesh_family();  // src/ops_geometry_mesh.cpp: geometry.simplify, geometry.layers, geometry.layer_search
 Family surface_probe_family();  // src/ops_surface_probe.cpp: geometry.thickness, geometry.distance, uv.audit
 Family surface_edit_family();  // src/ops_surface_edit.cpp: geometry.clay, geometry.compare, geometry.smooth, geometry.carry
+Family surface_work_family();  // src/ops_surface_work.cpp: geometry.picture, geometry.lay_on
+Family contacts_family();  // src/ops_contacts.cpp: geometry.crossings, geometry.visible
 Family assets_family();  // src/ops_assets.cpp: references.readiness, assembly.measure, assembly.apply, assembly.evidence
 Family hair_family();  // src/ops_hair.cpp: hair.contracts, hair.atlas, hair.cards, hair.lod, hair.cards_glb, hair.cards_skinned_glb, hair.motion
 Family rig_family();  // src/ops_rig.cpp: rig.validate_skeleton, rig.weights, rig.weights_masked, rig.weights_transfer, rig.rom, rig.rom_evidence
 Family export_family();  // src/ops_export.cpp: export.skinned_glb, export.textured_glb, export.skinned_textured_glb
 Family fbx_family();  // src/fbx_ops.cpp: export.fbx, import.fbx
 Family blend_family();  // src/blend_ops.cpp: export.blend
+Family blend_import_family();  // src/blend_import_ops.cpp: import.blend
 Family production_family();  // src/ops_production.cpp: production.inspect
 Family delivery_family();  // src/ops_delivery.cpp: delivery.consolidate
 } // namespace uzasset::ops

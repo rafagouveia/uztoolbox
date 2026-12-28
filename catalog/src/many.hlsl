@@ -114,17 +114,17 @@ float3 many_hair(Lit i, float3 n, float3 colour) {
     HAIR_DYE = bands.w;
     const float3 t = normalize(i.tangent.xyz);
     const bool strand = (maps & MAP_STRAND) != 0;
-    const float open = strand ? hair_open(i.tangent.w) : 1, hollow = (maps & MAP_AO ? aoMap.Sample(aniso, i.uv).r : 1) * open;
+    const float open = strand ? hair_open(i.tangent.w) : 1, hollow = maps & MAP_AO ? aoMap.Sample(aniso, i.uv).r : 1;
     Strand s = (Strand)0;
     [branch] if (strand) s = strand_of(i.uv);
-    float3 light = lerp(around.x, around.y, n.y * .5 + .5) * colour * hollow;
-    if (strand) light += hair_round_strand(t, n, viewDir, around.x, around.y, hollow, s, lineColor);
+    float3 light = lerp(around.x, around.y, n.y * .5 + .5) * colour * hollow * hair_deep(open, colour);
+    if (strand) light += hair_round_strand(t, n, viewDir, around.x, around.y, hollow * open, s, lineColor);
     [loop] for (int k = 0; k < (int)many.x; ++k) {
         const Panel l = panels[k];
         if (l.hair <= 0) continue;
         const float rough = sqrt(sqrt(pow(roughness, 4) + .12 * l.wide.y * l.wide.y));   // the bands of a tall panel run into each other
-        const float3 own = strand ? hair_lamp_strand(t, n, viewDir, l.way, colour, rough, s, lineColor) : hair_lamp(t, n, viewDir, l.way, colour, rough, hair_own(i.uv));
-        light += l.power * l.hair * l.colour * own * open * by_four(seen_from(l, i.at, n, i.clip.xy, 6), i.clip.xy);
+        const float3 own = strand ? hair_lamp_strand(t, n, viewDir, l.way, colour, rough, s, lineColor, open) : hair_lamp(t, n, viewDir, l.way, colour, rough, hair_own(i.uv));
+        light += l.power * l.hair * l.colour * own * by_four(seen_from(l, i.at, n, i.clip.xy, 6), i.clip.xy);
     }
     return light;
 }

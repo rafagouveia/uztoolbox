@@ -334,12 +334,15 @@ const std::vector<Family>& families() {
         geometry_mesh_family(),
         surface_probe_family(),
         surface_edit_family(),
+        surface_work_family(),
+        contacts_family(),
         assets_family(),
         hair_family(),
         rig_family(),
         export_family(),
         fbx_family(),
         blend_family(),
+        blend_import_family(),
         production_family(),
         delivery_family(),
     };
@@ -354,7 +357,7 @@ const std::vector<Descriptor>& registry() {
             if (!d.source_kinds.empty() && d.source_kinds.size() != d.sources.size())
                 throw std::logic_error(d.name + ": source_kinds must align with sources");
             for (const std::string& kind : d.source_kinds)
-                if (kind != "glb" && kind != "json" && kind != "uzsource" && kind != "fbx") throw std::logic_error(d.name + ": unknown source kind " + kind);
+                if (kind != "glb" && kind != "json" && kind != "uzsource" && kind != "fbx" && kind != "blend") throw std::logic_error(d.name + ": unknown source kind " + kind);
         }
         return out;
     }();

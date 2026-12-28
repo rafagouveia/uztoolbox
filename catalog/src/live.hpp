@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <optional>
 
 namespace catalog {
 
@@ -47,12 +48,21 @@ struct SetPiece {
     bool changed() const { return gone || up != 0 || x != x0 || y != y0 || turn != turn0 || scale != scale0 || candles != candles0; }
 };
 
-struct Actor { std::string clip; float frame = 0, x = 0, y = 0, turn = 0, scale = 1, glow = 1; int model = 0; };   // model: which one of the set
+inline constexpr unsigned kStrand = 10;   // hair, among the kinds of stage.hlsl
+
+// The open sky over a set by day: what it is lit by besides its lamps. A white sheet that lies open under light 1 is white.
+struct Daylight {
+    DirectX::XMFLOAT3 zenith{}, horizon{}, ground{};   // the sky overhead and at its edge; what lies below it, far away
+    DirectX::XMFLOAT3 sun{}, returns{};                // the sun on a sheet that faces it; how much the ground of the set gives back
+    float turn = 0, up = 45, size = 1;                 // of the sun: degrees from the camera of the picture, as the rig; above the ground; across
+};
+
+struct Actor { std::string clip; float frame = 0, x = 0, y = 0, turn = 0, scale = 1, glow = 1; int model = 0; Worn wear; };   // model: which one of the set; wear: of its choices, by name; one that is not named: as the model comes
 
 class Live {
 public:
     struct Range { std::uint32_t first = 0, count = 0, base = 0, points = 0; };          // triangles and corners of a mesh at one level
-    struct Batch { unsigned kind = 0; int maps[4] = {-1, -1, -1, -1}; Range range; std::uint32_t first = 0, count = 0; bool shell = false; };   // the same mesh many times; shell: of a house, which the lamps of the rig pass
+    struct Batch { unsigned kind = 0; int maps[4] = {-1, -1, -1, -1}; Range range; std::uint32_t first = 0, count = 0; bool shell = false; float cutoff = 0, even = 0; };   // the same mesh many times; shell: of a house, which the lamps of the rig pass
     struct Placed { std::uint32_t part = 0, light = 0; };                                // light: its first point
 
     static std::shared_ptr<Live> read(const nlohmann::json& header, const std::vector<std::uint8_t>& blocks, const std::filesystem::path& root, const std::filesystem::path& glb);
@@ -87,6 +97,9 @@ public:
     std::map<std::string, float> mood;
     float reach = 1.7f, haze = 1, lift = 0, pitch = 0;
     DirectX::XMFLOAT3 sky{};
+    std::optional<Daylight> day;
+    bool wears(int actor, int draw) const { const auto& bare = bare_[actor]; return bare.empty() || !bare[draw]; }
+    DirectX::XMFLOAT3 sun_way() const;   // from the ground to the sun of day
     std::string plan;                     // the file it comes from
 
 private:
@@ -96,6 +109,7 @@ private:
     struct Body { Model model; std::vector<Skinned> skinned; std::uint32_t corners = 0; };
     std::vector<Body> bodies_;
     std::vector<SetPart> laid_;           // as they were laid out
+    std::vector<std::vector<char>> bare_;   // of every actor: which draws of its model it does not wear; empty: it wears all
     std::vector<std::uint32_t> body_;     // the first vertex of every actor
     std::vector<std::uint32_t> body_part_;
     std::vector<std::vector<std::uint32_t>> placed_of_;   // of every part, into placed

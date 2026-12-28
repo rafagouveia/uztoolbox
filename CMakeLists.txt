@@ -67,6 +67,7 @@ string(SUBSTRING "${XATLAS_HEADER}" ${THEKLA_NOTICE_START} -1 THEKLA_TAIL)
 string(FIND "${THEKLA_TAIL}" "*/" THEKLA_NOTICE_END)
 string(SUBSTRING "${THEKLA_TAIL}" 0 ${THEKLA_NOTICE_END} THEKLA_NOTICE)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx/LICENSE" UFBX_NOTICE)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd/LICENSE" ZSTD_NOTICE)
 configure_file(src/notices.hpp.in generated/uzasset/notices.hpp @ONLY)
 include(cmake/sbom.cmake)
 uzasset_generate_sbom("${CMAKE_CURRENT_SOURCE_DIR}/third_party/README.md" "${CMAKE_CURRENT_BINARY_DIR}/UzAsset3D.sbom.json")
@@ -74,10 +75,14 @@ uzasset_generate_sbom("${CMAKE_CURRENT_SOURCE_DIR}/third_party/README.md" "${CMA
 # Pinned C sources for the bake: MikkTSpace tangents and 16-bit PNG (spng over miniz). Warnings are
 # suppressed per file for these third-party sources only.
 set(UZASSET_THIRD_PARTY_C third_party/mikktspace/mikktspace.c third_party/spng/spng.c third_party/miniz/miniz.c third_party/ufbx/ufbx.c)
+# Zstandard, the decoder alone: a .blend is packed with it.
+list(APPEND UZASSET_THIRD_PARTY_C third_party/zstd/lib/common/debug.c third_party/zstd/lib/common/entropy_common.c third_party/zstd/lib/common/error_private.c
+    third_party/zstd/lib/common/fse_decompress.c third_party/zstd/lib/common/xxhash.c third_party/zstd/lib/common/zstd_common.c third_party/zstd/lib/decompress/huf_decompress.c
+    third_party/zstd/lib/decompress/zstd_ddict.c third_party/zstd/lib/decompress/zstd_decompress.c third_party/zstd/lib/decompress/zstd_decompress_block.c)
 add_library(uzasset_third_party STATIC ${UZASSET_THIRD_PARTY_C})
 set_source_files_properties(${UZASSET_THIRD_PARTY_C} PROPERTIES COMPILE_OPTIONS "${UZASSET_NO_WARNINGS}")
-target_compile_definitions(uzasset_third_party PUBLIC SPNG_STATIC SPNG_USE_MINIZ)
-target_include_directories(uzasset_third_party SYSTEM PUBLIC third_party/mikktspace third_party/spng third_party/miniz third_party/ufbx)
+target_compile_definitions(uzasset_third_party PUBLIC SPNG_STATIC SPNG_USE_MINIZ PRIVATE ZSTD_DISABLE_ASM)
+target_include_directories(uzasset_third_party SYSTEM PUBLIC third_party/mikktspace third_party/spng third_party/miniz third_party/ufbx third_party/zstd/lib)
 
 # Pinned xatlas compiles alone with its warnings suppressed; our code keeps /W4.
 add_library(uzasset_xatlas OBJECT third_party/xatlas/xatlas.cpp)
@@ -94,6 +99,11 @@ target_sources(uzasset_core PRIVATE src/geometry.cpp)        # phase20 validatio
 target_sources(uzasset_core PRIVATE src/layers.cpp)          # phase20 1.5 layer crossings, silhouette
 target_sources(uzasset_core PRIVATE src/clay.cpp)            # clay pictures on the processor
 target_sources(uzasset_core PRIVATE src/surface_edit.cpp)    # regions with a soft edge, smoothing inside them
+target_sources(uzasset_core PRIVATE src/figure_picture.cpp)  # a posed figure from a camera with a lens, on the processor
+target_sources(uzasset_core PRIVATE src/surface_lay.cpp)  # one surface laid on another
+target_sources(uzasset_core PRIVATE src/surface_cut.cpp)  # a closed mesh in two closed halves
+target_sources(uzasset_core PRIVATE src/tangent_check.cpp)  # missing and mirrored tangents, corner by corner
+target_sources(uzasset_core PRIVATE src/poses.cpp src/triangle_tree.cpp)    # posed parts of many frames and the tree of triangles that follows them
 target_sources(uzasset_core PRIVATE src/bake.cpp)            # phase22 normal/AO bake
 target_sources(uzasset_core PRIVATE src/assembly.cpp)        # phase19 1.3 rigid assembly
 target_sources(uzasset_core PRIVATE src/rig.cpp)             # phase25 skeleton, weights, contacts
@@ -112,6 +122,7 @@ target_sources(uzasset_core PRIVATE src/blend_file.cpp src/blend_write.cpp src/b
 if(NOT WIN32)
     target_sources(uzasset_core PRIVATE src/posix.cpp)       # SHA-256 and file publication without BCrypt and Win32
 endif()
+target_sources(uzasset_core PRIVATE src/blend_read.cpp)       # a .blend as a scene, without Blender
 target_compile_features(uzasset_core PUBLIC cxx_std_20)
 target_include_directories(uzasset_core PUBLIC include)
 target_include_directories(uzasset_core SYSTEM PRIVATE third_party third_party/meshoptimizer third_party/xatlas)
@@ -142,8 +153,11 @@ target_sources(UzAsset3D PRIVATE src/ops_production.cpp)     # phase27 productio
 target_sources(UzAsset3D PRIVATE src/ops_delivery.cpp)       # phase26 1.1-1.2 delivery.consolidate
 target_sources(UzAsset3D PRIVATE src/fbx_ops.cpp)            # phase31 export.fbx
 target_sources(UzAsset3D PRIVATE src/blend_ops.cpp)          # phase31 export.blend
+target_sources(UzAsset3D PRIVATE src/blend_import_ops.cpp)   # import.blend
 target_sources(UzAsset3D PRIVATE src/ops_surface_probe.cpp)  # phase31 geometry.thickness, geometry.distance, uv.audit
 target_sources(UzAsset3D PRIVATE src/ops_surface_edit.cpp)   # edits of a finished mesh: geometry.clay, geometry.compare, geometry.smooth, geometry.carry
+target_sources(UzAsset3D PRIVATE src/ops_surface_work.cpp)   # work on surfaces: geometry.picture, geometry.lay_on, geometry.cut, geometry.cut_with, geometry.tangents
+target_sources(UzAsset3D PRIVATE src/ops_contacts.cpp)       # posed parts: geometry.crossings, geometry.visible
 target_include_directories(UzAsset3D SYSTEM PRIVATE third_party)
 target_include_directories(UzAsset3D PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 # phase28 release: reproducible PE (/Brepro replaces the link timestamp with a content hash) and static imports
@@ -309,6 +323,12 @@ if(BUILD_TESTING)
     target_compile_options(geometry_tests PRIVATE ${UZASSET_WARNINGS})
     add_test(NAME geometry_tests COMMAND geometry_tests)
     set_tests_properties(geometry_tests PROPERTIES TIMEOUT 60)
+    add_executable(contacts_tests tests/contacts_tests.cpp)
+    target_link_libraries(contacts_tests PRIVATE uzasset_core)
+    target_include_directories(contacts_tests SYSTEM PRIVATE third_party)
+    target_compile_options(contacts_tests PRIVATE ${UZASSET_WARNINGS})
+    add_test(NAME contacts_tests COMMAND contacts_tests)
+    set_tests_properties(contacts_tests PROPERTIES TIMEOUT 60)
     add_executable(layers_tests tests/layers_tests.cpp)
     target_link_libraries(layers_tests PRIVATE uzasset_core)
     target_compile_options(layers_tests PRIVATE ${UZASSET_WARNINGS})
@@ -374,6 +394,13 @@ if(BUILD_TESTING)
     target_compile_definitions(blend_tests PRIVATE NOMINMAX)
     add_test(NAME blend_tests COMMAND blend_tests)
     set_tests_properties(blend_tests PROPERTIES TIMEOUT 60)
+    add_executable(blend_read_tests tests/blend_read_tests.cpp)
+    target_link_libraries(blend_read_tests PRIVATE uzasset_core)
+    target_include_directories(blend_read_tests SYSTEM PRIVATE third_party)
+    target_compile_options(blend_read_tests PRIVATE ${UZASSET_WARNINGS})
+    target_compile_definitions(blend_read_tests PRIVATE NOMINMAX)
+    add_test(NAME blend_read_tests COMMAND blend_read_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/blend-read")
+    set_tests_properties(blend_read_tests PROPERTIES TIMEOUT 60)
     # Lays two FBX side by side (phase31); a tool for the comparison with Blender's files, no CTest entry.
     add_executable(fbx_compare tests/fbx_compare.cpp)
     target_link_libraries(fbx_compare PRIVATE uzasset_core)
@@ -497,12 +524,21 @@ if(BUILD_TESTING AND POWERSHELL_EXECUTABLE)
     add_test(NAME blend_ops_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
         -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/blend_ops_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D> -Fixture $<TARGET_FILE:blend_tests>)
     set_tests_properties(blend_ops_integration PROPERTIES TIMEOUT 120)
+    add_test(NAME blend_import_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
+        -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/blend_import_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D> -Fixture $<TARGET_FILE:blend_tests>)
+    set_tests_properties(blend_import_integration PROPERTIES TIMEOUT 120)
     add_test(NAME surface_probe_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
         -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/surface_probe_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D> -Fixture $<TARGET_FILE:geometry_tests>)
     set_tests_properties(surface_probe_integration PROPERTIES TIMEOUT 60)
+    add_test(NAME contacts_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
+        -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/contacts_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D> -Fixture $<TARGET_FILE:contacts_tests>)
+    set_tests_properties(contacts_integration PROPERTIES TIMEOUT 60)
     add_test(NAME surface_edit_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
         -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/surface_edit_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D> -Fixture $<TARGET_FILE:geometry_tests>)
     set_tests_properties(surface_edit_integration PROPERTIES TIMEOUT 60)
+    add_test(NAME surface_work_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
+        -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/surface_work_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D> -Fixture $<TARGET_FILE:geometry_tests>)
+    set_tests_properties(surface_work_integration PROPERTIES TIMEOUT 120)
     add_test(NAME ops_delivery_integration COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile
         -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/ops_delivery_tests.ps1" -Exe $<TARGET_FILE:UzAsset3D>)
     set_tests_properties(ops_delivery_integration PROPERTIES TIMEOUT 300)

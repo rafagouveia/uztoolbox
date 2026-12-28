@@ -287,6 +287,14 @@ void paint(const Pen& p, Icon icon) {
         p.lines({{13.2f, 3.8f}, {17.6f, 3.8f}}, false, 1.3f);
         p.dot(15.6f, 15.6f, 1.2f);
         break;
+    case Icon::ToSee:   // a sheet of rows: the first is ticked, the others wait
+        p.lines({{1.6f, 5}, {3.6f, 7}, {7, 2.8f}}, false);
+        p.lines({{10, 5}, {18, 5}}, false);
+        p.lines({{2, 11}, {6, 11}}, false);
+        p.lines({{10, 11}, {18, 11}}, false);
+        p.lines({{2, 16.6f}, {6, 16.6f}}, false);
+        p.lines({{10, 16.6f}, {18, 16.6f}}, false);
+        break;
     case Icon::Work:   // the beat of what is alive, as in every activity monitor
         p.lines({{1, 10}, {4.8f, 10}, {7.4f, 2.8f}, {11.6f, 16.6f}, {14.2f, 10}, {18, 10}}, false);
         break;
@@ -333,7 +341,7 @@ const char* name_of(Icon icon) {
     static const char* const names[] = {"textured", "clay", "wire", "UV", "render", "cinematic", "front", "three quarters", "side", "back", "above", "sun", "evening", "overcast",
                                         "skeleton", "grid", "cloth", "follow", "feet", "way", "play", "pause", "speed", "sound", "muted",
                                         "back to the view", "controls", "full screen", "take a picture", "change the scene", "done", "pieces", "shown", "hidden", "record", "stop", "open the folder",
-                                        "creatures", "players", "maps", "effects", "at work", "side bar", "below", "details"};
+                                        "creatures", "players", "maps", "effects", "at work", "to see", "side bar", "below", "details"};
     static_assert(std::size(names) == static_cast<std::size_t>(Icon::Count));
     return names[static_cast<int>(icon)];
 }

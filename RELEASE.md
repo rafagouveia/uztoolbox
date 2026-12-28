@@ -68,6 +68,7 @@ capability is tested but not qualified as complete; no full-feature claim is mad
 | rig | `rig.validate_skeleton`, `rig.weights`, `rig.weights_masked`, `rig.weights_transfer`, `rig.rom`, `rig.rom_evidence` | `rig_tests`, `rom_tests`, `ops_rig_integration`, release smoke | phase25 archived |
 | export | `export.skinned_glb`, `export.textured_glb`, `export.skinned_textured_glb`, `export.fbx` | `gltf_write_tests`, `ops_export_integration`, `fbx_tests`, `fbx_ops_integration`, release smoke | phase26 open |
 | export | `export.blend` | `blend_tests`, `blend_ops_integration` | Assets3D phase31 open |
+| import | `import.blend` | `blend_read_tests`, `blend_import_integration` | Assets3D phase31 open |
 | import | `import.fbx` | `fbx_tests`, `fbx_ops_integration`, release smoke | Assets3D phase31 open |
 | delivery | `delivery.consolidate`, `delivery.cook_uzengine` | `delivery_tests`, `ops_delivery_integration`, release smoke | phase26 open |
 | production | `production.inspect` (read-only) | `production_inspect_tests`, `ops_production_integration`, release smoke | phase27 open |

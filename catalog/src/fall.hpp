@@ -31,6 +31,7 @@ std::optional<std::filesystem::path> reader();           // this process was sta
 void finish(const std::filesystem::path& log, DWORD process = 0, DWORD thread = 0, std::uint64_t pointers = 0);
 bool opens_again(const std::filesystem::path& log);      // the last fall is more than a minute away
 void tell(const std::filesystem::path& log);             // a small message, for when no window says it
+std::string card_line(std::uint64_t total, std::uint64_t free, std::uint64_t used);   // the memory of the card in the log, in bytes as the driver gave it
 
 struct Told { std::string when, what, where; std::filesystem::path log; };
 Told told(const std::filesystem::path& log);
