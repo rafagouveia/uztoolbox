@@ -148,7 +148,7 @@ list items, each value in backticks:
 - It only reads. The FBX writer (`src/fbx_write.cpp`) is our own code; no Autodesk SDK is used.
 - Compiled in `uzasset_third_party` with per-file `/W0`.
 
-## Zstandard 1.5.7 (unpacks a .blend)
+## Zstandard 1.5.7 (unpacks a .blend; packs and unpacks a .uzpack)
 
 - SBOM component: `zstd` `1.5.7` `BSD-3-Clause`
 - SBOM notice: `Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.`
@@ -174,6 +174,33 @@ list items, each value in backticks:
 - SBOM file: `zstd/lib/common/zstd_deps.h` `9c77ea7d0afa8d5c868a7839e178a446a82d88eb75fd56f2fd7d9d96c5ab7c11`
 - SBOM file: `zstd/lib/common/zstd_internal.h` `ad3d95ce2b81a8c5c6b00cfe6323d8e80cacb690d3b5883725cd0d939f4f576f`
 - SBOM file: `zstd/lib/common/zstd_trace.h` `17f6daa4c7e97055cd1ed7bcf4d9241a4e79b465f083c5d732fda1df2f0be11e`
+- SBOM file: `zstd/lib/compress/clevels.h` `d764daa89b7a636d26fe96ff3536c5075e9867fb5dddbf8c9d57023a8ff4a155`
+- SBOM file: `zstd/lib/compress/fse_compress.c` `5070807a489757b87c1e1f50332b099e8ffe22971228218111eef64d3321ae82`
+- SBOM file: `zstd/lib/compress/hist.c` `1a613082642b9cabdeecd3b5929f7230cbb2f8344a28f5010f3aec12cb647ab8`
+- SBOM file: `zstd/lib/compress/hist.h` `9e3363e69d5fa35c1f6e8d2970c6c2453c06fd8a8ab3cc516a14c77d07cdea35`
+- SBOM file: `zstd/lib/compress/huf_compress.c` `0be78471f5175e49bbacb898d8b107bb8f7e13adc84780e0625be5861f016086`
+- SBOM file: `zstd/lib/compress/zstd_compress.c` `10c315ae609d49b2fc431521aa95908086e69fd917991c5ed9a875af3d1208e8`
+- SBOM file: `zstd/lib/compress/zstd_compress_internal.h` `ab7754413cef565da559bda7eb738bc2b3708c48877cb9ec37aff767d32c57d1`
+- SBOM file: `zstd/lib/compress/zstd_compress_literals.c` `a8f25f1bd4c0d2d9dda3355d2103c9dfbd0b7056bfd373e29e923662bfea5596`
+- SBOM file: `zstd/lib/compress/zstd_compress_literals.h` `02270cd6bc060279217861776a53adb67f8d7e54f47f59d2a4ddcef2e705fe2d`
+- SBOM file: `zstd/lib/compress/zstd_compress_sequences.c` `3f4334c19ed770c4007bc12df4098026d4eb1a6fbebfbf36df58054e7babc3e9`
+- SBOM file: `zstd/lib/compress/zstd_compress_sequences.h` `361d108d7d452ed26f0ae4b39964f8e62166ed91d03347a5229e5d228734efc8`
+- SBOM file: `zstd/lib/compress/zstd_compress_superblock.c` `dd62ed79ee1feec78b2e5bfc63417ccbdcda426f4220d112b0fcd8a9d0c7e667`
+- SBOM file: `zstd/lib/compress/zstd_compress_superblock.h` `6b097999ea1d91776ca5a12e5ee02c1ed15edfcd31ba07b9ada94b0955195677`
+- SBOM file: `zstd/lib/compress/zstd_cwksp.h` `ed77c2739b18b9800b97785262526a1dd4f385311ca5c2caa20b6f2a35f3735d`
+- SBOM file: `zstd/lib/compress/zstd_double_fast.c` `9f6d003c2fe1208737bec685910324220424ba47d0323fa30d9d5f53c50e91da`
+- SBOM file: `zstd/lib/compress/zstd_double_fast.h` `d9c29c9c004f572532265e12af78d5949c0908f4ef0bb0158977bcf80e1cf92b`
+- SBOM file: `zstd/lib/compress/zstd_fast.c` `8037320f321836652e73ab6cbf7b8f1f4c97cef38835ac6b4aaf0af716aa398d`
+- SBOM file: `zstd/lib/compress/zstd_fast.h` `dffdf43fae7ee10a2acc04e6a5eaaf03f7d3572898117a06c330d647eed5591d`
+- SBOM file: `zstd/lib/compress/zstd_lazy.c` `dd6ccf357165dc8cb574ea56a34ff1db57b7b31728b32103d0c6b72319fd45b1`
+- SBOM file: `zstd/lib/compress/zstd_lazy.h` `6f13007fbd6824058a73b097960446defe265e33b22c7c6dc2304dcf53998bbf`
+- SBOM file: `zstd/lib/compress/zstd_ldm.c` `4a2bef3612ae4a9e15a78a55541a152091fa8ba160410db24d495bd6dd57249e`
+- SBOM file: `zstd/lib/compress/zstd_ldm.h` `bd0cb86041d3a72fd7846e141a41aadae229c8e331a2117df7f6b70a1b4cb08c`
+- SBOM file: `zstd/lib/compress/zstd_ldm_geartab.h` `7285ac8ba1f0fa57a8cd8158bd427ded4e70e32a58e73b57c420b83a76e5e6e3`
+- SBOM file: `zstd/lib/compress/zstd_opt.c` `625936ee3fb02d789abb894c1fbc2918ee47582434094c963b630da13532c876`
+- SBOM file: `zstd/lib/compress/zstd_opt.h` `9b677efbae28909034d3c24f37dc5c4295d267cf477bf04e14653579f90d8b6e`
+- SBOM file: `zstd/lib/compress/zstd_preSplit.c` `8d7da15de31318ebb7dfe2f2e2c79f05b0d0563dcb92d4525814d05a279d0d64`
+- SBOM file: `zstd/lib/compress/zstd_preSplit.h` `910facb2e3442e42a6952c514223c4502d95ed957bf7dc73982b3b03785b361b`
 - SBOM file: `zstd/lib/decompress/huf_decompress.c` `710a88d877d5dc5c83a4f839392996f337ec81cf38006c4a5be6042de5b54828`
 - SBOM file: `zstd/lib/decompress/zstd_ddict.c` `38bf812283d61f4cd1f6aea30f84b43317418257c4e6fc198b09b436bd484397`
 - SBOM file: `zstd/lib/decompress/zstd_ddict.h` `a97a250fd2f956e3ae419ddde68ae1f9fe4025bc0373254058d31bbd352fa71c`
@@ -188,6 +215,8 @@ list items, each value in backticks:
   `UzEngine/runtime/thirdparty/.native/zstd/`; the header says 1.5.7.
 - License: BSD-3-Clause or GPL-2.0, at the user's choice; used under BSD-3-Clause.
 - Compiled in `uzasset_third_party` with per-file `/W0` and without its assembly (`ZSTD_DISABLE_ASM`).
+- The compressor (`lib/compress`), copied byte-for-byte on 2026-12-28 from `UzPainter/thirdparty/zstd/`, the same release; compiled only in
+  the catalogue, as `catalog_zstd` with the decoder and the same settings, single-threaded (`ZSTD_MULTITHREAD` is not set, `zstdmt_compress` is left out).
 
 ## Distribution
 

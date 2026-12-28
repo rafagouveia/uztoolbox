@@ -364,6 +364,17 @@ ctest --test-dir out/catalog -C Release --output-on-failure
 A machine without a graphics card draws the tests on the software renderer: configure with `-DCATALOG_TESTS_SOFTWARE=ON` and leave out by
 name what needs a card, as `.github/workflows/build.yml` does.
 
+`uzpack` puts a model with all its originals into one small file and brings it into another checkout or into an empty folder. Equal files,
+and the maps inside `.uzp` and `.glb`, are stored once; every file comes back with the same bytes. The list of files comes from
+`Pipeline/package/choose.py` of that repository, which also stops at keys, account names, paths of the computer and files of others.
+
+```powershell
+uzpack pack list.json "Farm Sheep.uzpack"        # makes it
+uzpack check "Farm Sheep.uzpack"                 # makes every file and compares it, writes nothing
+uzpack import "Farm Sheep.uzpack" --root D:\Work  # stops, exit code 3, if a file there differs: --keep or --replace
+UzCatalog.exe --root D:\Work                     # looks at it
+```
+
 </details>
 
 <details>

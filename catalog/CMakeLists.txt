@@ -4,7 +4,7 @@
 #   cmake --build out/catalog --config Release --parallel 4
 #   ctest --test-dir out/catalog -C Release --output-on-failure
 cmake_minimum_required(VERSION 3.24)
-project(UzCatalog VERSION 1.0.0 LANGUAGES CXX)
+project(UzCatalog VERSION 1.0.0 LANGUAGES C CXX)
 if(NOT MSVC)
     message(FATAL_ERROR "UzCatalog requires the MSVC toolchain.")
 endif()
@@ -84,6 +84,20 @@ target_link_libraries(catalog_core PUBLIC d3d11 d3d12 dxgi windowscodecs ole32 s
 target_link_options(catalog_core INTERFACE /DELAYLOAD:dbghelp.dll)   # only the process that reads a fall needs it
 add_dependencies(catalog_core catalog_version)
 
+# A creature with its originals in one file. Apart from the rest, so that the program without a window and the tests need no graphics.
+set(ZSTD ../third_party/zstd/lib)
+file(GLOB ZSTD_SOURCES CONFIGURE_DEPENDS ${ZSTD}/common/*.c ${ZSTD}/compress/*.c ${ZSTD}/decompress/*.c)
+add_library(catalog_zstd STATIC ${ZSTD_SOURCES})
+target_include_directories(catalog_zstd SYSTEM PUBLIC ${ZSTD})
+target_compile_definitions(catalog_zstd PRIVATE ZSTD_DISABLE_ASM)
+target_compile_options(catalog_zstd PRIVATE /W0)
+add_library(catalog_package STATIC src/package.cpp)
+target_include_directories(catalog_package PUBLIC src)
+target_include_directories(catalog_package SYSTEM PUBLIC ../third_party)
+target_link_libraries(catalog_package PUBLIC catalog_zstd bcrypt user32)
+add_executable(uzpack src/uzpack.cpp)
+target_link_libraries(uzpack PRIVATE catalog_package shell32)
+
 add_library(catalog_app STATIC src/ui_draw.cpp src/icons.cpp src/app.cpp src/app_ui.cpp src/app_frame.cpp src/app_activity.cpp src/app_stage.cpp src/app_edit.cpp src/app_render.cpp src/app_vfx.cpp src/app_pieces.cpp src/pieces.cpp src/app_record.cpp src/background.cpp src/mounts.cpp src/moves_room.cpp src/restless.cpp)
 target_include_directories(catalog_app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(catalog_app PUBLIC catalog_core catalog_imgui dwmapi user32 shell32 xinput)
@@ -95,7 +109,7 @@ set_target_properties(UzCatalog PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BIN
 add_custom_command(TARGET UzCatalog POST_BUILD VERBATIM COMMAND "${CMAKE_COMMAND}" "-DFROM=$<TARGET_FILE:UzCatalog>"
     "-DTO=${CMAKE_BINARY_DIR}/$<CONFIG>/UzCatalog.exe" -P "${CMAKE_CURRENT_SOURCE_DIR}/swap.cmake")
 
-foreach(t catalog_core catalog_app UzCatalog)
+foreach(t catalog_core catalog_package uzpack catalog_app UzCatalog)
     target_compile_options(${t} PRIVATE /W4 /permissive- /utf-8)
     target_compile_definitions(${t} PUBLIC _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 endforeach()
@@ -113,6 +127,10 @@ if(BUILD_TESTING)
     target_compile_options(rein_tests PRIVATE /W4 /permissive- /utf-8)
     add_test(NAME rein_tests COMMAND rein_tests "${CMAKE_CURRENT_SOURCE_DIR}/../../Races/Animations/Play/horse.glb")
     set_tests_properties(rein_tests PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(package_tests tests/package_tests.cpp)
+    target_link_libraries(package_tests PRIVATE catalog_package)
+    target_compile_options(package_tests PRIVATE /W4 /permissive- /utf-8)
+    add_test(NAME package_tests COMMAND package_tests "${CMAKE_CURRENT_BINARY_DIR}/test-work")
     # A machine without a graphics card, such as a hosted runner: the software renderer draws, and what needs a card is left out by name.
     option(CATALOG_TESTS_SOFTWARE "Run the tests of the catalogue on the software renderer" OFF)
     set(CATALOG_TESTS_WITHOUT "" CACHE STRING "Tests of the catalogue that are left out, with commas")
