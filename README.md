@@ -111,7 +111,7 @@ Every operation keeps the same promises. The source is read and never changed. T
 One `.exe` is all it needs: no Python, Node, Blender or graphics card.
 
 <p align="center">
-  <img src="docs/media/uzcatalog.jpg" alt="The window of UzCatalog with a painted creature, the list of models and the light settings" width="100%">
+  <img src="docs/media/uzcatalog.jpg" alt="The window of UzCatalog with a painted creature, the list of models, its textures and its clips" width="100%">
 </p>
 
 ## Install
