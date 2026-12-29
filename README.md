@@ -145,6 +145,15 @@ cmake --build out/linux --parallel
 ctest --test-dir out/linux -LE release --output-on-failure --parallel 4
 ```
 
+UzCatalog has a build of its own there. It needs Vulkan 1.3, SDL 3.2 or newer, Fontconfig and the Linux build of the
+[DirectX shader compiler](https://github.com/microsoft/DirectXShaderCompiler/releases), named with `DXC_ROOT`; films need `ffmpeg`:
+
+```bash
+cmake -S catalog -B out/linux-catalog -DCMAKE_BUILD_TYPE=Release -DDXC_ROOT=/path/to/dxc
+cmake --build out/linux-catalog --parallel
+ctest --test-dir out/linux-catalog --output-on-failure
+```
+
 ## Connect an AI agent
 
 The same program is an MCP server over stdio:
@@ -174,7 +183,7 @@ Version **0.1.0**, in development. What changed is in the [changelog](CHANGELOG.
 | Area | Today |
 |------|-------|
 | Windows x64 | The main target and the one that is qualified, built with MSVC |
-| Linux x64 | Every operation and command except `preview`, built with GCC; tested in an Ubuntu 24.04 container, not on a desktop |
+| Linux x64 | Every operation and command except `preview`, built with GCC; tested in an Ubuntu 24.04 container, not on a desktop. UzCatalog on Vulkan, tested there on the processor and on a virtual screen, not on a graphics card |
 | macOS | Not supported; the build stops with an error |
 | Our own use | Qualified on the development machine for the candidate of 3 November 2026 ([record](RELEASE.md)) |
 | Public release | Open: the run on a clean Windows and the clearance to redistribute are missing ([checklist](RELEASE.md#release-acceptance-checklist)) |
