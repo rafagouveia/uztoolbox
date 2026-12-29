@@ -15,6 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 # windows-2022 and not windows-latest: the project is built with Visual Studio 2022, which windows-latest no longer has.
+# ubuntu-24.04 and not ubuntu-latest: a program needs the glibc it was linked with, or a newer one, so the package of an
+# older Ubuntu runs on more distributions.
 jobs:
   uzasset3d:
     name: UzAsset3D (MSVC, Windows x64)
@@ -56,6 +58,52 @@ jobs:
           path: out/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
+  uzasset3d-linux:
+    name: UzAsset3D (GCC, Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: SDL 3 and Fontconfig, for the workbench window
+        uses: ./.github/actions/sdl3
+
+      - name: Configure
+        run: cmake -S . -B out -DCMAKE_REQUIRE_FIND_PACKAGE_SDL3=ON -DCMAKE_REQUIRE_FIND_PACKAGE_Fontconfig=ON
+
+      - name: Build
+        run: cmake --build out --parallel 4
+
+      - name: Unit and integration tests
+        run: ctest --test-dir out -LE release --output-on-failure --no-tests=error --parallel 4
+
+      # Package contents, needed libraries, pinned hashes, notices, malformed files and the job service under load.
+      - name: Release qualification
+        run: ctest --test-dir out -L release --output-on-failure --no-tests=error
+
+      # A tar file keeps the programs executable, which an artifact of loose files does not.
+      - name: Package
+        run: |
+          cmake --install out --prefix out/package
+          tar -czf UzAsset3D-linux-x64.tar.gz -C out/package .
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: UzAsset3D-linux-x64
+          path: UzAsset3D-linux-x64.tar.gz
+          if-no-files-found: error
+
+      - name: Upload the test log
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: uzasset3d-linux-test-log
+          path: out/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
   uzcatalog:
     name: UzCatalog (MSVC, Direct3D 11)
     runs-on: windows-2022
@@ -83,3 +131,41 @@ jobs:
 
       - name: Tests
         run: ctest --test-dir out/catalog -C Release --output-on-failure --no-tests=error -E "^catalog_tests_d3d12$"
+
+  uzcatalog-linux:
+    name: UzCatalog (GCC, Vulkan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 180 || 75 }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: SDL 3 and Fontconfig
+        uses: ./.github/actions/sdl3
+
+      - name: The shader compiler of Direct3D
+        env:
+          URL: https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/linux_dxc_2026_11_25.x86_x64.tar.gz
+          SHA256: 71ee050836a94a9086dd8dfae37c7aa82e7bec55743f4601c3c38d6fb648f005
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/dxc.tar.gz" "$URL"
+          echo "$SHA256  $RUNNER_TEMP/dxc.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/dxc"
+          tar -xzf "$RUNNER_TEMP/dxc.tar.gz" -C "$RUNNER_TEMP/dxc"
+
+      # A push leaves out what takes the processor longest, as the job of Windows does. Started by hand, the workflow runs all.
+      - name: Configure
+        run: >-
+          cmake -S catalog -B out/catalog -DCMAKE_BUILD_TYPE=Release -DDXC_ROOT="$RUNNER_TEMP/dxc"
+          "-DCATALOG_TESTS_WITHOUT=${{ github.event_name != 'workflow_dispatch' && 'film,scene,heavy' || '' }}"
+
+      - name: Build
+        run: cmake --build out/catalog --parallel 4
+
+      # The runner has no GPU: the renderer draws with lavapipe, the software device of Mesa, and the validation layer listens.
+      # The tests click on words, which are where they expect them in Noto Sans, as in the Segoe UI of Windows.
+      - name: Tests
+        run: |
+          sudo apt-get install --yes --no-install-recommends mesa-vulkan-drivers vulkan-validationlayers ffmpeg fonts-noto-core
+          ctest --test-dir out/catalog --output-on-failure --no-tests=error

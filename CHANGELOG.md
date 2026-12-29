@@ -17,6 +17,13 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
 - **Workbench on Linux:** the same window, on SDL 3 and Dear ImGui, drawn by the card or by the processor, on Wayland and
   X11. The list of findings has no limit there, the UV view draws up to 4,000,000 faces, a file or a store can be dropped on
   the window, and the 3D button opens the model in UzCatalog.
+- **UzCatalog on Linux:** the program on Vulkan 1.3, a third backend beside those of Direct3D, on the card or on the
+  processor, with its window, controllers and sound through SDL 3. Films are encoded by ffmpeg. A GLB can be dropped on the
+  window, and a second start of the same user hands its `--model` to the window that is open. Tested on the processor and on
+  a virtual X11 screen; a real card, Wayland, controllers and sound were not tried yet. Effects of UzVFX are not played
+  there: `uzvfx-live` is made for Direct3D only.
+- **CI on Linux:** both programs are built and tested on Ubuntu 24.04, and a release gets a Linux package beside the Windows
+  one, with the window of the workbench in it. A failure on Linux does not hold the release of Windows.
 - **Workbench:** a GLB opens without decoding its textures; one is decoded when its channel is chosen. Textures and
   material notices are read from files of up to 1 GiB, as the importer reads them, instead of 64 MiB.
 - **Repository:** UzToolbox has its own repository, with licence, notices, one documentation page per area and CI (build,
