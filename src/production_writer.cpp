@@ -7352,7 +7352,8 @@ Json native_extend_equipment(const fs::path& root, const std::string& log, std::
     for (const std::string& name : string_set(value(candidate, "required_refs", Ordered::array())))
         if (!new_refs.contains(name)) throw WriterInvalid("candidate recipe has missing required references");
     const Ordered na = value(s.events()[0]["data"], "not_applicable", Ordered::object());
-    for (const auto& [kind, names] : value(candidate, "required_pieces", Ordered::object()).items())
+    const Ordered required_pieces = value(candidate, "required_pieces", Ordered::object());
+    for (const auto& [kind, names] : required_pieces.items())
         for (const Ordered& name_v : names) {
             const std::string name = name_v.get<std::string>();
             bool present = false;
