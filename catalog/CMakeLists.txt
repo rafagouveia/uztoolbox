@@ -228,6 +228,12 @@ if(BUILD_TESTING)
     target_link_libraries(package_window_tests PRIVATE catalog_app)
     target_compile_options(package_window_tests PRIVATE ${WARNINGS})
     add_test(NAME package_window_tests COMMAND package_window_tests "${CMAKE_CURRENT_BINARY_DIR}/window-work")
+    if(NOT WIN32)
+        add_executable(door_tests tests/door_tests.cpp)   # run as root it also tries the door as another user
+        target_include_directories(door_tests PRIVATE src)
+        target_compile_options(door_tests PRIVATE ${WARNINGS})
+        add_test(NAME door_tests COMMAND door_tests)
+    endif()
     # A machine without a graphics card, such as a hosted runner: the software renderer draws, and what needs a card is left out by name.
     option(CATALOG_TESTS_SOFTWARE "Run the tests of the catalogue on the software renderer" OFF)
     set(CATALOG_TESTS_WITHOUT "" CACHE STRING "Tests of the catalogue that are left out, with commas")

@@ -1,5 +1,6 @@
 // The window on Linux: SDL tells of the keys, the mouse, the screens and the pads, on Wayland and on X11.
 #include "app.hpp"
+#include "door_linux.hpp"
 #include "fall.hpp"
 #include "hidden_run.hpp"
 
@@ -11,8 +12,6 @@
 #include "icon.h"
 
 #include <poll.h>
-#include <sys/socket.h>
-#include <sys/un.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -264,39 +263,6 @@ private:
     std::thread thread_;
 };
 
-// One catalogue is enough: the first one of a user listens at a name, and a second one only knocks there and says which model it was started for.
-class Door {
-public:
-    ~Door() { if (socket_ >= 0) close(socket_); }
-    struct Knock { std::string leave, model; };   // the leave of the desktop to come to the front
-
-    bool open(const std::string& model) {   // false: another one is at it, and knows now
-        sockaddr_un at{};
-        at.sun_family = AF_UNIX;
-        const int length = std::snprintf(at.sun_path + 1, sizeof at.sun_path - 1, "UzCatalogWindow-%u", static_cast<unsigned>(getuid()));   // a first 0: no file
-        const auto size = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + length);
-        socket_ = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-        if (socket_ < 0 || !bind(socket_, reinterpret_cast<const sockaddr*>(&at), size)) return true;
-        const char* leave = std::getenv("XDG_ACTIVATION_TOKEN");   // the desktop's, to come to the front: the one that was started now hands it on
-        const std::string word = (leave ? leave : "") + std::string(1, 0) + (model.ends_with(".glb") ? std::filesystem::absolute(wide(model)).string() : model);
-        return sendto(socket_, word.data(), word.size(), 0, reinterpret_cast<const sockaddr*>(&at), size) < 0;
-    }
-    std::optional<Knock> knocked() {
-        std::optional<Knock> last;
-        char word[8192];
-        for (ssize_t n; socket_ >= 0 && (n = recv(socket_, word, sizeof word, 0)) >= 0;) {
-            const std::string all(word, static_cast<std::size_t>(n));
-            const auto end = std::min(all.find('\0'), all.size());
-            last = Knock{all.substr(0, end), all.substr(std::min(end + 1, all.size()))};
-        }
-        return last;
-    }
-    HANDLE handle() const { return socket_; }
-
-private:
-    int socket_ = -1;
-};
-
 void set_icon(SDL_Window* window) {   // the largest picture in the file, which holds PNGs
     const auto number = [](std::size_t at, int bytes) { std::uint32_t n = 0; std::memcpy(&n, kIcon + at, bytes); return n; };
     std::size_t best = 0;
@@ -330,7 +296,7 @@ void show_error(const char* title, const char* text) {
 int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::optional<Mode> looks, std::pair<int, int> wanted_size, const std::string& wanted_clip, const std::vector<float>& eye, const Filming& film, bool controlled) {
     const bool hidden = hidden_seconds > 0;   // the same program with a window that is never shown, to measure it
     Door door;
-    if (!hidden && !door.open(wanted)) return 0;
+    if (!hidden && !door.open(wanted.ends_with(".glb") ? std::filesystem::absolute(wide(wanted)).string() : wanted)) return 0;
     SDL_SetAppMetadata("UzCatalog", nullptr, "uzcatalog");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "1");   // in the game the mouse is as fast as everywhere
