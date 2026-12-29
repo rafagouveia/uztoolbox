@@ -2,11 +2,11 @@
 // Everything is written below the folder given on the command line; an UzPainter project may follow, to be taken apart as a real one.
 #include "package.hpp"
 
-#include <windows.h>
-#include <winioctl.h>
 #include <zstd.h>
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <random>
@@ -105,10 +105,13 @@ Made make(const fs::path& work) {
     return m;
 }
 
+// In 100 ns, as a package keeps the time of a file: Linux counts finer.
+auto ticks(const fs::path& p) { return std::chrono::floor<std::chrono::duration<std::int64_t, std::ratio<1, 10'000'000>>>(fs::last_write_time(p).time_since_epoch()).count(); }
+
 bool equal(const Made& m, const fs::path& to) {
     for (const auto& f : m.list["files"]) {
         const auto p = wide(f["path"]);
-        if (!fs::exists(to / p) || read_all(m.root / p) != read_all(to / p) || fs::last_write_time(m.root / p) != fs::last_write_time(to / p)) { std::printf("differs: %s\n", f["path"].get<std::string>().c_str()); return false; }
+        if (!fs::exists(to / p) || read_all(m.root / p) != read_all(to / p) || ticks(m.root / p) != ticks(to / p)) { std::printf("differs: %s\n", f["path"].get<std::string>().c_str()); return false; }
     }
     return true;
 }
@@ -224,12 +227,49 @@ void test_hostile(const Made& m, const fs::path& work) {
     // a folder on the way that leads somewhere else
     const auto to = fresh(work / "in/link-to"), away = fresh(work / "in/away");
     fs::create_directories(to / "Creatures");
+    std::error_code made;
+#ifdef _WIN32
     const auto line = L"cmd /c mklink /J \"" + (to / "Creatures\\Test").wstring() + L"\" \"" + away.wstring() + L"\" >nul";
-    if (_wsystem(line.c_str()) == 0) {
+    if (_wsystem(line.c_str())) made = std::make_error_code(std::errc::io_error);
+#else
+    fs::create_directory_symlink(away, to / "Creatures/Test", made);
+#endif
+    if (!made) {
         CHECK(says(error([&] { unpack(m.file, to); }), "is a link"));
         CHECK(fs::is_empty(away));
-        RemoveDirectoryW((to / "Creatures\\Test").c_str());
+        fs::remove(to / "Creatures/Test");
     } else CHECK(!"the link could not be made");
+}
+
+// The same number stands for the same moment on every system: 2026-12-29 00:00:00 UTC.
+void test_time(const Made& m, const fs::path& work) {
+    constexpr std::int64_t kMoment = 134'429'760'000'000'000;
+    const auto list = read(m.file)["files"];
+    for (const auto& f : list) if (f["path"] == kId + "/Docs/1.md") {
+        const auto now = std::chrono::duration_cast<std::chrono::hours>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto said = f["time"].get<std::int64_t>() / 36'000'000'000 - 3'234'576;   // hours since 1970
+        CHECK(now - said >= 999 && now - said <= 1002);   // it was made 1000 hours old
+    }
+    std::uint64_t end = 64;
+    const auto head = read(m.file);
+    for (const auto& b : head["blocks"]) end = std::max(end, b[0].get<std::uint64_t>() + b[1].get<std::uint64_t>());
+    const auto file = work / "time.uzpack", to = work / "time";
+    const auto with = [&](std::int64_t time) {   // in with it and out again
+        auto h = head;
+        for (auto& f : h["files"]) f["time"] = time;
+        fs::copy_file(m.file, file, fs::copy_options::overwrite_existing);
+        seal(file, end, h);
+        unpack(file, fresh(to));
+        auto again = m.list;
+        again["root"] = to.string();
+        pack(again, file);
+        return read(file)["files"][0]["time"].get<std::int64_t>();
+    };
+    CHECK(with(kMoment) == kMoment);
+#ifndef _WIN32
+    CHECK(with(INT64_MIN) > 0 && with(INT64_MAX) > kMoment);   // a time that no file here can have does no harm
+#endif
+    CHECK(with(kMoment + 1) == kMoment + 1);
 }
 
 void test_stop(const Made& m, const fs::path& work) {
@@ -260,7 +300,11 @@ void test_real(const fs::path& project_file, const fs::path& work) {
 
 }
 
+#ifdef _WIN32
 int wmain(int count, wchar_t** list) {
+#else
+int main(int count, char** list) {
+#endif
     if (count < 2) return 2;
     const fs::path work = fs::absolute(list[1]) / "package-tests";
     try {
@@ -268,7 +312,7 @@ int wmain(int count, wchar_t** list) {
         const auto m = make(fresh(work / "a"));
         const auto said = pack(m.list, m.file);
         const std::pair<const char*, std::function<void()>> tests[] = {{"round", [&] { test_round(m, work / "a", said); }}, {"differing", [&] { test_differing(m, work); }}, {"broken", [&] { test_broken(m, work); }},
-                                                                       {"hostile", [&] { test_hostile(m, work); }}, {"stop", [&] { test_stop(m, work); }}, {"real", [&] { if (count > 2) test_real(list[2], work); }}};
+                                                                       {"hostile", [&] { test_hostile(m, work); }}, {"time", [&] { test_time(m, work); }}, {"stop", [&] { test_stop(m, work); }}, {"real", [&] { if (count > 2) test_real(list[2], work); }}};
         for (const auto& [name, run] : tests) {
             const int before = failures;
             const auto why = error(run);

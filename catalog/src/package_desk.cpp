@@ -1,7 +1,11 @@
 #include "package_desk.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <shobjidl.h>
+#else
+#include <SDL3/SDL.h>
+#endif
 
 #include <algorithm>
 #include <fstream>
@@ -44,6 +48,7 @@ void need_room(const fs::path& at, std::uint64_t bytes) {
     if (!none && room.available < bytes) throw std::runtime_error("There is not enough room on the disk: " + gigabytes(bytes) + " are needed, " + gigabytes(room.available) + " are free.");
 }
 
+#ifdef _WIN32
 std::optional<fs::path> dialog(HWND owner, bool save, const std::wstring& name) {
     thread_local const HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(apartment)) throw std::runtime_error("Windows could not show its file window.");
@@ -66,6 +71,7 @@ std::optional<fs::path> dialog(HWND owner, bool save, const std::wstring& name) 
     CoTaskMemFree(path);
     return chosen;
 }
+#endif
 }  // namespace
 
 struct PackageDesk::Shared {
@@ -75,10 +81,20 @@ struct PackageDesk::Shared {
     ULONGLONG said = 0;
 };
 
+// What the dialog said. On Linux it answers later and from any thread, perhaps when the desk is gone: so it belongs to both.
+struct PackageDesk::Asked {
+    std::mutex lock;
+    HANDLE wake{};
+    bool save = false, over = false;
+    std::optional<fs::path> chosen;
+    std::string why;
+};
+
 PackageDesk::PackageDesk(fs::path root, HANDLE wake)
     : root_(std::move(root)), scratch_(root_ / "Pipeline/panel/cache/package"), wake_(wake), shared_(std::make_shared<Shared>()), worker_(std::make_unique<Worker>(wake, "package")) {}
 
 PackageDesk::~PackageDesk() {
+    if (asked_) { const std::lock_guard hold(asked_->lock); asked_->over = true; }   // nobody waits for it any more
     shared_->cancel = true;
     worker_.reset();
     looker_.reset();
@@ -139,7 +155,7 @@ bool PackageDesk::begin_export(const std::string& id, const std::string& name) {
     const auto quoted = [](const fs::path& p) { return L"\"" + p.wstring() + L"\""; };
     // Accounts, keys and files of others always stop it: they are never let through here.
     looker_ = std::make_unique<Child>();
-    if (!looker_->start(L"python " + quoted(root_ / "Pipeline/package/choose.py") + L" " + quoted(wide_of(id)) + L" --root " + quoted(root_) + L" --out " + quoted(scratch_ / "list.json") +
+    if (!looker_->start(std::wstring(kPython) + L" " + quoted(root_ / "Pipeline/package/choose.py") + L" " + quoted(wide_of(id)) + L" --root " + quoted(root_) + L" --out " + quoted(scratch_ / "list.json") +
                            L" --result " + quoted(scratch_ / "result.json") + L" --accept paths,creatures",
                        root_, scratch_ / "choose.log"))
         failed("Python was not found. It is needed to choose and check the files.");
@@ -239,6 +255,7 @@ void PackageDesk::import_now(package::Differing differing) {
 void PackageDesk::ask(HWND owner, bool save) {
     if (busy() || asking_ || (save && step_ != Step::Ready)) return;
     asking_ = true;
+#ifdef _WIN32
     worker_->post([this, owner, save, name = wide_of(name_).wstring()]() -> Worker::Apply {
         std::optional<fs::path> chosen;
         std::string why;
@@ -249,6 +266,25 @@ void PackageDesk::ask(HWND owner, bool save) {
             else if (chosen) save ? pack_to(*chosen) : begin_import(*chosen);
         };
     });
+#else
+    asked_ = std::make_shared<Asked>();
+    asked_->wake = wake_;
+    asked_->save = save;
+    static constexpr SDL_DialogFileFilter kKinds[] = {{"Package of a model", "uzpack"}};
+    const auto told = [](void* mine, const char* const* list, int) {
+        const std::unique_ptr<std::shared_ptr<Asked>> held(static_cast<std::shared_ptr<Asked>*>(mine));
+        auto& a = **held;
+        const std::lock_guard hold(a.lock);
+        if (a.over) return;
+        if (!list) a.why = std::string("The system could not show its file window: ") + SDL_GetError();
+        else if (*list) a.chosen = wide_of(*list);
+        a.over = true;
+        SetEvent(a.wake);
+    };
+    auto* mine = new std::shared_ptr<Asked>(asked_);
+    if (save) SDL_ShowSaveFileDialog(told, mine, owner, kKinds, 1, (name_ + ".uzpack").c_str());
+    else SDL_ShowOpenFileDialog(told, mine, owner, kKinds, 1, nullptr, false);
+#endif
 }
 
 void PackageDesk::ask_place(HWND owner) { ask(owner, true); }
@@ -276,6 +312,18 @@ bool PackageDesk::poll() {
         looked(*code);
         news = true;
     }
+#ifndef _WIN32
+    if (asked_) if (std::unique_lock hold(asked_->lock); asked_->over) {
+        const auto a = asked_;
+        hold.unlock();
+        asked_.reset();
+        asking_ = false;
+        if (a->chosen && a->save && a->chosen->extension() != ".uzpack") *a->chosen += ".uzpack";
+        if (!a->why.empty()) { exports_ = a->save; begin(Step::Failed); why_ = a->why; }
+        else if (a->chosen) a->save ? pack_to(*a->chosen) : begin_import(*a->chosen);
+        news = true;
+    }
+#endif
     return shared_->news.exchange(false) || news;
 }
 

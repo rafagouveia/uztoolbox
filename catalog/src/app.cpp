@@ -1013,7 +1013,7 @@ bool App::animating() const { if (in_moves()) return moves_ && moves_->running()
 std::vector<HANDLE> App::handles() const {
     std::vector<HANDLE> all{wake_event_};
     for (const auto* child : {&lister_, &builder_, &photographer_, &composer_, &maker_}) if (child->running()) all.push_back(child->handle());
-    if (packages_->handle()) all.push_back(packages_->handle());
+    if (packages_->waits()) all.push_back(packages_->handle());
     for (const auto& [folder, w] : watches_) all.push_back(w->handle());
     return all;
 }

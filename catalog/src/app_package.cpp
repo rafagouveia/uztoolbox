@@ -2,8 +2,6 @@
 #include "app.hpp"
 #include "ui_parts.hpp"
 
-#include <shellapi.h>
-
 #include <cstdio>
 
 namespace catalog {
@@ -192,7 +190,7 @@ void App::package_window() {
         if (ImGui::Button("choose the place") && window_) desk.ask_place(window_);
         ImGui::SameLine();
     } else if (step == At::Packed) {
-        if (ImGui::Button("open the folder")) ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + desk.file().wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+        if (ImGui::Button("open the folder")) show_in_folder(desk.file());
         ImGui::SameLine();
     } else if (step == At::Differs) {
         if (ImGui::Button("keep mine")) desk.import_with(package::Differing::Keep);

@@ -6,11 +6,15 @@
 // Ends with 0, with 1 and the reason, or with 3: files with other content are there and nothing was imported.
 #include "package.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#endif
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 
@@ -19,26 +23,30 @@ std::string narrow(const std::filesystem::path& p) { const auto s = p.generic_u8
 double mb(std::uint64_t n) { return static_cast<double>(n) / 1e6; }
 }
 
-int main() {
-    SetConsoleOutputCP(CP_UTF8);
+int main([[maybe_unused]] int count, [[maybe_unused]] char** given) {
     using namespace catalog::package;
     try {
-        int count = 0;
-        wchar_t** list = CommandLineToArgvW(GetCommandLineW(), &count);
+#ifdef _WIN32
+        SetConsoleOutputCP(CP_UTF8);
+        wchar_t** list = CommandLineToArgvW(GetCommandLineW(), &count);   // the names of files in any letters
+#else
+        char** list = given;
+#endif
         std::vector<std::filesystem::path> names;
         std::filesystem::path root;
         Differing differing = Differing::Stop;
         bool files = false;
         Job job;
         for (int i = 1; i < count; ++i) {
-            const std::wstring a = list[i];
+            const std::filesystem::path given_word = list[i];
+            const auto a = given_word.wstring();
             if (a == L"--root" && i + 1 < count) root = list[++i];
-            else if (a == L"--threads" && i + 1 < count) job.threads = static_cast<unsigned>(std::max(1, std::min(64, _wtoi(list[++i]))));
+            else if (a == L"--threads" && i + 1 < count) job.threads = static_cast<unsigned>(std::max(1, std::min(64, std::atoi(narrow(list[++i]).c_str()))));
             else if (a == L"--keep") differing = Differing::Keep;
             else if (a == L"--replace") differing = Differing::Replace;
             else if (a == L"--files") files = true;
             else if (a.starts_with(L"--")) throw std::runtime_error("unknown or incomplete option " + narrow(a));
-            else names.emplace_back(a);
+            else names.push_back(given_word);
         }
         const auto what = names.empty() ? std::string() : narrow(names[0]);
         const auto want = [&](std::size_t n) { if (names.size() != n) throw std::runtime_error("uzpack pack LIST.json OUT.uzpack | list FILE | check FILE | import FILE --root FOLDER [--keep | --replace]"); };

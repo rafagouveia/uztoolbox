@@ -11,7 +11,7 @@
 namespace uz {
 
 // All shaders of the catalogue together. A new name is added here; 32 is what every card has.
-inline constexpr std::string_view kSemantics[] = {"POSITION0", "POSITION1", "NORMAL0", "NORMAL1", "TANGENT0", "TEXCOORD0", "TEXCOORD1", "TEXCOORD2", "TEXCOORD3", "COLOR0", "COLOR1", "COLOR2", "COLOR3",
+inline constexpr std::string_view kSemantics[] = {"POSITION0", "POSITION1", "NORMAL0", "NORMAL1", "TANGENT0", "TEXCOORD0", "TEXCOORD1", "TEXCOORD2", "TEXCOORD3", "COLOR0", "COLOR1", "COLOR2", "COLOR3", "COLOR4",
                                                   "COLOUR0", "PLACE0", "PLACE1", "UV0", "PIECE0", "PART0", "SKIN0", "BONES0", "JOINTS0", "WEIGHTS0"};
 static_assert(std::size(kSemantics) <= 32);
 

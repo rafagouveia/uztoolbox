@@ -327,7 +327,7 @@ void show_error(const char* title, const char* text) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, text, nullptr);
 }
 
-int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::optional<Mode> looks, std::pair<int, int> wanted_size, const std::string& wanted_clip, const std::vector<float>& eye, const Filming& film) {
+int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::optional<Mode> looks, std::pair<int, int> wanted_size, const std::string& wanted_clip, const std::vector<float>& eye, const Filming& film, bool controlled) {
     const bool hidden = hidden_seconds > 0;   // the same program with a window that is never shown, to measure it
     Door door;
     if (!hidden && !door.open(wanted)) return 0;
@@ -380,6 +380,7 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     if (tab) app.show_tab(*tab);
     else if (!film.file.empty()) app.show_tab(Tab::Model);   // a creature in work opens on its steps
     if (looks) app.show_mode(*looks);
+    if (hidden && controlled) app.pretend_control(true);
     if (!moves.empty()) {
         app.show_area("Players");
         app.show_moves(true);

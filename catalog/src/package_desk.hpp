@@ -40,14 +40,15 @@ public:
     bool pack_to(std::filesystem::path file);               // when Ready
     bool begin_import(std::filesystem::path file);
     bool import_with(package::Differing differing);         // when Differs
-    // The dialog of Windows, on the thread of the desk: the window goes on drawing. What was chosen goes to pack_to or begin_import; nothing chosen changes nothing.
+    // The dialog of the system; on Windows on the thread of the desk: the window goes on drawing. What was chosen goes to pack_to or begin_import; nothing chosen changes nothing.
     void ask_place(HWND owner);
     void ask_package(HWND owner);
     void cancel();
     void close();                                           // of what is over; what is at work goes on
 
     bool poll();                                            // on the thread of the drawing; true: there is something new
-    HANDLE handle() const { return looker_ ? looker_->handle() : nullptr; }      // to wait for, while looking; else null
+    bool waits() const { return looker_ && looker_->running(); }
+    HANDLE handle() const { return looker_->handle(); }          // to wait for, when waits()
     Step step() const { return step_; }
     bool busy() const { return step_ == Step::Looking || step_ == Step::Packing || step_ == Step::Importing; }
     bool asking() const { return asking_; }
@@ -66,6 +67,7 @@ public:
 
 private:
     struct Shared;
+    struct Asked;
     void begin(Step step);
     package::Job job() const;
     void ask(HWND owner, bool save);
@@ -85,6 +87,7 @@ private:
     ULONGLONG since_ = 0;
     std::shared_ptr<Shared> shared_;
     std::unique_ptr<Child> looker_;
+    std::shared_ptr<Asked> asked_;   // where the dialog answers in its own time (Linux)
     std::unique_ptr<Worker> worker_;   // the last member: it ends first
 };
 

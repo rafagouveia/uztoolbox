@@ -331,7 +331,7 @@ int main(int count, char** list) {
         fs::create_directories(work);
         const Workshop studio(work / "from", 60'000'000);
         const auto file = work / "beast.uzpack";
-        for (const auto& [name, run] : {std::pair{"export", test_export}, {"import", test_import}}) {
+        for (const auto& [name, run] : {std::pair{"export", &test_export}, {"import", &test_import}}) {
             const int before = failures;
             run(studio, work, file);
             std::printf("%s %s\n", failures == before ? "ok  " : "FAIL", name);

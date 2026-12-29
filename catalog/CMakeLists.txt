@@ -40,6 +40,7 @@ else()   # takes the arguments of dxc, and what comes out is SPIR-V
     target_include_directories(shader_header SYSTEM PRIVATE "${DXC_INCLUDE}")
     target_link_libraries(shader_header PRIVATE "${DXC_LIBRARY}")
     set(DXC "$<TARGET_FILE:shader_header>")
+    set(DXC_READS shader_header)   # with the numbers of semantics.hpp in it: a shader with the old numbers reads what belongs to another
 endif()
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders")
 file(MAKE_DIRECTORY "${SHADER_DIR}")
@@ -70,7 +71,7 @@ function(shaders file)
         endif()
         add_custom_command(OUTPUT "${out}_6.h"
             COMMAND "${DXC}" ${for_dxc} ${wx} -D UZ_BINDLESS -T ${stage}s_6_6 -E ${entry} -Vn g6_${entry} -Fh "${out}_6.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/${file}"
-            DEPENDS src/${file} src/bindless.hlsli ${S_READS} VERBATIM)
+            DEPENDS src/${file} src/bindless.hlsli ${S_READS} ${DXC_READS} VERBATIM)
         file(CONFIGURE OUTPUT "${out}.hpp" CONTENT "#pragma once\n#include \"gpu.hpp\"\nusing BYTE = unsigned char;\n@old@#include \"@entry@_6.h\"\ninline constexpr catalog::gpu::Code shader_@entry@{@old_code@, g6_@entry@, sizeof g6_@entry@};\n" @ONLY)
         list(APPEND SHADER_HEADERS "${out}_6.h")
     endforeach()
@@ -163,6 +164,10 @@ target_link_libraries(uzpack PRIVATE catalog_package)
 if(WIN32)
     target_link_libraries(catalog_package PUBLIC bcrypt user32)
     target_link_libraries(uzpack PRIVATE shell32)
+else()
+    target_sources(catalog_package PRIVATE ../src/posix.cpp)
+    target_include_directories(catalog_package PRIVATE ../include)
+    target_link_libraries(catalog_package PUBLIC Threads::Threads)
 endif()
 
 add_library(catalog_app STATIC src/ui_draw.cpp src/icons.cpp src/app.cpp src/app_ui.cpp src/app_frame.cpp src/app_activity.cpp src/app_stage.cpp src/app_edit.cpp src/app_render.cpp src/app_vfx.cpp src/app_pieces.cpp src/pieces.cpp src/app_record.cpp src/app_package.cpp src/package_desk.cpp src/background.cpp src/hidden_run.cpp src/mounts.cpp src/moves_room.cpp src/restless.cpp)

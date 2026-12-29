@@ -1,12 +1,20 @@
 #include "package.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include "uzasset/posix.hpp"
+#include <cwctype>
+#include <strings.h>
+#include <unistd.h>
+#endif
 #define ZSTD_STATIC_LINKING_ONLY   // for ZSTD_c_stableInBuffer
 #include <zstd.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -55,10 +63,15 @@ std::string utf8(const fs::path& p) { const auto s = p.generic_u8string(); retur
 fs::path wide(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())).make_preferred(); }   // a path behind \\?\ knows no /
 
 fs::path far_path(const fs::path& p) {   // so that a path may be longer than 260 characters
+#ifdef _WIN32
     const auto whole = fs::absolute(p).lexically_normal().make_preferred().wstring();
     return whole.starts_with(L"\\\\") ? fs::path(whole) : fs::path(L"\\\\?\\" + whole);
+#else
+    return fs::absolute(p).lexically_normal();
+#endif
 }
 
+#ifdef _WIN32
 class Sha {
     BCRYPT_HASH_HANDLE hash_ = nullptr;
 public:
@@ -85,6 +98,72 @@ public:
         return s;
     }
 };
+
+std::wstring small_letters(std::wstring s) { CharLowerBuffW(s.data(), static_cast<DWORD>(s.size())); return s; }
+bool is_text(const std::string& s) { return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr, 0) > 0; }   // UTF-8 without a fault
+bool same_letters(const char* a, const char* b) { return !_stricmp(a, b); }
+int own_number() { return static_cast<int>(GetCurrentProcessId()); }
+enum class There { Nothing, Folder, Link, File };
+There there(const fs::path& at) {
+    const auto kind = GetFileAttributesW(at.c_str());
+    if (kind == INVALID_FILE_ATTRIBUTES) return There::Nothing;
+    if (kind & FILE_ATTRIBUTE_REPARSE_POINT) return There::Link;
+    return kind & FILE_ATTRIBUTE_DIRECTORY ? There::Folder : There::File;
+}
+bool put(const fs::path& from, const fs::path& to) { return MoveFileExW(from.c_str(), to.c_str(), 0); }   // never over a file that is there
+// The time of a file in a package: 100 ns since 1601, as Windows counts.
+std::int64_t time_of(const fs::path& p) { return fs::last_write_time(p).time_since_epoch().count(); }
+void set_time(const fs::path& p, std::int64_t t) { fs::last_write_time(p, fs::file_time_type(fs::file_time_type::duration(t))); }
+#else
+class Sha {
+    uzasset::posix::Sha256 hash_;
+public:
+    void add(const void* data, std::size_t size) { hash_.update(data, size); }
+    std::string text() { return hash_.hex(); }
+    std::array<std::uint8_t, 32> raw() {
+        const auto s = text();
+        const auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+        std::array<std::uint8_t, 32> out{};
+        for (std::size_t i = 0; i < out.size(); ++i) out[i] = static_cast<std::uint8_t>(digit(s[2 * i]) << 4 | digit(s[2 * i + 1]));
+        return out;
+    }
+};
+
+std::wstring small_letters(std::wstring s) { for (auto& c : s) c = static_cast<wchar_t>(std::towlower(static_cast<std::wint_t>(c))); return s; }   // names that differ in accented capitals alone are two files here
+bool is_text(const std::string& s) {   // UTF-8 without a fault: nothing longer than it has to be, no halves of a pair, nothing past the last sign
+    for (std::size_t i = 0; i < s.size();) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        const std::size_t more = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 4;
+        if (more == 4 || i + more >= s.size()) return false;
+        for (std::size_t k = 1; k <= more; ++k) if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        const auto next = more ? static_cast<unsigned char>(s[i + 1]) : 0;
+        if ((c == 0xE0 && next < 0xA0) || (c == 0xED && next > 0x9F) || (c == 0xF0 && next < 0x90) || (c == 0xF4 && next > 0x8F)) return false;
+        i += more + 1;
+    }
+    return !s.empty();
+}
+bool same_letters(const char* a, const char* b) { return !strcasecmp(a, b); }
+int own_number() { return static_cast<int>(getpid()); }
+enum class There { Nothing, Folder, Link, File };
+There there(const fs::path& at) {
+    std::error_code none;
+    switch (fs::symlink_status(at, none).type()) {
+    case fs::file_type::none: case fs::file_type::not_found: return There::Nothing;
+    case fs::file_type::directory: return There::Folder;
+    case fs::file_type::symlink: return There::Link;
+    default: return There::File;
+    }
+}
+bool put(const fs::path& from, const fs::path& to) { return uzasset::posix::move_no_replace(from, to); }   // never over a file that is there
+// The time of a file in a package: 100 ns since 1601, as Windows counts. Here a file counts single ns from 1970, so what is below 100 ns is lost.
+using Ticks = std::chrono::duration<std::int64_t, std::ratio<1, 10'000'000>>;
+constexpr std::int64_t kSince1601 = 116'444'736'000'000'000;
+std::int64_t time_of(const fs::path& p) { return std::chrono::floor<Ticks>(std::chrono::file_clock::to_sys(fs::last_write_time(p)).time_since_epoch()).count() + kSince1601; }
+void set_time(const fs::path& p, std::int64_t t) {
+    const Ticks since(std::clamp<std::int64_t>(t, kSince1601 - 20'000'000'000'000'000, kSince1601 + 90'000'000'000'000'000) - kSince1601);   // 1906 to 2255: a package may say anything, and ns do not reach farther
+    fs::last_write_time(p, std::chrono::file_clock::from_sys(std::chrono::sys_time<std::chrono::nanoseconds>(since)));
+}
+#endif
 
 std::string read_part(std::ifstream& in, std::uint64_t at, std::uint64_t size) {
     std::string s(size, '\0');
@@ -425,9 +504,7 @@ public:
             for (const auto& f : head.at("files")) {
                 const auto path = f.at("path").get<std::string>();
                 if (!belongs(path, id)) fail("The package names a file outside the folder of its creature, nothing was imported: " + path);
-                auto low = wide(path).wstring();
-                CharLowerBuffW(low.data(), static_cast<DWORD>(low.size()));
-                if (!seen.insert(low).second) damaged("two files with one name, " + path);
+                if (!seen.insert(small_letters(wide(path).wstring())).second) damaged("two files with one name, " + path);
                 if (f.at("sha256").get<std::string>().size() != 64 || f.at("size").get<std::uint64_t>() > kMost) damaged("the list of files");
                 (void)f.at("time").get<std::int64_t>();
                 if (f.contains("blob")) {
@@ -517,10 +594,8 @@ template <class Take> void make_all(Reader& r, const Job& job, const char* what,
     });
 }
 
-std::int64_t time_of(const fs::path& p) { return fs::last_write_time(p).time_since_epoch().count(); }   // 100 ns since 1601, as Windows counts
-
 void list_entry(const fs::path& root, const json& head) {   // the list of the catalogue: the entry in it is ours now, all others stay as they are
-    const auto file = root / L"Pipeline\\panel\\cache\\catalog.json";
+    const auto file = root / wide("Pipeline/panel/cache/catalog.json");
     json all = {{"format", "uz.catalog/1"}, {"groups", json::array()}, {"entries", json::array()}, {"problems", json::array()}};
     if (fs::exists(file)) {
         all = json::parse(read_file(file), nullptr, false);
@@ -544,7 +619,7 @@ std::string sha256(const void* data, std::size_t size) { Sha s; s.add(data, size
 
 bool safe(const std::string& path) {
     if (path.empty() || path.size() > 2000 || path.front() == '/' || path.back() == '/') return false;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), static_cast<int>(path.size()), nullptr, 0) <= 0) return false;
+    if (!is_text(path)) return false;
     for (const unsigned char c : path) if (c < 32 || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') return false;
     for (std::size_t at = 0; at <= path.size();) {
         const auto next = std::min(path.find('/', at), path.size());
@@ -553,7 +628,7 @@ bool safe(const std::string& path) {
         auto stem = name.substr(0, name.find('.'));
         while (!stem.empty() && stem.back() == ' ') stem.pop_back();
         for (auto& c : stem) c = static_cast<char>(c >= 'a' && c <= 'z' ? c - 32 : c);
-        if (!_stricmp(name.c_str(), ".git") || stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || (stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '0' && stem[3] <= '9')) return false;
+        if (same_letters(name.c_str(), ".git") || stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || (stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '0' && stem[3] <= '9')) return false;
         at = next + 1;
     }
     return true;
@@ -796,10 +871,9 @@ Imported unpack(const fs::path& file, const fs::path& to, Differing differing, c
         for (const auto& name : wide(f["path"].get<std::string>()).parent_path()) {
             at /= name;
             if (!folders.insert(at).second) continue;
-            const auto kind = GetFileAttributesW(at.c_str());
-            if (kind == INVALID_FILE_ATTRIBUTES) continue;
-            if (kind & FILE_ATTRIBUTE_REPARSE_POINT) fail("A folder on the way is a link, nothing was imported: " + utf8(at));
-            if (!(kind & FILE_ATTRIBUTE_DIRECTORY)) fail("A file has the name of a folder of the package, nothing was imported: " + utf8(at));
+            const auto kind = there(at);
+            if (kind == There::Link) fail("A folder on the way is a link, nothing was imported: " + utf8(at));
+            if (kind == There::File) fail("A file has the name of a folder of the package, nothing was imported: " + utf8(at));
         }
     }
     {
@@ -821,23 +895,24 @@ Imported unpack(const fs::path& file, const fs::path& to, Differing differing, c
     if (!out.differing.empty() && differing == Differing::Stop) return out;
     if (const auto room = fs::space(root).available; room < need + (256u << 20)) fail("There is not enough room on the disk: the import needs " + std::to_string((need >> 20) + 256) + " MB and " + std::to_string(room >> 20) + " MB are free");
     // Everything is made and checked beside its place first: a package that turns out to be damaged leaves nothing behind.
-    const Folder beside(root / (L".uzpack-import-" + std::to_wstring(GetCurrentProcessId())));
+    const Folder beside(root / (L".uzpack-import-" + std::to_wstring(own_number())));
     make_all(r, job, "importing", wanted, [&](std::size_t i, std::string_view s) {
         const auto at = beside.at / wide(files[i]["path"].get<std::string>());
         write_file(at, s);
-        fs::last_write_time(at, fs::file_time_type(fs::file_time_type::duration(files[i]["time"].get<std::int64_t>())));
+        set_time(at, files[i]["time"].get<std::int64_t>());
     });
     for (std::size_t i = 0; i < files.size(); ++i) {
         if (!wanted[i]) continue;
         const auto path = wide(files[i]["path"].get<std::string>());
         fs::create_directories((root / path).parent_path());
         if (other[i]) {
-            auto old = root / wide(id) / L"Temp\\before-import" / path;
-            for (int n = 2; fs::exists(old); ++n) old = root / wide(id) / L"Temp\\before-import" / (path.wstring() + L"." + std::to_wstring(n));
+            const auto kept = root / wide(id) / wide("Temp/before-import");
+            auto old = kept / path;
+            for (int n = 2; fs::exists(old); ++n) old = kept / (path.wstring() + L"." + std::to_wstring(n));
             fs::create_directories(old.parent_path());
             fs::rename(root / path, old);
         }
-        if (!MoveFileExW((beside.at / path).c_str(), (root / path).c_str(), 0)) fail("Cannot put " + utf8(path) + " in its place (" + std::to_string(out.written) + " files are in, start the import again)");   // never over a file that came meanwhile
+        if (!put(beside.at / path, root / path)) fail("Cannot put " + utf8(path) + " in its place (" + std::to_string(out.written) + " files are in, start the import again)");   // never over a file that came meanwhile
         ++out.written;
     }
     if (r.head["entry"].is_object() && (differing != Differing::Keep || out.differing.empty())) { list_entry(root, r.head); out.listed = true; }

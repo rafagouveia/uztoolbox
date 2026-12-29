@@ -6,6 +6,7 @@
 #include <cmath>
 #include <map>
 #include <unordered_set>
+#include <utility>
 
 namespace catalog {
 using namespace DirectX;
