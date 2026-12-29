@@ -3384,6 +3384,10 @@ if not turn.is_file():
 def entry(name, made, before, after=0):
     glb = cache / 'glb' / (name + '.glb')
     if sys.argv[1:] == ['--build', f'Creatures/Demons/{name}/00-Body']:
+        for _ in range(200):   # as long as a real one: not over before the window had time to say it
+            if name != 'Fresh Beast' or (cache / 'told.txt').is_file():
+                break
+            time.sleep(.1)
         glb.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(root.parent / 'red.glb', glb)
         with open(cache / 'built.txt', 'a') as log:
@@ -3411,7 +3415,9 @@ if sys.argv[1] == '--index':
             WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, std::min<DWORD>(app.next_deadline(), 1000));
             app.poll();
             hand.frame();
+            const bool before = told;
             for (const auto& j : app.jobs()) told = told || (j.what == "the preview of Body is being built" && j.item == "Creatures/Demons/Fresh Beast" && app.turning());
+            if (told && !before) write(root / "Pipeline/panel/cache/told.txt", "seen");
         }
         return done();
     };
