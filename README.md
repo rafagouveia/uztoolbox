@@ -135,6 +135,16 @@ The program is called `UzAsset3D.exe`. To write the package, with its list of co
 cmake --install out/fbx --config Release --prefix out/package
 ```
 
+**On Linux** (x64, tried on Ubuntu 24.04) it takes GCC 13 or newer with C++20 and CMake 3.24 or newer. The window of `workbench` also needs
+SDL 3.2 or newer and Fontconfig; without them everything else is built. Without PowerShell 7 only the C++ tests are registered.
+The program is `out/linux/UzAsset3D`, and the window is a program beside it, `UzAsset3DWorkbench`.
+
+```bash
+cmake -S . -B out/linux -DCMAKE_BUILD_TYPE=Release
+cmake --build out/linux --parallel
+ctest --test-dir out/linux -LE release --output-on-failure --parallel 4
+```
+
 ## Connect an AI agent
 
 The same program is an MCP server over stdio:
@@ -163,8 +173,9 @@ Version **0.1.0**, in development. What changed is in the [changelog](CHANGELOG.
 
 | Area | Today |
 |------|-------|
-| Windows x64 | The only target, built with MSVC |
-| Linux and macOS | Not supported; the build stops with an error |
+| Windows x64 | The main target and the one that is qualified, built with MSVC |
+| Linux x64 | Every operation and command except `preview`, built with GCC; tested in an Ubuntu 24.04 container, not on a desktop |
+| macOS | Not supported; the build stops with an error |
 | Our own use | Qualified on the development machine for the candidate of 3 November 2026 ([record](RELEASE.md)) |
 | Public release | Open: the run on a clean Windows and the clearance to redistribute are missing ([checklist](RELEASE.md#release-acceptance-checklist)) |
 | UV | Automatic charts do not replace a layout planned by hand |
@@ -314,7 +325,7 @@ src/
 ├── hair*.cpp           Hair cards and strand atlas
 ├── delivery.cpp        Consolidated delivery
 ├── production_*.cpp    Assets3D production log
-└── workbench.cpp       Optional desktop window
+└── workbench*.cpp      Optional desktop window; workbench_model.cpp is all of it but the window itself
 ```
 
 </details>
@@ -333,7 +344,7 @@ with the Python one and are registered only when this checkout sits inside Asset
 
 | Tool | Use |
 |------|-----|
-| **Compiler** | MSVC, `/W4 /permissive-`; third-party sources are built apart |
+| **Compiler** | MSVC, `/W4 /permissive-`, or GCC, `-Wall -Wextra`; third-party sources are built apart |
 | **Tests** | CTest: C++ unit tests and PowerShell integration suites |
 | **Release qualification** | Package contents, DLL imports, pinned hashes, notices, malformed files, job service under load |
 | **CI** | Build, tests, release qualification, spelling |

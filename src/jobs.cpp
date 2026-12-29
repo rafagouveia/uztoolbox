@@ -197,7 +197,16 @@ bool path_prefix(const fs::path& parent, const fs::path& child, bool include_sam
 bool within(const fs::path& parent, const fs::path& child) { return path_prefix(parent, child, false); }
 
 bool same_or_within(const fs::path& parent, const fs::path& child) {
-    return path_prefix(parent, child, true);
+    if (path_prefix(parent, child, true)) return true;
+#ifndef _WIN32
+    // A mounted Windows drive opens STORE for store: the folder itself is compared, not how it is written.
+    std::error_code error;
+    for (fs::path at = child;; at = at.parent_path()) {
+        if (fs::equivalent(parent, at, error)) return true;
+        if (at == at.parent_path()) break;
+    }
+#endif
+    return false;
 }
 
 #ifdef _WIN32
