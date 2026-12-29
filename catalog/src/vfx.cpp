@@ -7,7 +7,9 @@
 #include "shaders/PSVfxPicture.hpp"
 #include "shaders/VSVfx.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -29,6 +31,7 @@ struct Library {   // loaded once and kept: a second effect opens at once
     UZVFX_CALLS(X)
 #undef X
     explicit Library(const fs::path& folder) {
+#ifdef _WIN32
         const auto file = folder / "uzvfx-live.dll";
         const HMODULE at = LoadLibraryExW(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!at) throw std::runtime_error("effects cannot be shown: " + file.string() + " cannot be loaded");
@@ -36,6 +39,7 @@ struct Library {   // loaded once and kept: a second effect opens at once
         if (!call) throw std::runtime_error("effects cannot be shown: uzvfx-live.dll has no " #call);
         UZVFX_CALLS(X)
 #undef X
+#endif
         if (version() != UZVFX_LIVE_VERSION) throw std::runtime_error("effects cannot be shown: uzvfx-live.dll is of another version");
     }
 };
@@ -59,13 +63,14 @@ static_assert(sizeof(Lamp) == sizeof(uzvfx_live_lamp));
 struct Shared {
     gpu::Ref<gpu::Texture> texture;
     gpu::Ref<gpu::View> rtv, srv;
-    HANDLE handle = nullptr;
+    void* handle = nullptr;
 };
 
 void copy(float (&to)[3], const XMFLOAT3& from) { to[0] = from.x; to[1] = from.y; to[2] = from.z; }
 
 }  // namespace
 
+#ifdef _WIN32
 fs::path effect_library(const fs::path& root) {
     std::wstring self(32768, L'\0');
     self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
@@ -75,6 +80,9 @@ fs::path effect_library(const fs::path& root) {
     }
     return {};
 }
+#else   // UzVFX makes this library for Direct3D only: here no effect is opened
+fs::path effect_library(const fs::path&) { return {}; }
+#endif
 
 // The library works for one thread at a time. Nobody waits long for the other: the open effect is closed before the next one is read.
 std::recursive_mutex library_lock;
@@ -123,7 +131,9 @@ struct LiveEffect::Inside {
         const Hold hold(library_lock);
         calls.forget();
         for (auto* s : {&color, &depth, &result}) {
+#ifdef _WIN32
             if (s->handle) CloseHandle(s->handle);
+#endif
             *s = {};
         }
         width = height = 0;

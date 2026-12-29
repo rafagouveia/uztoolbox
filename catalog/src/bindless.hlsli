@@ -1,4 +1,4 @@
-// How the shaders get what they read. For Direct3D 12 (UZ_BINDLESS, Shader Model 6.6) as UzEngine does it: every texture and buffer lies in one heap, and the root constants at b0 tell where; for Direct3D 11
+// How the shaders get what they read. For Direct3D 12 and Vulkan (UZ_BINDLESS, Shader Model 6.6) as UzEngine does it: every texture and buffer lies in one heap, and the root constants at b0 tell where; for Direct3D 11
 // everything has its slot. The same places either way: SLOT(8) is what the program binds to slot 8, BLOCK(0) is the first block of constants (behind the root constants: b1 in Direct3D 12).
 //     BOUND Texture2D<float> sunMap SLOT(8);     BOUND RWTexture3D<float4> out0 PLACE_TO(0);     cbuffer Frame : BLOCK(0) { ... };
 // The samplers are the same for all: s0 anisotropic, wraps; s1 linear, clamps; s2 the nearest, white beyond the edge; s3 compares, white beyond the edge; s4 linear, wraps; s5 linear, wraps to the sides only;
@@ -8,6 +8,9 @@
 #ifdef UZ_BINDLESS
 #define EXACT precise   // DXC puts sums in another order where it may; FXC did not
 struct BoundIndices { uint4 a, b, c, d, e; };   // two in each number: 32 to read, then 6 to write to
+#ifdef __spirv__
+[[vk::push_constant]]   // what Vulkan has for root constants
+#endif
 ConstantBuffer<BoundIndices> boundIndices : register(b0);
 uint bound(uint n) {
     const uint4 row = n < 8 ? boundIndices.a : n < 16 ? boundIndices.b : n < 24 ? boundIndices.c : n < 32 ? boundIndices.d : boundIndices.e;
@@ -27,5 +30,11 @@ uint bound(uint n) {
 #define SLOT(n) : register(t##n)
 #define PLACE_TO(n) : register(u##n)
 #define BLOCK(n) register(b##n)
+#endif
+#ifdef __spirv__   // its compiler cannot read an input at a sample: the same four places, along the slope of the input
+static const float2 kSamples[4] = {float2(-2, -6) / 16, float2(6, -2) / 16, float2(-6, 2) / 16, float2(2, 6) / 16};
+#define AT_SAMPLE(v, s) (v + ddx_fine(v) * kSamples[s].x + ddy_fine(v) * kSamples[s].y)
+#else
+#define AT_SAMPLE(v, s) EvaluateAttributeAtSample(v, s)
 #endif
 #endif

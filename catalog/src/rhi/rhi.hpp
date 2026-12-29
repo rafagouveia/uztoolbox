@@ -1,6 +1,6 @@
 // The seam between the catalogue and the graphics API. Names, shapes and rules are those of UzEngine's Rendering Hardware Interface (runtime/engine/rhi: rhi_types.h, rhi_device.h, rhi_command_list.h,
 // rhi_swapchain.h; Copyright UzmiGames, Apache License 2.0), cut down to what the catalogue uses, so that the engine's own can take this place later. Changed from it: what is marked "+" below, which the
-// engine does not have; ordinary depth (0 near, 1 far) in place of its reversed one; errors are exceptions. Two backends: dx11/device.cpp and dx12/device.cpp. No type of Direct3D appears here.
+// engine does not have; ordinary depth (0 near, 1 far) in place of its reversed one; errors are exceptions. Three backends: dx11/device.cpp and dx12/device.cpp on Windows, vulkan/device.cpp on Linux. No type of theirs appears here.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +22,7 @@ using RHIPipelineHandle = RHIHandle<struct PipelineTag>;
 using RHIShaderHandle = RHIHandle<struct ShaderTag>;
 using RHIViewHandle = RHIHandle<struct ViewTag>;   // + a part of a texture (a level, a layer), or another way to read it; the engine has one view of each texture
 
-enum class RHIBackend : uint8_t { DX12, DX11 };
+enum class RHIBackend : uint8_t { DX12, DX11, Vulkan };
 
 enum class RHIFormat : uint8_t {
     Unknown, R8Unorm, RG8Unorm, RGBA8Unorm, RGBA8Srgb, RG16Float, RGBA16Float, R32Float, RG32Float, RGB32Float, RGBA32Float, D16Unorm, D32Float,
@@ -241,7 +241,11 @@ public:
 };
 
 struct RHIDeviceDesc {
+#ifdef _WIN32
     RHIBackend backend = RHIBackend::DX12;
+#else
+    RHIBackend backend = RHIBackend::Vulkan;
+#endif
     bool debug = false;                                        // with the debug layer; what it finds goes to stderr
     bool validate = false;                                     // + and what the shaders do is looked at on the card itself: slow
     bool software = false;                                     // + the software renderer, also where there is a card: what a machine without one draws

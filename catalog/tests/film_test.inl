@@ -1,19 +1,19 @@
 // Part of catalog_tests.cpp: a film is what was drawn, in its colours, at its time, and in the form a phone plays.
 #include "recorder.hpp"
 
+#ifdef _WIN32
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <shlobj.h>
 #include <wrl/client.h>
+#endif
 
 namespace {
 
-struct Told { std::vector<std::string> boxes; UINT32 width = 0, height = 0; std::vector<LONGLONG> times; std::vector<std::array<int, 3>> middles; };   // of each picture: brightness and colours in its middle
+struct Told { std::vector<std::string> boxes; unsigned width = 0, height = 0; std::vector<LONGLONG> times; std::vector<std::array<int, 3>> middles; };   // of each picture: brightness and colours in its middle
 
 Told film_of(const fs::path& file) {
-    using Microsoft::WRL::ComPtr;
-    constexpr auto kPictures = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
     Told out;
     const auto bytes = text_of(file);
     for (std::size_t at = 0; at + 8 <= bytes.size();) {   // what lies in the file, one after the other
@@ -23,6 +23,9 @@ Told film_of(const fs::path& file) {
         if (size < 8) break;
         at += static_cast<std::size_t>(size);
     }
+#ifdef _WIN32
+    using Microsoft::WRL::ComPtr;
+    constexpr auto kPictures = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
     const auto ok = [](HRESULT hr) { if (FAILED(hr)) throw std::runtime_error("the film cannot be read"); };
     ok(MFStartup(MF_VERSION, MFSTARTUP_LITE));
     {
@@ -59,6 +62,27 @@ Told film_of(const fs::path& file) {
         }
     }
     MFShutdown();
+#else
+    const auto said = [&](const std::string& command) {
+        std::string all;
+        FILE* tool = popen((command + " '" + file.string() + "'" + (command.starts_with("ffmpeg") ? " -f rawvideo -pix_fmt nv12 -" : "")).c_str(), "r");
+        char part[65536];
+        for (std::size_t n; tool && (n = std::fread(part, 1, sizeof part, tool)) > 0;) all.append(part, n);
+        if (!tool || pclose(tool)) throw std::runtime_error("the film cannot be read");
+        return all;
+    };
+    const std::string ask = "ffprobe -v error -select_streams v:0 -of csv=p=0 -show_entries ";
+    if (std::sscanf(said(ask + "stream=width,height").c_str(), "%u,%u", &out.width, &out.height) != 2) throw std::runtime_error("the film cannot be read");
+    std::istringstream times(said(ask + "frame=pts_time"));
+    for (std::string line; std::getline(times, line);) out.times.push_back(std::llround(std::strtod(line.c_str(), nullptr) * 1e7));
+    const auto pictures = said("ffmpeg -v error -nostdin -i");
+    const std::size_t wide = out.width, size = wide * out.height * 3 / 2, colour = wide * out.height + out.height / 4 * wide + wide / 4 * 2;
+    for (std::size_t at = 0; at + size <= pictures.size(); at += size) {
+        const auto* p = reinterpret_cast<const std::uint8_t*>(pictures.data()) + at;
+        out.middles.push_back({p[out.height / 2 * wide + wide / 2], p[colour], p[colour + 1]});
+    }
+    if (out.middles.size() != out.times.size()) throw std::runtime_error("the film cannot be read");
+#endif
     return out;
 }
 
@@ -75,10 +99,14 @@ void test_film(const fs::path& work) {
     // its name, and how the clipboard holds it: without touching the clipboard
     CHECK(film_name("Destrier", "walk", 16, 35) == "Destrier-walk-1635" && film_name("Abyssal Succubus", "", 9, 5) == "Abyssal-Succubus-0905" && film_name("A/b: \"c\"", "turn left", 0, 0) == "A-b-c-turn-left-0000");
     const auto dropped = dropped_file(work / "a film.mp4");
+#ifdef _WIN32
     DROPFILES head{};
     std::memcpy(&head, dropped.data(), sizeof head);
     const std::wstring files(reinterpret_cast<const wchar_t*>(dropped.data() + head.pFiles), (dropped.size() - head.pFiles) / sizeof(wchar_t));
     CHECK(head.fWide && head.pFiles == sizeof head && files == (work / "a film.mp4").wstring() + std::wstring(2, L'\0'));
+#else
+    CHECK(std::string(dropped.begin(), dropped.end()) == "file://" + work.string() + "/a%20film.mp4\r\n");
+#endif
 
     // sixty pictures a second, one that is a little early, some that are missing; by the processor, and by the card where it can
     Renderer r;
@@ -150,7 +178,6 @@ void test_film(const fs::path& work) {
         hand.frame();
         const auto& d = app.renderer().drawn()->desc();
         CHECK(!app.filming() || (d.width == Recorder::kWidth && d.height == Recorder::kHeight));
-        if (i == 5) write_png(work / "film-view.png", picture_of(app, 1200, 700, 1));
         Sleep(4);
     }
     end();
@@ -159,6 +186,7 @@ void test_film(const fs::path& work) {
     app.start_film(root / "short.mp4");
     for (int i = 0; i < 2000 && app.film_seconds() < .1; ++i) { hand.frame(); Sleep(5); }
     CHECK(app.filming());
+    write_png(work / "film-view.png", picture_of(app, 1200, 700, 1));   // here, since the processor needs a second for it and the first film has a length to keep
     app.show_mode(Mode::Clay);
     hand.frame();
     CHECK(!app.filming());

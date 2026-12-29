@@ -163,7 +163,7 @@ void App::keep_scene(const json& more) {
 
 bool App::compose(const std::wstring& how) {
     const auto model = std::filesystem::path(wide(entry_id_)).lexically_relative("Creatures").generic_wstring();
-    return composer_.start(L"\"" + (root_ / "Tools/mesh-venv/Scripts/python.exe").wstring() + L"\" \"" + (root_ / "Pipeline/screenshots/compose.py").wstring() + L"\" \"" + model + L"\" \"" +
+    return composer_.start(L"\"" + (root_ / kMeshPython).wstring() + L"\" \"" + (root_ / "Pipeline/screenshots/compose.py").wstring() + L"\" \"" + model + L"\" \"" +
                            wide(composing_).stem().wstring() + L"\"" + how, root_, cache_ / "scene.log");
 }
 

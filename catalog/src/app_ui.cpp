@@ -6,9 +6,7 @@
 #include "ui_draw.hpp"
 #include "ui_parts.hpp"
 
-#include <imgui_impl_dx11.h>
 #include <imgui_internal.h>
-#include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>

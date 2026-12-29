@@ -2,3 +2,8 @@
 imgui/** -text
 fsr1/** -text
 lua/** -text
+directxmath/** -text
+vma/** -text
+volk/** -text
+vulkan/** -text
+wuffs/** -text

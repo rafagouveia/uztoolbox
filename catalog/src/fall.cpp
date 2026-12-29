@@ -3,10 +3,29 @@
 #include "rhi/rhi.hpp"
 #include "version.h"
 
+#ifdef _WIN32
 #include <dbghelp.h>
 #include <dxgi.h>
 #include <psapi.h>
 #include <shellapi.h>
+#else
+#include <SDL3/SDL.h>
+
+#include <cxxabi.h>
+#include <dlfcn.h>
+#include <elf.h>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <link.h>
+#include <spawn.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+#include <chrono>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -22,6 +41,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace catalog::fall {
@@ -30,7 +50,7 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr int kNotes = 50, kFrames = 60, kKept = 10, kThreads = 32;
-constexpr DWORD kThrown = 0xE06D7363;   // the exception that a C++ throw is
+constexpr std::size_t kPath = 1024;
 constexpr DWORD kPatience = 20000;      // milliseconds: then what fell ends without the rest of its log
 constexpr const char *kUnread = "  not read yet", *kLast = "\nLast exception that was thrown in this thread, ";
 
@@ -54,7 +74,14 @@ thread_local Thrown thrown;
 struct Asked {
     const char* what = "";
     char words[600] = {};
+#ifdef _WIN32
     EXCEPTION_POINTERS* pointers = nullptr;
+#else
+    void* frame[kFrames];
+    int count = 0, signal = 0;
+    const void* address = nullptr;
+    bool written = false;
+#endif
     const Thrown* thrown = nullptr;
     bool from_throw = false;   // the stack is that of the throw
     DWORD thread = 0;
@@ -63,23 +90,20 @@ struct Asked {
 };
 Asked asked;
 std::atomic<bool> busy{false}, falling{false};
-HANDLE ask = nullptr, ready = nullptr, dumped = nullptr;
+HANDLE ask{}, ready{};
+#ifdef _WIN32
+HANDLE dumped{};
+#endif
 DWORD witness = 0;
-wchar_t folder[MAX_PATH * 2], self[MAX_PATH * 2], root_of[MAX_PATH * 2];
+fs::path::value_type folder[kPath], self[kPath], root_of[kPath];
 char run_name[32];
 bool is_window = false;
-const wchar_t* through = nullptr;                    // the backend it draws with, for the window that is opened again
+[[maybe_unused]] const wchar_t* through = nullptr;   // the backend it draws with, for the window that is opened again
 std::atomic<uz::IRHIDevice*> device{nullptr};
 
 struct Named { std::atomic<DWORD> id; const char* name; };
 Named threads[kThreads];
 std::atomic<int> thread_count{0};
-
-ULONGLONG now() {
-    FILETIME t;
-    GetSystemTimePreciseAsFileTime(&t);
-    return ULONGLONG{t.dwHighDateTime} << 32 | t.dwLowDateTime;
-}
 
 const char* name_of(DWORD thread) {
     for (int i = std::min<int>(thread_count, kThreads) - 1; i >= 0; --i) if (threads[i].id == thread) return threads[i].name;
@@ -88,6 +112,7 @@ const char* name_of(DWORD thread) {
 
 // ---- writing without memory of its own
 
+void put(HANDLE file, const char* text, std::size_t size);
 struct Out {
     HANDLE file;
     void operator()(_Printf_format_string_ const char* format, ...) const {
@@ -96,10 +121,23 @@ struct Out {
         va_start(v, format);
         const int n = std::vsnprintf(line, sizeof line, format, v);
         va_end(v);
-        DWORD done = 0;
-        if (n > 0) WriteFile(file, line, std::min<DWORD>(n, sizeof line - 1), &done, nullptr);
+        if (n > 0) put(file, line, std::min<std::size_t>(n, sizeof line - 1));
     }
 };
+void write_log(HANDLE file, ULONGLONG at);
+#ifdef _WIN32
+constexpr DWORD kThrown = 0xE06D7363;   // the exception that a C++ throw is
+
+ULONGLONG now() {
+    FILETIME t;
+    GetSystemTimePreciseAsFileTime(&t);
+    return ULONGLONG{t.dwHighDateTime} << 32 | t.dwLowDateTime;
+}
+
+void put(HANDLE file, const char* text, std::size_t size) {
+    DWORD done = 0;
+    WriteFile(file, text, static_cast<DWORD>(size), &done, nullptr);
+}
 
 int walk(CONTEXT c, DWORD64* out) {   // of a thread that waits
     int n = 0;
@@ -141,10 +179,15 @@ void put_guid(const Out& out, const GUID& g) {
     for (const auto b : g.Data4) out("%02x", b);
 }
 
-SYSTEMTIME local(ULONGLONG at) {
+SYSTEMTIME utc_of(ULONGLONG at) {
     const FILETIME f{static_cast<DWORD>(at), static_cast<DWORD>(at >> 32)};
-    SYSTEMTIME utc{}, here_{};
+    SYSTEMTIME utc{};
     FileTimeToSystemTime(&f, &utc);
+    return utc;
+}
+SYSTEMTIME local(ULONGLONG at) {
+    const auto utc = utc_of(at);
+    SYSTEMTIME here_{};
     SystemTimeToTzSpecificLocalTime(nullptr, &utc, &here_);
     return here_;
 }
@@ -162,6 +205,61 @@ const char* meaning(DWORD code) {
     }
 }
 
+constexpr HRESULT kLost = DXGI_ERROR_DEVICE_REMOVED;
+bool is_lost(HRESULT hr) { return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR; }
+bool is_full(HRESULT hr) { return hr == E_OUTOFMEMORY; }
+const char* reason_of(HRESULT why) {
+    switch (why) {
+    case DXGI_ERROR_DEVICE_HUNG: return "DXGI_ERROR_DEVICE_HUNG: it took too long over what this program sent";
+    case DXGI_ERROR_DEVICE_REMOVED: return "DXGI_ERROR_DEVICE_REMOVED: it was taken away, or its driver was renewed";
+    case DXGI_ERROR_DEVICE_RESET: return "DXGI_ERROR_DEVICE_RESET: a wrong command stopped it";
+    case DXGI_ERROR_DRIVER_INTERNAL_ERROR: return "DXGI_ERROR_DRIVER_INTERNAL_ERROR: the driver fell";
+    case E_OUTOFMEMORY: return "E_OUTOFMEMORY: it has no room";
+    case S_OK: return "the card says that nothing is wrong with it";
+    default: return "a reason that this program does not know";
+    }
+}
+
+SYSTEMTIME built_at() { return local((ULONGLONG{header(GetModuleHandleW(nullptr))->FileHeader.TimeDateStamp} + 11644473600ull) * 10000000ull); }
+
+void write_fault(const Out& out, const Asked& a) {
+    if (!a.pointers || a.from_throw) return;
+    const auto& r = *a.pointers->ExceptionRecord;
+    if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION || r.ExceptionCode == EXCEPTION_IN_PAGE_ERROR)
+        out(", %s at %016llx", r.ExceptionInformation[0] == 0 ? "it was read" : r.ExceptionInformation[0] == 1 ? "it was written" : "it was to be run", static_cast<unsigned long long>(r.ExceptionInformation[1]));
+    if (r.ExceptionCode) out(", code %08lx", r.ExceptionCode);
+}
+
+void write_memory(const Out& out) {
+    MEMORYSTATUSEX m{sizeof m};
+    GlobalMemoryStatusEx(&m);
+    PROCESS_MEMORY_COUNTERS_EX p{sizeof p};
+    K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&p), sizeof p);
+    const double gb = 1024. * 1024 * 1024;
+    out("Program:  %.2f GB of memory, %.2f GB of the video card\n", p.PrivateUsage / gb, black->card_used / gb);
+    out("Machine:  %.1f of %.1f GB of memory free; Windows can promise %.1f GB more\n", m.ullAvailPhys / gb, m.ullTotalPhys / gb, m.ullAvailPageFile / gb);
+}
+void write_mark(const Out& out) { put_guid(out, symbols_of_this()); }
+
+int frames_of(const Asked& a, DWORD64* frame) { return a.pointers ? walk(*a.pointers->ContextRecord, frame) : 0; }
+const char* module_of(DWORD64 frame, DWORD64& base) {
+    static wchar_t file_name[MAX_PATH * 2];
+    static char narrow[MAX_PATH * 4];
+    void* at = nullptr;
+    RtlPcToFileHeader(reinterpret_cast<void*>(frame), &at);
+    narrow[0] = 0;
+    if (at) {
+        GetModuleFileNameW(static_cast<HMODULE>(at), file_name, static_cast<DWORD>(std::size(file_name)));
+        WideCharToMultiByte(CP_UTF8, 0, file_name, -1, narrow, sizeof narrow, nullptr, nullptr);
+    }
+    base = reinterpret_cast<DWORD64>(at);
+    return narrow;
+}
+
+#else
+#include "fall_linux.inl"
+#endif
+
 void write_before(const Out& out, const Black& b, ULONGLONG until) {
     out("\nWhat it did last, the newest at the end\n");
     const unsigned count = b.notes, first = count > kNotes ? count - kNotes : 0;
@@ -175,9 +273,7 @@ void write_before(const Out& out, const Black& b, ULONGLONG until) {
 
 void head(const Out& out, const char* how, ULONGLONG at) {
     const auto t = local(at);
-    SYSTEMTIME utc{};
-    const FILETIME f{static_cast<DWORD>(at), static_cast<DWORD>(at >> 32)};
-    FileTimeToSystemTime(&f, &utc);
+    const auto utc = utc_of(at);
     out("UzCatalog %s on %04u-%02u-%02u at %02u:%02u:%02u (%02u:%02u:%02u UTC)\n\n", how, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, utc.wHour, utc.wMinute, utc.wSecond);
 }
 
@@ -190,30 +286,19 @@ void write_log(HANDLE file, ULONGLONG at) {
     const auto& a = asked;
     head(out, a.goes_on ? "went on after a fault" : "fell", at);
     out("What:     %s", a.what);
-    if (a.pointers && !a.from_throw) {
-        const auto& r = *a.pointers->ExceptionRecord;
-        if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION || r.ExceptionCode == EXCEPTION_IN_PAGE_ERROR)
-            out(", %s at %016llx", r.ExceptionInformation[0] == 0 ? "it was read" : r.ExceptionInformation[0] == 1 ? "it was written" : "it was to be run", static_cast<unsigned long long>(r.ExceptionInformation[1]));
-        if (r.ExceptionCode) out(", code %08lx", r.ExceptionCode);
-    }
+    write_fault(out, a);
     out("\n");
     if (a.words[0]) out("Words:    %s\n", a.words);
     out("Where:    %s\n", kUnread + 2);
-    out("Thread:   %lu, %s\n", a.thread, name_of(a.thread));
-    const auto built = local((ULONGLONG{header(GetModuleHandleW(nullptr))->FileHeader.TimeDateStamp} + 11644473600ull) * 10000000ull);
+    out("Thread:   %lu, %s\n", static_cast<unsigned long>(a.thread), name_of(a.thread));
+    const auto built = built_at();
     out("Version:  Toolbox %s, built %04u-%02u-%02u %02u:%02u\n", CATALOG_VERSION, built.wYear, built.wMonth, built.wDay, built.wHour, built.wMinute);
     const auto ran = (at - black->started) / 10000000;
     out("Running:  %llu h %02llu min %02llu s, as %s\n", ran / 3600, ran / 60 % 60, ran % 60, run_name);
     write_open(out, *black);
-    MEMORYSTATUSEX m{sizeof m};
-    GlobalMemoryStatusEx(&m);
-    PROCESS_MEMORY_COUNTERS_EX p{sizeof p};
-    K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&p), sizeof p);
-    const double gb = 1024. * 1024 * 1024;
-    out("Program:  %.2f GB of memory, %.2f GB of the video card\n", p.PrivateUsage / gb, black->card_used / gb);
-    out("Machine:  %.1f of %.1f GB of memory free; Windows can promise %.1f GB more\n", m.ullAvailPhys / gb, m.ullTotalPhys / gb, m.ullAvailPageFile / gb);
+    write_memory(out);
     out("Symbols:  ");
-    put_guid(out, symbols_of_this());
+    write_mark(out);
     out("\n\nCall stack\n%s\n", kUnread);
     if (a.thrown && a.thrown->at && !a.from_throw) out("%s%.1f s before: %s\n", kLast, (at - a.thrown->at) / 1e7, a.thrown->words);
     write_before(out, *black, at);
@@ -222,22 +307,15 @@ void write_log(HANDLE file, ULONGLONG at) {
     static DWORD64 frame[kFrames];
     int count = 0;
     if (a.from_throw) for (int i = 0; i < a.thrown->count; ++i) frame[count++] = reinterpret_cast<DWORD64>(a.thrown->frame[i]);
-    else if (a.pointers) count = walk(*a.pointers->ContextRecord, frame);
-    static wchar_t file_name[MAX_PATH * 2];
-    static char narrow[MAX_PATH * 4];
+    else count = frames_of(a, frame);
     for (int i = 0; i < count; ++i) {
-        void* base = nullptr;
-        RtlPcToFileHeader(reinterpret_cast<void*>(frame[i]), &base);
-        narrow[0] = 0;
-        if (base) {
-            GetModuleFileNameW(static_cast<HMODULE>(base), file_name, static_cast<DWORD>(std::size(file_name)));
-            WideCharToMultiByte(CP_UTF8, 0, file_name, -1, narrow, sizeof narrow, nullptr, nullptr);
-        }
-        out("  %016llx +%llx %s\n", static_cast<unsigned long long>(frame[i]), static_cast<unsigned long long>(base ? frame[i] - reinterpret_cast<DWORD64>(base) : 0), narrow);
+        DWORD64 base = 0;
+        const char* module = module_of(frame[i], base);
+        out("  %016llx +%llx %s\n", static_cast<unsigned long long>(frame[i]), static_cast<unsigned long long>(base ? frame[i] - base : 0), module);
     }
-    FlushFileBuffers(file);
 }
 
+#ifdef _WIN32
 void serve() {   // the witness: a fall or a fault was told
     static wchar_t path[MAX_PATH * 3], line[MAX_PATH * 12], model[600], tab[64];
     const auto at = now();
@@ -247,6 +325,7 @@ void serve() {   // the witness: a fall or a fault was told
     const HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
     write_log(file, at);
+    FlushFileBuffers(file);
     CloseHandle(file);
     if (!asked.goes_on) black->process = 0;   // it is told: nothing is left for after_a_hard_end()
     MultiByteToWideChar(CP_UTF8, 0, black->model, -1, model, static_cast<int>(std::size(model)));
@@ -269,10 +348,12 @@ void serve() {   // the witness: a fall or a fault was told
     CloseHandle(made.hProcess);
 }
 
+#endif
+
 bool give(const Asked& a) {   // to the witness, and waits until it has done with it
     if (!witness || GetCurrentThreadId() == witness) return false;
     if (!a.goes_on && falling.exchange(true)) {   // another thread fell first
-        WaitForSingleObject(GetCurrentProcess(), kPatience);
+        Sleep(kPatience);
         return false;
     }
     for (int i = 0; busy.exchange(true); ++i) {
@@ -287,6 +368,7 @@ bool give(const Asked& a) {   // to the witness, and waits until it has done wit
     return done;
 }
 
+#ifdef _WIN32
 void end(DWORD code) { TerminateProcess(GetCurrentProcess(), code); }   // without Windows' own report: ours is written
 
 LONG WINAPI unhandled(EXCEPTION_POINTERS* p) {
@@ -354,11 +436,22 @@ LONG CALLBACK first_look(EXCEPTION_POINTERS* p) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-std::wstring own_path() {
-    std::wstring path(32768, L'\0');
-    path.resize(GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size())));
-    return path;
+void room_to_write() {
+    ULONG room = 64 * 1024;
+    SetThreadStackGuarantee(&room);
 }
+
+void stand_ready() {
+    AddVectoredExceptionHandler(1, first_look);
+    SetUnhandledExceptionFilter(unhandled);
+    std::signal(SIGABRT, aborted);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    _set_purecall_handler(pure_call);
+    _set_invalid_parameter_handler(wrong_parameter);
+}
+#endif
+
+template <std::size_t N> void keep(fs::path::value_type (&to)[N], const fs::path& from) { to[from.native().copy(to, N - 1)] = 0; }
 
 std::string bytes_of(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
@@ -389,11 +482,12 @@ void watch(const fs::path& root, const char* run, bool window) {
     const auto crash = fs::absolute(root) / "Pipeline/panel/cache/crash";
     std::error_code none;
     fs::create_directories(crash, none);
-    wcscpy_s(folder, crash.c_str());
-    wcscpy_s(root_of, fs::absolute(root).c_str());
-    wcscpy_s(self, own_path().c_str());
-    strcpy_s(run_name, run);
+    keep(folder, crash);
+    keep(root_of, fs::absolute(root));
+    keep(self, own_path());
+    strncpy_s(run_name, run, _TRUNCATE);
     is_window = window;
+#ifdef _WIN32   // else: no fall is so hard that the handler does not see it
     if (window) {
         after_a_hard_end(crash);
         const HANDLE file = CreateFileW((crash / "window.run").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -406,11 +500,14 @@ void watch(const fs::path& root, const char* run, bool window) {
         }
         if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
     }
+#endif
     black->started = now();
     black->process = GetCurrentProcessId();
     ask = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+#ifdef _WIN32
     dumped = CreateEventW(nullptr, TRUE, FALSE, (L"Local\\UzCatalogFell-" + std::to_wstring(GetCurrentProcessId())).c_str());
+#endif
     std::atomic<bool> stands = false;
     std::thread([&stands] {
         witness = GetCurrentThreadId();
@@ -419,17 +516,13 @@ void watch(const fs::path& root, const char* run, bool window) {
         stands = true;
         for (;;) {
             WaitForSingleObject(ask, INFINITE);
+            ResetEvent(ask);
             serve();
             SetEvent(ready);
         }
     }).detach();
     while (!stands) Sleep(0);
-    AddVectoredExceptionHandler(1, first_look);
-    SetUnhandledExceptionFilter(unhandled);
-    std::signal(SIGABRT, aborted);
-    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-    _set_purecall_handler(pure_call);
-    _set_invalid_parameter_handler(wrong_parameter);
+    stand_ready();
     note("the program starts");
 }
 
@@ -438,8 +531,7 @@ void over() {
 }
 
 void here(const char* name) {
-    ULONG room = 64 * 1024;
-    SetThreadStackGuarantee(&room);
+    room_to_write();
     const int at = thread_count.fetch_add(1) % kThreads;
     threads[at].name = name;
     threads[at].id = GetCurrentThreadId();
@@ -463,41 +555,37 @@ void now_open(const std::string& model, const char* tab, const char* more) {
 }
 
 void card_of(uz::IRHIDevice* d) {
+#ifdef _WIN32
     if (d) through = d->GetBackend() == uz::RHIBackend::DX12 ? L"d3d12" : L"d3d11";
+#endif
     device = d;
 }
 void card_used(std::uint64_t bytes) { black->card_used = bytes; }
 
 void card(HRESULT hr, const char* doing) {
-    const bool lost = hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
-    if (!lost && hr != E_OUTOFMEMORY) return;
+    const bool lost = is_lost(hr);
+    if (!lost && !is_full(hr)) return;
     static std::atomic<ULONGLONG> last[2];
     const auto t = GetTickCount64() + 60000;   // never 0
     if (const auto before = last[lost].load(); before && t - before < 60000) return;
     last[lost] = t;
-    const auto* reason = [&] {
-        auto* d = device.load();
-        const HRESULT why = lost && d ? d->GetRemovedReason() : hr;
-        switch (why) {
-        case DXGI_ERROR_DEVICE_HUNG: return "DXGI_ERROR_DEVICE_HUNG: it took too long over what this program sent";
-        case DXGI_ERROR_DEVICE_REMOVED: return "DXGI_ERROR_DEVICE_REMOVED: it was taken away, or its driver was renewed";
-        case DXGI_ERROR_DEVICE_RESET: return "DXGI_ERROR_DEVICE_RESET: a wrong command stopped it";
-        case DXGI_ERROR_DRIVER_INTERNAL_ERROR: return "DXGI_ERROR_DRIVER_INTERNAL_ERROR: the driver fell";
-        case E_OUTOFMEMORY: return "E_OUTOFMEMORY: it has no room";
-        case S_OK: return "the card says that nothing is wrong with it";
-        default: return "a reason that this program does not know";
-        }
-    }();
-    note("the video card: %s (%08lx, %s)", reason, hr, doing);
+    auto* d = device.load();
+    const char* reason = reason_of(lost && d ? d->GetRemovedReason() : hr);
+    const auto code = static_cast<unsigned long>(static_cast<std::uint32_t>(hr));
+    note("the video card: %s (%08lx, %s)", reason, code, doing);
+    Asked a;
+#ifdef _WIN32
     static thread_local CONTEXT context;
     static thread_local EXCEPTION_RECORD record;
     static thread_local EXCEPTION_POINTERS pointers;
     pointers = {&record, &context};
     RtlCaptureContext(&context);
-    Asked a;
-    a.what = lost ? "the video card was lost" : "the video card is full";
-    std::snprintf(a.words, sizeof a.words, "%s (%08lx, %s)", reason, hr, doing);
     a.pointers = &pointers;
+#else
+    way_here_of(a);
+#endif
+    a.what = lost ? "the video card was lost" : "the video card is full";
+    std::snprintf(a.words, sizeof a.words, "%s (%08lx, %s)", reason, code, doing);
     a.thread = GetCurrentThreadId();
     a.goes_on = true;
     a.kind = lost ? "card-lost" : "card-full";
@@ -525,8 +613,14 @@ struct Half {   // calls what is not there yet
 };
 struct Whole : Half { void body() override {} };
 
+#ifdef _WIN32
 #pragma warning(suppress : 4717)
-__declspec(noinline) int deeper(volatile int* from) {
+__declspec(noinline)
+#else
+#pragma GCC diagnostic ignored "-Winfinite-recursion"
+[[gnu::noinline]]
+#endif
+int deeper(volatile int* from) {
     volatile int room[1000];
     room[0] = from[0] + 1;
     return deeper(room) + room[0];
@@ -539,11 +633,15 @@ void test(const std::string& kind) {
     if (kind == "terminate") std::terminate();
     if (kind == "throw") throw std::runtime_error("a test of the crash log");
     if (kind == "purecall") Whole();
-    if (kind == "parameter") std::printf(nullptr);
     if (kind == "stack") { volatile int from[1] = {}; std::exit(deeper(from)); }
+#ifdef _WIN32
+    if (kind == "parameter") std::printf(nullptr);
     if (kind == "heap") RaiseFailFastException(nullptr, nullptr, 0);   // as Windows ends a program whose memory is broken: nothing of ours runs any more
+#else
+    if (kind == "heap") { void* volatile once = std::malloc(100); std::free(once); std::free(once); }   // the C library sees it, and aborts
+#endif
     if (kind == "card") {
-        card(DXGI_ERROR_DEVICE_REMOVED, "a test");
+        card(kLost, "a test");
         over();
         std::exit(0);
     }
@@ -554,7 +652,9 @@ void test(const std::string& kind) {
 
 namespace {
 
+#ifdef _WIN32
 struct Symbols {   // of one log
+    static constexpr const char* kNone = "  no symbols of that program were found (UzCatalog.pdb beside it); the addresses are below\n";
     HANDLE key = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(0x5a5a));
     std::map<std::string, DWORD64> bases;
     DWORD64 next = 0x100000000;
@@ -622,12 +722,36 @@ struct Symbols {   // of one log
     }
 };
 
+HMODULE card_library() { return LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); }
+FARPROC call_of(HMODULE library, const char* name) { return GetProcAddress(library, name); }
+std::string card_of_kernel() { return {}; }
+
+std::vector<std::string> own_words() {   // of the command line
+    int count = 0;
+    LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
+    std::vector<std::string> out;
+    for (int i = 0; i < count; ++i) out.push_back(utf8(list[i]));
+    LocalFree(list);
+    return out;
+}
+
+bool asks(const std::string& text) { return MessageBoxW(nullptr, from_utf8(text).c_str(), L"UzCatalog", MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND) == IDYES; }   // yes or no
+
+void wait_for_end(DWORD process) {
+    if (const HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, process)) {
+        WaitForSingleObject(p, 15000);
+        CloseHandle(p);
+    }
+}
+#endif
+
 std::string card_now() {   // of all programs
-    const auto library = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (auto line = card_of_kernel(); !line.empty()) return line;
+    const auto library = card_library();
     if (!library) return {};
     struct Memory { unsigned long long total, free, used; } m{};
     void* one = nullptr;
-    const auto call = [&](const char* name) { return GetProcAddress(library, name); };
+    const auto call = [&](const char* name) { return call_of(library, name); };
     const auto init = reinterpret_cast<int (*)()>(call("nvmlInit_v2"));
     const auto get = reinterpret_cast<int (*)(unsigned, void**)>(call("nvmlDeviceGetHandleByIndex_v2"));
     const auto memory = reinterpret_cast<int (*)(void*, Memory*)>(call("nvmlDeviceGetMemoryInfo"));
@@ -656,13 +780,6 @@ std::time_t time_of(const fs::path& log) {
     return std::mktime(&t);
 }
 
-bool runs(DWORD process) {
-    const HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, process);
-    const bool out = p && WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
-    if (p) CloseHandle(p);
-    return out;
-}
-
 }  // namespace
 
 std::string card_line(std::uint64_t total, std::uint64_t free, std::uint64_t used) {   // a card that was just lost has told a use below zero, 2^64 in this number
@@ -674,25 +791,21 @@ std::string card_line(std::uint64_t total, std::uint64_t free, std::uint64_t use
 }
 
 std::optional<fs::path> reader() {
-    int count = 0;
-    LPWSTR* list = CommandLineToArgvW(GetCommandLineW(), &count);
-    std::map<std::wstring, std::wstring> a;
-    for (int i = 1; i + 1 < count; ++i) if (!wcsncmp(list[i], L"--", 2)) a[list[i]] = list[i + 1];
-    LocalFree(list);
-    if (!a.contains(L"--fell")) return {};
-    const fs::path log = a[L"--fell"];
-    const auto number = [&](const wchar_t* name) { return a.contains(name) ? std::wcstoull(a[name].c_str(), nullptr, 10) : 0; };
-    const auto process = static_cast<DWORD>(number(L"--process"));
-    try { finish(log, process, static_cast<DWORD>(number(L"--thread")), number(L"--pointers")); } catch (const std::exception&) {}   // what was written stays
-    if (const HANDLE p = process ? OpenProcess(SYNCHRONIZE, FALSE, process) : nullptr) {
-        WaitForSingleObject(p, 15000);
-        CloseHandle(p);
-    }
+    std::map<std::string, std::string> a;
+    const auto words = own_words();
+    for (std::size_t i = 1; i + 1 < words.size(); ++i) if (words[i].starts_with("--")) a[words[i]] = words[i + 1];
+    if (!a.contains("--fell")) return {};
+    const fs::path log = from_utf8(a["--fell"]);
+    const auto number = [&](const char* name) { return a.contains(name) ? std::strtoull(a[name].c_str(), nullptr, 10) : 0; };
+    const auto process = static_cast<DWORD>(number("--process"));
+    try { finish(log, process, static_cast<DWORD>(number("--thread")), number("--pointers")); } catch (const std::exception&) {}   // what was written stays
+    if (process) wait_for_end(process);
     return log;
 }
 
-void finish(const fs::path& log, DWORD process, DWORD thread, std::uint64_t pointers) {
+void finish(const fs::path& log, [[maybe_unused]] DWORD process, [[maybe_unused]] DWORD thread, [[maybe_unused]] std::uint64_t pointers) {
     std::string dump_line;
+#ifdef _WIN32   // else: the dump is a matter of the system
     if (process) {
         if (const HANDLE p = OpenProcess(PROCESS_ALL_ACCESS, FALSE, process)) {
             auto file = log;
@@ -710,6 +823,7 @@ void finish(const fs::path& log, DWORD process, DWORD thread, std::uint64_t poin
             CloseHandle(e);
         }
     }
+#endif
     auto text = bytes_of(log);
     const auto list = text.find("\nAddresses\n");
     if (list != text.npos && text.find(kUnread) != text.npos) {
@@ -728,7 +842,7 @@ void finish(const fs::path& log, DWORD process, DWORD thread, std::uint64_t poin
             for (std::size_t i = 0; i < names.size(); ++i) {
                 const auto& n = names[i];
                 const bool way_here = n.function.starts_with("catalog::fall::") && n.function != "catalog::fall::test" && n.function.find("deeper") == n.function.npos && n.function.find("Half") == n.function.npos;
-                const bool thrower = n.function.starts_with("CxxThrowException") || n.function.starts_with("_CxxThrowException");
+                const bool thrower = n.function.starts_with("CxxThrowException") || n.function.starts_with("_CxxThrowException") || n.function == "__cxa_throw";
                 uncaught = uncaught || thrower;
                 if (way_here || thrower) {   // all until now is how it got from the fault to the log
                     rows.clear();
@@ -745,7 +859,7 @@ void finish(const fs::path& log, DWORD process, DWORD thread, std::uint64_t poin
         }
         std::string stack;
         for (const auto& r : rows) stack += r.text + "\n";
-        if (symbols.pdb.empty()) stack = "  no symbols of that program were found (UzCatalog.pdb beside it); the addresses are below\n" + stack;
+        if (symbols.pdb.empty()) stack = Symbols::kNone + stack;
         const auto swap = [&](const std::string& old, const std::string& with) { if (const auto at = text.find(old); at != text.npos) text.replace(at, old.size(), with); };
         std::string words;
         if (const auto at = text.find(kLast); uncaught && at != text.npos && text.find("\nWords:") == text.npos) {   // that one ended it
@@ -796,7 +910,7 @@ Told told(const fs::path& log) {
 void tell(const fs::path& log) {
     const auto t = told(log);
     const auto text = "The catalogue fell (" + t.when + ").\n\n" + t.what + (t.where.empty() ? "" : "\n" + t.where) + "\n\nThe log: " + utf8(log) + "\n\nIt had fallen less than a minute before, so it was not opened again. Look at the log now?";
-    if (MessageBoxW(nullptr, from_utf8(text).c_str(), L"UzCatalog", MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND) == IDYES) ShellExecuteW(nullptr, L"open", log.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (asks(text)) open_text(log);
 }
 
 std::optional<Told> untold(const fs::path& where) {
@@ -811,6 +925,16 @@ std::optional<Told> untold(const fs::path& where) {
 }
 
 void seen(const fs::path& log) { std::ofstream(log.parent_path() / "seen", std::ios::binary) << utf8(log.filename()); }
+
+#ifdef _WIN32
+namespace {
+bool runs(DWORD process) {
+    const HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, process);
+    const bool out = p && WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
+    if (p) CloseHandle(p);
+    return out;
+}
+}  // namespace
 
 void after_a_hard_end(const fs::path& where) {
     const auto file = where / "window.run";
@@ -840,4 +964,21 @@ void after_a_hard_end(const fs::path& where) {
     CloseHandle(log);
 }
 
+#endif
+
 }  // namespace catalog::fall
+
+#ifndef _WIN32   // both are the C++ library's; a throw and a call into nothing come by here first
+namespace __cxxabiv1 {
+extern "C" void __cxa_throw(void* what, std::type_info* type, void (*destroy)(void*)) {
+    catalog::fall::first_look(what, *type);
+    static const auto real = reinterpret_cast<decltype(&__cxa_throw)>(dlsym(RTLD_NEXT, "__cxa_throw"));
+    real(what, type, destroy);
+    __builtin_unreachable();
+}
+extern "C" void __cxa_pure_virtual() {
+    catalog::fall::pure_call();
+    std::abort();
+}
+}  // namespace __cxxabiv1
+#endif

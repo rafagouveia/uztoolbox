@@ -1,5 +1,7 @@
 #include "recorder.hpp"
+#include "system.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
 
 #include <codecapi.h>
@@ -9,6 +11,17 @@
 #include <mfreadwrite.h>
 #include <shlobj.h>
 #include <wrl/client.h>
+#else
+#include <SDL3/SDL.h>
+
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -21,9 +34,10 @@
 namespace catalog {
 namespace {
 
-using Microsoft::WRL::ComPtr;
-
 constexpr int kPlaces = 6;              // a picture is there after two or three; the others are for a thread that is late
+
+#ifdef _WIN32
+using Microsoft::WRL::ComPtr;
 
 void check(HRESULT hr, const char* doing) {
     if (SUCCEEDED(hr)) return;
@@ -62,9 +76,10 @@ ComPtr<IMFMediaType> video(const GUID& kind, int width, int height) {
 
 struct Film {
     ComPtr<IMFSinkWriter> writer;
-    DWORD stream = 0;
+    ComPtr<IMFMediaBuffer> picture;
+    DWORD stream = 0, bytes;
 
-    Film(const std::filesystem::path& file, int width, int height, bool by_card) {
+    Film(const std::filesystem::path& file, int width, int height, bool by_card) : bytes(static_cast<DWORD>(width * height * 3 / 2)) {
         ComPtr<IMFAttributes> how, encoding;
         check(MFCreateAttributes(&how, 4), "the film could not be begun");
         how->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
@@ -84,15 +99,26 @@ struct Film {
         if (FAILED(writer->SetInputMediaType(stream, in.Get(), encoding.Get()))) check(writer->SetInputMediaType(stream, in.Get(), nullptr), "no encoder for this size");   // not every encoder knows every wish
         check(writer->BeginWriting(), "the film could not be begun");
     }
-    void add(IMFMediaBuffer* picture, long long number) {
+    std::uint8_t* next() {   // room for a new picture, until filled()
+        BYTE* to = nullptr;
+        check(MFCreateMemoryBuffer(bytes, picture.ReleaseAndGetAddressOf()), "no memory for the film");
+        check(picture->Lock(&to, nullptr, nullptr), "no memory for the film");
+        return to;
+    }
+    void filled() {
+        picture->Unlock();
+        picture->SetCurrentLength(bytes);
+    }
+    void add(long long number) {   // the last one
         ComPtr<IMFSample> one;
         check(MFCreateSample(&one), "no memory for the film");
-        check(one->AddBuffer(picture), "no memory for the film");
+        check(one->AddBuffer(picture.Get()), "no memory for the film");
         const auto when = [](long long n) { return n * 10'000'000 / Recorder::kRate; };
         one->SetSampleTime(when(number));
         one->SetSampleDuration(when(number + 1) - when(number));
         check(writer->WriteSample(stream, one.Get()), "the film could not be encoded");
     }
+    void close() { check(writer->Finalize(), "the film could not be closed"); }
 };
 
 std::uint64_t big(const std::vector<std::uint8_t>& file, std::size_t from, int count) {
@@ -143,6 +169,131 @@ void index_first(const std::filesystem::path& name) {
     std::ofstream out(name, std::ios::binary);
     if (!out.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size())).flush()) throw std::runtime_error("the file of the film could not be written");
 }
+#else
+struct Media {};
+
+// The encoder is ffmpeg, a program of its own: it gets the pictures one after the other and writes the file, with its index first.
+class Film {
+public:
+    Film(const std::filesystem::path& file, int width, int height, bool by_card) : Film(static_cast<std::size_t>(width) * height * 3 / 2) {   // so what goes wrong here is cleared away
+        const auto size = std::to_string(width) + "x" + std::to_string(height), rate = std::to_string(Recorder::kRate), bits = std::to_string(Recorder::kBits);
+        const std::vector<std::string> colours{"-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"};   // said in the file, so that no player has to guess what film_colours() did
+        const auto words = [&](const std::vector<std::string>& before, const std::vector<std::string>& from, const std::vector<std::string>& encoder, const std::vector<std::string>& to) {
+            std::vector<std::string> all{"ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y"};
+            for (const auto* part : {&before, &from, &encoder, &colours}) all.insert(all.end(), part->begin(), part->end());
+            all.insert(all.end(), {"-profile:v", "high", "-b:v", bits, "-g", std::to_string(Recorder::kRate * 2), "-bf", "0"});
+            all.insert(all.end(), to.begin(), to.end());
+            return all;
+        };
+        std::vector<std::string> pictures{"-f", "rawvideo", "-pix_fmt", "nv12", "-video_size", size, "-framerate", rate};
+        pictures.insert(pictures.end(), colours.begin(), colours.end());
+        pictures.insert(pictures.end(), {"-i", "pipe:0"});
+        const std::vector<std::string> kept{"-movflags", "+faststart", "-f", "mp4", file.string()};
+        if (!by_card) { start(words({}, pictures, {"-c:v", "libx264", "-pix_fmt", "yuv420p"}, kept)); thread_ = std::thread([this] { send_all(); }); return; }
+        const std::pair<std::vector<std::string>, std::vector<std::string>> cards[] = {
+            {{}, {"-c:v", "h264_nvenc"}}, {{"-init_hw_device", "vaapi=card", "-filter_hw_device", "card"}, {"-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi"}}};
+        for (const auto& [before, encoder] : cards) {   // tried with one picture of this size: only then it is known
+            start(words(before, {"-f", "lavfi", "-i", "color=black:size=" + size + ":rate=" + rate}, encoder, {"-frames:v", "1", "-f", "null", "-"}));
+            if (end()) { start(words(before, pictures, encoder, kept)); thread_ = std::thread([this] { send_all(); }); return; }
+        }
+        throw std::runtime_error("no encoder for H.264 on the card");
+    }
+    ~Film() {
+        if (process_ > 0) kill(process_, SIGKILL);
+        finish();
+        end();
+        if (said_ >= 0) ::close(said_);
+    }
+    std::uint8_t* next() {
+        picture_ = std::make_shared<Picture>(bytes_);
+        return picture_->data();
+    }
+    void filled() {}
+    void add(long long) {
+        std::unique_lock hold(lock_);
+        less_.wait(hold, [&] { return waiting_.size() < Recorder::kRate || broken_; });
+        if (broken_) { hold.unlock(); fail("the film could not be encoded"); }
+        waiting_.push_back(picture_);
+        more_.notify_one();
+    }
+    void close() {
+        finish();
+        if (!end() || broken_) fail("the film could not be closed");
+    }
+
+private:
+    using Picture = std::vector<std::uint8_t>;
+    explicit Film(std::size_t bytes) : bytes_(bytes) {}
+    void send_all() {   // in a thread of its own: ffmpeg makes its encoder ready when the first picture is there, and the next ones do not wait for that
+        for (;;) {
+            std::shared_ptr<Picture> one;
+            {
+                std::unique_lock hold(lock_);
+                more_.wait(hold, [&] { return !waiting_.empty(); });
+                one = waiting_.front();
+                waiting_.pop_front();
+            }
+            less_.notify_one();
+            if (!one) return;
+            for (std::size_t at = 0; at < one->size();) {
+                const auto n = send(to_, one->data() + at, one->size() - at, MSG_NOSIGNAL);
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) {
+                    { const std::lock_guard hold(lock_); broken_ = true; }
+                    return less_.notify_one();
+                }
+                at += static_cast<std::size_t>(n);
+            }
+        }
+    }
+    void finish() {   // what waits is sent
+        if (!thread_.joinable()) return;
+        { const std::lock_guard hold(lock_); waiting_.push_back(nullptr); }
+        more_.notify_one();
+        thread_.join();
+    }
+    void start(std::vector<std::string> words) {
+        int both[2];
+        if (said_ < 0) said_ = memfd_create("ffmpeg", MFD_CLOEXEC);
+        if (said_ < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, both)) throw std::runtime_error("the film could not be begun");
+        std::vector<char*> list;
+        for (auto& w : words) list.push_back(w.data());
+        list.push_back(nullptr);
+        posix_spawn_file_actions_t streams;
+        posix_spawn_file_actions_init(&streams);
+        posix_spawn_file_actions_adddup2(&streams, both[1], 0);
+        posix_spawn_file_actions_adddup2(&streams, said_, 2);
+        const int why = posix_spawnp(&process_, list[0], &streams, nullptr, list.data(), environ);
+        posix_spawn_file_actions_destroy(&streams);
+        ::close(both[1]);
+        to_ = both[0];
+        if (why) { process_ = 0; throw std::runtime_error(why == ENOENT ? "ffmpeg is not installed: it makes the films" : "ffmpeg cannot be started"); }
+    }
+    bool end() {   // nothing more comes: true when all went well
+        if (to_ >= 0) ::close(std::exchange(to_, -1));
+        int state = 0;
+        while (process_ > 0 && waitpid(process_, &state, 0) < 0 && errno == EINTR) {}
+        process_ = 0;
+        return WIFEXITED(state) && !WEXITSTATUS(state);
+    }
+    [[noreturn]] void fail(const std::string& what) {
+        finish();
+        end();
+        char text[400];
+        const auto size = pread(said_, text, sizeof text, std::max<off_t>(0, lseek(said_, 0, SEEK_END) - static_cast<off_t>(sizeof text)));   // its last words
+        throw std::runtime_error(what + ": " + std::string(text, static_cast<std::size_t>(std::max<ssize_t>(size, 0))));
+    }
+    std::size_t bytes_;
+    std::shared_ptr<Picture> picture_;
+    std::mutex lock_;
+    std::condition_variable more_, less_;
+    std::deque<std::shared_ptr<Picture>> waiting_;   // a second at most; an empty one is the end
+    bool broken_ = false;
+    std::thread thread_;
+    int to_ = -1, said_ = -1;
+    pid_t process_ = 0;
+};
+#endif
 
 }  // namespace
 
@@ -271,9 +422,13 @@ bool Recorder::ended() {
 }
 
 void Recorder::encode() {
+#ifdef _WIN32
     SetThreadDescription(GetCurrentThread(), L"film");
+#else
+    pthread_setname_np(pthread_self(), "film");
+#endif
     try {
-        const Media media;
+        [[maybe_unused]] const Media media;
         write();
     } catch (const std::exception& e) {
         std::error_code none;
@@ -299,7 +454,6 @@ void Recorder::write() {
         const std::lock_guard hold(lock_);
         ready_ = true;
     }
-    ComPtr<IMFMediaBuffer> picture;
     long long next = 0;   // the number of the picture that is written next
     for (;;) {
         Work w;
@@ -309,31 +463,27 @@ void Recorder::write() {
             w = work_.front();
             work_.pop_front();
         }
-        for (; picture && next < w.slot; ++next, ++repeated_) film->add(picture.Get(), next);   // the eye would have seen the last one until then too
+        for (; next && next < w.slot; ++next, ++repeated_) film->add(next);   // the eye would have seen the last one until then too
         if (!w.place) break;
-        const DWORD bytes = static_cast<DWORD>(width_ * height_ * 3 / 2);
-        BYTE* to = nullptr;
-        HRESULT hr = MFCreateMemoryBuffer(bytes, picture.ReleaseAndGetAddressOf());
-        if (SUCCEEDED(hr)) hr = picture->Lock(&to, nullptr, nullptr);
-        if (SUCCEEDED(hr)) {
-            film_colours(w.data, w.pitch, width_, height_, to, to + static_cast<std::size_t>(width_) * height_, width_);
-            picture->Unlock();
-            picture->SetCurrentLength(bytes);
-        }
+        auto* to = film->next();
+        film_colours(w.data, w.pitch, width_, height_, to, to + static_cast<std::size_t>(width_) * height_, width_);
+        film->filled();
         {
             const std::lock_guard hold(lock_);
             w.place->state = Place::Read;
         }
-        check(hr, "no memory for the film");
-        film->add(picture.Get(), next++);
+        film->add(next++);
     }
     if (!next) throw std::runtime_error("no picture came");
     written_ = static_cast<int>(next);
-    check(film->writer->Finalize(), "the film could not be closed");
+    film->close();
     film.reset();
+#ifdef _WIN32
     index_first(file_);
+#endif
 }
 
+#ifdef _WIN32
 std::vector<std::uint8_t> dropped_file(const std::filesystem::path& file) {
     auto path = std::filesystem::absolute(file).make_preferred().wstring();
     path.push_back(L'\0');   // the end of the list; the end of the name is behind it already
@@ -368,5 +518,26 @@ bool copy_file_to_clipboard(void* window, const std::filesystem::path& file) {
     CloseClipboard();
     return there;
 }
+#else
+std::vector<std::uint8_t> dropped_file(const std::filesystem::path& file) {
+    auto out = address_of(file);
+    out += "\r\n";
+    return {out.begin(), out.end()};
+}
+
+bool copy_file_to_clipboard(void*, const std::filesystem::path& file) {   // SDL knows the window
+    static std::string list, copied;   // the other programs come and ask for them later; the second is what the file manager of GNOME reads
+    static const char* kinds[] = {"text/uri-list", "x-special/gnome-copied-files"};
+    const auto bytes = dropped_file(file);
+    list.assign(bytes.begin(), bytes.end());
+    copied = "copy\n" + list.substr(0, list.size() - 2);
+    const auto give = [](void*, const char* kind, std::size_t* size) -> const void* {
+        const auto& text = kind && !std::strcmp(kind, kinds[1]) ? copied : list;
+        *size = text.size();
+        return text.data();
+    };
+    return SDL_SetClipboardData(give, nullptr, nullptr, kinds, 2);
+}
+#endif
 
 }  // namespace catalog

@@ -5,8 +5,6 @@
 #include "recorder.hpp"
 #include "ui_parts.hpp"
 
-#include <shellapi.h>
-
 #include <cmath>
 #include <ctime>
 #include <fstream>
@@ -128,7 +126,9 @@ void App::film_part(ImVec2& at, ImVec2& size) const {   // of the view: what the
 ImVec2 App::film_size(ImVec2 size) const { return filming() ? ImVec2{static_cast<float>(Recorder::kWidth), static_cast<float>(Recorder::kHeight)} : size; }
 
 void App::film_picture() {
-    if (filming()) film_->picture(renderer_.drawn(), seconds_of(frame_at_));
+    if (!filming()) return;
+    film_->picture(renderer_.drawn(), seconds_of(frame_at_));
+    film_since_ = seconds_of(std::chrono::steady_clock::now());   // the processor may need a second for one picture: that is not the window being away
 }
 
 void App::film_switch() {

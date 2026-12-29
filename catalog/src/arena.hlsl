@@ -208,7 +208,7 @@ Torn PSFigure(Body i) {
     float2 across = ddx(i.uv) * .5, down = ddy(i.uv) * .5;
     float whole = tint.a * (1 + max(0, colour_map.CalculateLevelOfDetail(smooth_repeat, i.uv) - 1) * .22);
     o.seen = cutoff > 0 ? 0 : 15;
-    [unroll] for (uint k = 0; k < 4; ++k) if (cutoff > 0 && colour_map.SampleGrad(smooth_repeat, EvaluateAttributeAtSample(i.uv, k), across, down).a * whole > cutoff) o.seen |= 1u << k;
+    [unroll] for (uint k = 0; k < 4; ++k) if (cutoff > 0 && colour_map.SampleGrad(smooth_repeat, AT_SAMPLE(i.uv, k), across, down).a * whole > cutoff) o.seen |= 1u << k;
     if (!o.seen) discard;
     float4 seen = colour_map.Sample(smooth_repeat, i.uv) * tint;
     float3 flat_ = normalize(i.normal), v = normalize(eye - i.place);

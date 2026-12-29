@@ -207,6 +207,7 @@ void App::keep_picture() {
 // ---- the whole screen: the window without its frame, over all of the monitor it is on. poll() does it, never a picture that is being drawn.
 void App::full_screen(bool on) { full_ = on; wake(); }
 
+#ifdef _WIN32   // else: window_linux.cpp
 void App::fit_screen() {
     if (!window_ || full_ == covers_) return;
     covers_ = full_;
@@ -225,6 +226,7 @@ void App::fit_screen() {
         SetWindowPos(window_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
 }
+#endif
 
 // ---- drawing
 

@@ -2,14 +2,17 @@
 #include "recorder.hpp"
 #include "vfx.hpp"
 #include "fall.hpp"
+#include "hidden_run.hpp"
 #include "follow.hpp"
 #include "ui_draw.hpp"
 #include "ui_parts.hpp"
 
-#include <imgui_impl_win32.h>
 #include <imgui_internal.h>
-
+#ifdef _WIN32
+#include <imgui_impl_win32.h>
 #include <dwmapi.h>
+#endif
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -18,7 +21,9 @@
 #include <fstream>
 #include <stdexcept>
 
+#ifdef _WIN32
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+#endif
 
 namespace catalog {
 
@@ -26,19 +31,13 @@ constexpr double kFresh = 8;         // seconds a step that was just passed is p
 constexpr double kRoom = 4;          // milliseconds: what small pictures that were read may take of one picture of the interface
 namespace {
 
-std::wstring own_path() {
-    std::wstring path(32768, L'\0');
-    path.resize(GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size())));
-    return path;
-}
-
 std::filesystem::file_time_type stamp(const std::filesystem::path& file) {
     std::error_code none;
     const auto time = std::filesystem::last_write_time(file, none);
     return none ? std::filesystem::file_time_type{} : time;
 }
 
-constexpr const char *kTabs[] = {"model", "process", "screenshots", "render"}, *kModes[] = {"textured", "clay", "wire", "uv", "render", "cinematic"};
+constexpr const char *kTabs[] = {"model", "process", "screenshots", "render"};
 
 }  // namespace
 
@@ -51,13 +50,12 @@ App::App(std::filesystem::path root, HWND window, float scale)
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
     io.ConfigInputTextCursorBlink = false;   // a blinking caret would keep the program drawing
-    std::error_code none;
-    if (std::filesystem::exists("C:/Windows/Fonts/segoeui.ttf", none)) {
-        io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeui.ttf");
-        if (std::filesystem::exists("C:/Windows/Fonts/seguisb.ttf", none)) io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/seguisb.ttf");
+    if (const auto fonts = system_fonts(); !fonts.plain.empty()) {
+        io.Fonts->AddFontFromFileTTF(fonts.plain.string().c_str());
+        if (!fonts.strong.empty()) io.Fonts->AddFontFromFileTTF(fonts.strong.string().c_str());
     }
     set_scale(scale);
-    if (window_) ImGui_ImplWin32_Init(window_);
+    if (window_) open_window();
     ui_draw_ = std::make_unique<UiDraw>(*renderer_.device());
     loads_ = std::make_unique<Worker>(wake_event_, "loads");
     pictures_ = std::make_unique<Worker>(wake_event_, "pictures");
@@ -78,7 +76,7 @@ App::~App() {
     pictures_.reset();
     notes_.reset();
     ui_draw_.reset();
-    if (window_) ImGui_ImplWin32_Shutdown();
+    if (window_) close_window();
     ImGui::DestroyContext();
     CloseHandle(wake_event_);
 }
@@ -288,7 +286,9 @@ void App::keep() const {
     std::ofstream(kept_) << all.dump(1);
 }
 
+#ifdef _WIN32   // else: window_linux.cpp
 Stand App::stand() const { return stand_of(window_, covers_ ? &framed_ : nullptr); }
+#endif
 
 // ---- the live assembly: the part that is being worked on
 
@@ -714,7 +714,7 @@ void App::make_look(const Look& look) {
     if (!helpers_ || maker_.running()) return;   // when it has done with the one before it, bring() asks again
     making_ = look.key();
     making_file_ = look.glb;
-    if (!maker_.start(L"python \"" + (root_ / "Pipeline/panel/piece_look.py").wstring() + L"\" \"" + wide(object_counts(alone_).folder).wstring() + L"\" " + wide(look.name).wstring(), root_,
+    if (!maker_.start(kPython + std::wstring(L" \"") + (root_ / "Pipeline/panel/piece_look.py").wstring() + L"\" \"" + wide(object_counts(alone_).folder).wstring() + L"\" " + wide(look.name).wstring(), root_,
                       cache_ / "piece.log")) failed_.insert(making_);
 }
 
@@ -1031,6 +1031,7 @@ DWORD App::next_deadline() const {
 void App::poll() {
     const Tempo::In part(tempo_, Tempo::Helpers);
     fit_screen();
+    ResetEvent(wake_event_);   // before what it told of is looked at
     {
         const Tempo::In loads(tempo_, Tempo::Loads);
         if (loads_->run_finished() | pictures_->run_finished(kRoom)) wake();
@@ -1117,7 +1118,7 @@ void App::look_for_pictures() {
             tile_glb_ = one.name;
             tile_path_ = one.file.string();
             listing_ = false;
-            if (!lister_.start(L"\"" + own_path() + L"\" --root \"" + root_.wstring() + L"\" --screenshot \"" + one.file.wstring() + (index_file.empty() ? L"" : L"\" --list \"" + index_file.wstring()) + L"\" --model " + one.what, root_, cache_ / "tile.log")) failed_.insert(one.name);
+            if (!lister_.start(L"\"" + own_path().wstring() + L"\" --root \"" + root_.wstring() + L"\" --screenshot \"" + one.file.wstring() + (index_file.empty() ? L"" : L"\" --list \"" + index_file.wstring()) + L"\" --model " + one.what, root_, cache_ / "tile.log")) failed_.insert(one.name);
         };
     });
 }
@@ -1150,7 +1151,7 @@ void App::run_helpers() {
         if (refresh_at_ && now >= refresh_at_) {
             refresh_at_ = 0;
             if (std::error_code none; !std::filesystem::exists(root_ / "Pipeline/panel/portal.py", none)) listing_ = false;   // creatures that came in packages alone: their entries came with them
-            else if (listing_ = lister_.start(L"python \"" + (root_ / "Pipeline/panel/portal.py").wstring() + L"\" --index", root_, cache_ / "catalog.log"); !listing_) status_ = "Python was not found: the list is the one of the last run.";
+            else if (listing_ = lister_.start(kPython + std::wstring(L" \"") + (root_ / "Pipeline/panel/portal.py").wstring() + L"\" --index", root_, cache_ / "catalog.log"); !listing_) status_ = "Python was not found: the list is the one of the last run.";
         } else if (pictures_due_) look_for_pictures();   // also while files are written for hours and a new list is always due
     }
     if (const auto code = composer_.finished()) scene_kept(*code);
@@ -1179,7 +1180,7 @@ void App::run_helpers() {
                     photographing_ = p.path;
                     own_photo_ = {e.id, "", "the final picture of " + p.name, {}, 0, static_cast<double>(std::time(nullptr)), false, {}};
                     look_at_ = 0;
-                    if (!photographer_.start(L"python \"" + (root_ / "Pipeline/panel/portal.py").wstring() + L"\" --photograph \"" + wide(e.id).wstring() + L"\" \"" + wide(p.path).stem().wstring() + L"\"",
+                    if (!photographer_.start(kPython + std::wstring(L" \"") + (root_ / "Pipeline/panel/portal.py").wstring() + L"\" --photograph \"" + wide(e.id).wstring() + L"\" \"" + wide(p.path).stem().wstring() + L"\"",
                                              root_, cache_ / "photograph.log")) { failed_.insert(p.path); photographing_.clear(); }
                     wake();
                 }
@@ -1207,7 +1208,7 @@ void App::run_helpers() {
             building_key_ = model->key;
             own_build_ = {entry->id, "", entry->scenery ? "the scene " + model->name + " is being rebuilt" : "the preview of " + model->name + " is being built", {}, 0, clock, false, model->piece};
             look_at_ = 0;
-            if (!builder_.start(L"python \"" + (root_ / "Pipeline/panel/portal.py").wstring() + L"\" --build \"" + wide(entry->id + '/' + model->piece).wstring() + L"\"",
+            if (!builder_.start(kPython + std::wstring(L" \"") + (root_ / "Pipeline/panel/portal.py").wstring() + L"\" --build \"" + wide(entry->id + '/' + model->piece).wstring() + L"\"",
                                 root_, cache_ / "build.log")) failed_.insert(model->key);
             wake();
         }
@@ -1278,7 +1279,7 @@ void App::draw_frame(gpu::View* target, int width, int height, float seconds) {
         sounds_.hush();
     }
     auto& io = ImGui::GetIO();
-    if (window_) ImGui_ImplWin32_NewFrame();
+    if (window_) window_frame();
     else { io.DisplaySize = {static_cast<float>(width), static_cast<float>(height)}; io.DeltaTime = 1 / 60.f; }
     ImGui::NewFrame();
     feel_hand();
@@ -1320,7 +1321,37 @@ Picture picture_of(App& app, int width, int height, int soon) {
     return r.read_back(screen);
 }
 
+Pace pace_of(int hertz) {
+    const int screens = std::max(1, (hertz + kFps - 1) / kFps);
+    if (screens > 4 || hertz * 10 < screens * kFps * 9) return {};   // Present holds a picture for four refreshes at most
+    return {screens, static_cast<double>(screens) / hertz, true};
+}
+
+std::optional<Stand> kept_stand(const std::filesystem::path& file) {
+    try {
+        std::ifstream in(file);
+        const auto kept = nlohmann::json::parse(in).at("window");
+        const auto at = kept.at("frame").get<std::array<LONG, 4>>();
+        const Stand out{{at[0], at[1], at[2], at[3]}, kept.value("maximised", false)};
+        const RECT title{at[0], at[1], at[2], std::min(at[1] + 32, at[3])};   // what it is dragged by has to be on a screen
+        if (title.right <= title.left || title.bottom <= title.top || !on_a_screen(title)) return {};
+        return out;
+    } catch (const nlohmann::json::exception&) { return {}; }
+}
+
+void stand_at(Camera& c, const std::vector<float>& eye) {
+    c.yaw = eye.at(0) * 3.14159265f / 180;
+    c.pitch = eye.at(1) * 3.14159265f / 180;
+    c.zoom = eye.at(2);
+    if (eye.size() == 6) c.target = {c.target.x + eye[3], c.target.y + eye[4], c.target.z + eye[5]};
+}
+
+#ifdef _WIN32   // else: window_linux.cpp
 // ---- the window
+
+void App::open_window() { ImGui_ImplWin32_Init(window_); }
+void App::close_window() { ImGui_ImplWin32_Shutdown(); }
+void App::window_frame() { ImGui_ImplWin32_NewFrame(); }
 
 namespace {
 
@@ -1406,28 +1437,9 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
     return DefWindowProcW(window, message, w, l);
 }
 
-double cpu_seconds() {
-    FILETIME made, ended, kernel, user;
-    GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user);
-    const auto value = [](const FILETIME& t) { return (static_cast<double>(t.dwHighDateTime) * 4294967296. + t.dwLowDateTime) / 1e7; };
-    return value(kernel) + value(user);
-}
-
-double age_seconds() {   // since the process was made
-    FILETIME made, ended, kernel, user, now;
-    GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user);
-    GetSystemTimePreciseAsFileTime(&now);
-    const auto value = [](const FILETIME& t) { return static_cast<double>(std::uint64_t{t.dwHighDateTime} << 32 | t.dwLowDateTime) / 1e7; };
-    return value(now) - value(made);
-}
-
 }  // namespace
 
-Pace pace_of(int hertz) {
-    const int screens = std::max(1, (hertz + kFps - 1) / kFps);
-    if (screens > 4 || hertz * 10 < screens * kFps * 9) return {};   // Present holds a picture for four refreshes at most
-    return {screens, static_cast<double>(screens) / hertz, true};
-}
+void show_error(const char* title, const char* text) { MessageBoxW(nullptr, wide(text).c_str(), wide(title).c_str(), MB_ICONERROR); }
 
 namespace {
 
@@ -1460,24 +1472,7 @@ Stand stand_of(HWND window, const WINDOWPLACEMENT* framed) {
     return out;
 }
 
-std::optional<Stand> kept_stand(const std::filesystem::path& file) {
-    try {
-        std::ifstream in(file);
-        const auto kept = nlohmann::json::parse(in).at("window");
-        const auto at = kept.at("frame").get<std::array<LONG, 4>>();
-        const Stand out{{at[0], at[1], at[2], at[3]}, kept.value("maximised", false)};
-        const RECT title{at[0], at[1], at[2], std::min(at[1] + 32, at[3])};   // what it is dragged by has to be on a screen
-        if (IsRectEmpty(&title) || !MonitorFromRect(&title, MONITOR_DEFAULTTONULL)) return {};
-        return out;
-    } catch (const nlohmann::json::exception&) { return {}; }
-}
-
-void stand_at(Camera& c, const std::vector<float>& eye) {
-    c.yaw = eye.at(0) * 3.14159265f / 180;
-    c.pitch = eye.at(1) * 3.14159265f / 180;
-    c.zoom = eye.at(2);
-    if (eye.size() == 6) c.target = {c.target.x + eye[3], c.target.y + eye[4], c.target.z + eye[5]};
-}
+bool on_a_screen(const RECT& at) { return MonitorFromRect(&at, MONITOR_DEFAULTTONULL) != nullptr; }
 
 int run_window(const std::filesystem::path& root, const std::string& wanted, double hidden_seconds, const std::filesystem::path& report, std::optional<Tab> tab, const std::string& moves, bool tour, const std::string& crash_test, std::optional<Mode> looks, std::pair<int, int> wanted_size, const std::string& wanted_clip, const std::vector<float>& eye, const Filming& film, bool controlled) {
     const bool hidden = hidden_seconds > 0;   // the same program with a window that is never shown, to measure it
@@ -1574,56 +1569,9 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
     const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);   // ordinary waits are 16 ms coarse
     const auto since = [&](LONGLONG from) { QueryPerformanceCounter(&t); return static_cast<double>(t.QuadPart - from) / shell.frequency; };
 
-    int phase = 0;
-    bool unseen = false, unseen_run = false;
-    std::vector<const char*> names{"playing", "idle", "minimised"};   // hidden runs: as long with the clip playing, idle and minimised
-    if (tour) names.insert(names.end(), {"sign", "list", "models", "steps"});   // and with a sign that turns; then also the list read again, another model, the pictures of another step, every two seconds
-    const bool films = hidden && !film.file.empty();
-    if (films) {
-        names = {"playing", "filming"};
-        hidden_seconds = std::max(hidden_seconds, (film.seconds + 1) * 2);
-        if (film.upscale >= 0) app.set_upscale(film.upscale);
-    }
-    float yaw = 0;   // where the camera of a film begins
-    nlohmann::json phases = nlohmann::json::array();
-    std::vector<std::pair<std::string, int>> stops;   // of the last two: what is opened, and the step
-    std::size_t stop = 0;
-    double stop_at = 0;
-    const auto begin_phase = [&](const std::string& kind) {
-        app.playing = kind != "idle" && kind != "sign" && kind != "list";
-        unseen_run = kind == "minimised";
-        if (tour && phase < 3) app.pretend({});
-        if (films && kind == "playing") yaw = app.view().camera.yaw;
-        if (kind == "filming") {
-            app.start_film(film.file, film.seconds);
-            if (!app.film_busy()) throw std::runtime_error("only a model in the cinematic light is filmed (--mode cinematic): " + app.open_id() + " is in " + kModes[static_cast<int>(app.view().mode)] + (app.renderer().model() ? "" : ", without a model") + (app.in_process() ? ", its steps are shown" : "") + (app.in_area() ? "" : ", in another area"));
-        }
-        if (kind == "sign") app.pretend({{app.open_id(), "", "a sign that is measured", {}, 0, static_cast<double>(std::time(nullptr)), false, {}}});
-        stops.clear();
-        stop = 0;
-        stop_at = 0;
-        for (const auto& e : app.library().entries)
-            for (const auto& m : e.models) {
-                const auto id = m.piece.empty() ? e.id : e.id + '/' + m.piece;
-                if (kind == "models" && !m.glb.empty() && m.variant.empty()) stops.emplace_back(id, -1);
-                if (kind != "steps" || !m.variant.empty() || e.scenery) continue;
-                for (std::size_t i = 0; i < m.steps.size(); ++i) if (m.steps[i].pictures.size() > 1) stops.emplace_back(id, static_cast<int>(i));
-            }
-        app.tempo().begin();
-    };
-    const auto go_on = [&](double now) {   // what a phase does every two seconds
-        const std::string kind = names[phase];
-        if (now < stop_at || (kind != "list" && stops.empty())) return;
-        stop_at = now + 2;
-        if (kind == "list") return app.read_index(true);
-        const auto& [id, step] = stops[stop++ * 7 % stops.size()];   // not all of one creature
-        if (app.open_id() != id) app.open(id);
-        app.show_tab(step < 0 ? Tab::Model : Tab::Process);
-        if (step >= 0) app.show_step(step);
-    };
-    double cpu = 0, phase_start = 0, model_ready = 0, measured_from = 0;
-    LONGLONG born = 0;   // the phases start when the model is on screen and the helper programs are done
-    std::uint64_t phase_frames = 0;
+    std::optional<HiddenRun> run;
+    if (hidden) run.emplace(app, hidden_seconds, tour, wanted_clip, eye, film);
+    bool unseen = false;
     ULONGLONG seen_checked = 0;
     for (;;) {
         if (const auto on = MonitorFromWindow(shell.window, MONITOR_DEFAULTTONEAREST); on != paced) {
@@ -1637,47 +1585,15 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
             pace = pace_of(hertz);
             shell.screens = pace.screens;
         }
-        if (hidden && !born) {
-            if (!model_ready && app.settled() && (!app.wants_frame() || app.animating())) model_ready = age_seconds();
-            if (model_ready && app.settled() && !app.helping()) {
-                QueryPerformanceCounter(&t);
-                born = t.QuadPart;
-                measured_from = age_seconds();
-                cpu = cpu_seconds();
-                phase_frames = shell.frames;
-                if (!wanted_clip.empty()) {
-                    const auto* m = app.renderer().model();
-                    const int count = m ? static_cast<int>(m->clips.size()) : 0;
-                    int clip = 0;
-                    while (clip < count && m->clips[clip].name != wanted_clip) ++clip;
-                    if (clip == count) throw std::runtime_error("no clip called " + wanted_clip);
-                    app.view().clip = clip;
-                    app.view().time = 0;
-                }
-                if (!eye.empty()) stand_at(app.view().camera, eye);
-                begin_phase(names[0]);
-            }
-        } else if (hidden) {
-            const double now = since(born);
-            if (now >= hidden_seconds / names.size() * (phase + 1)) {
-                phases.push_back({{"phase", names[phase]}, {"seconds", now - phase_start}, {"frames", shell.frames - phase_frames},
-                                  {"cpu_percent_of_one_core", (cpu_seconds() - cpu) / (now - phase_start) * 100}, {"video_memory_bytes", app.renderer().video_memory()}, {"card_ms_per_picture", app.renderer().frame_ms()},
-                                  {"cloth_step_ms", app.renderer().cloth() ? app.renderer().cloth()->step_ms() : 0}, {"cloth_dress_ms", app.renderer().cloth() ? app.renderer().cloth()->dress_ms() : 0}, {"thread", app.tempo().report()}});
-                if (const auto* e = app.effect()) phases.back()["effect"] = {{"pictures", e->pictures()}, {"time", e->time()}, {"card_ms", e->card_ms()}};
-                if (++phase == static_cast<int>(names.size())) break;
-                begin_phase(names[phase]);
-                unseen = unseen_run;
-                cpu = cpu_seconds(); phase_start = now; phase_frames = shell.frames;
-            }
-            if (phase > 3) go_on(now);
+        if (hidden) {
+            if (!run->turn(shell.frames)) break;
+            unseen = run->unseen();
         } else if ((app.animating() || app.turning() || app.signs()) && GetTickCount64() - seen_checked > 250) {
             unseen = out_of_sight(shell.window);
             seen_checked = GetTickCount64();
         } else if (!app.animating() && !app.turning() && !app.signs()) {
             unseen = IsIconic(shell.window);
         }
-        if (hidden && born && !phase && app.in_render()) { app.lens().turn(.01f, 0); app.wake(); }   // what moves there is the camera
-        if (films && born) { app.view().camera.yaw = std::remainder(yaw + static_cast<float>(since(born)) * .5f, 6.2831853f); app.wake(); }   // half a turn in six seconds
         const bool draw = !unseen && (app.wants_frame() || app.animating() || app.signs());
         if (unseen) app.sounds().hush();   // nothing is heard of what nobody sees
         DWORD wait = app.next_deadline();
@@ -1711,16 +1627,12 @@ int run_window(const std::filesystem::path& root, const std::string& wanted, dou
         app.tempo().turned(drew, !unseen && (app.animating() || app.signs()));
     }
     CloseHandle(timer);
-    if (films) {
-        app.end_film();
-        for (int i = 0; i < 1000 && app.film_busy(); ++i) { Sleep(5); app.poll(); shell.frame(); }
-        const auto& f = app.film_told();
-        if (f.file.empty() || !f.error.empty()) throw std::runtime_error("no film: " + (app.film_busy() ? "it does not come to its end" : f.error));
-        phases.push_back({{"phase", "film"}, {"seconds", f.seconds}, {"pictures", f.pictures}, {"repeated", f.repeated}, {"encoded_by_card", f.by_card}, {"bytes", std::filesystem::file_size(f.file)}});
-    }
+    run->end_film([&] { shell.frame(); });
     std::ofstream(report) << nlohmann::json{{"screen_hz", hertz}, {"window", {shell.width, shell.height}}, {"card", card_name}, {"api", card_api}, {"process", GetCurrentProcessId()},
-                                           {"model_on_screen_s", model_ready}, {"phases_from_s", measured_from}, {"phases", phases}}.dump(1);
+                                           {"model_on_screen_s", run->model_ready}, {"phases_from_s", run->measured_from}, {"phases", run->phases}}.dump(1);
     return 0;
 }
+
+#endif
 
 }  // namespace catalog
