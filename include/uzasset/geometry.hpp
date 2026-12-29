@@ -78,6 +78,7 @@ struct SimplifyOptions {
     std::uint32_t uv_texture_px{0};
     double uv_density_floor_px_cm{1.0};  // > 0
     double uv_area_epsilon{1e-12};       // > 0, UV units squared
+    std::uint32_t threads{0};         // 0 = steps that do not depend on each other overlap; else one after another
 };
 
 inline constexpr std::uint32_t kNoSourceTriangle = 0xffffffffu;
@@ -125,9 +126,12 @@ struct SurfaceDistance {
     double p95_m{};         // over both directions' samples
 };
 
+inline constexpr std::uint64_t kSampleSeed = 0x5eed5eedu;
+
 // Throws std::invalid_argument when a mesh has no positive-area triangle or samples_per_side is 0.
+// threads: 0 = std::thread::hardware_concurrency(); the result does not depend on it.
 SurfaceDistance surface_distance(const IndexedMesh& a, const IndexedMesh& b, std::size_t samples_per_side = 20000,
-                                 std::uint64_t seed = 0x5eed5eedu);
+                                 std::uint64_t seed = kSampleSeed, std::uint32_t threads = 0);
 
 // For every point the distance to the nearest point of the surface. Throws std::invalid_argument for a surface without a
 // positive-area triangle and for a nonfinite point.

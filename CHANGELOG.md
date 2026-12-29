@@ -85,6 +85,8 @@ UzToolbox was developed inside the Assets3D repository until 2026-12-23; the com
 
 ### Changed
 
+- `geometry.remesh` counts edges in a flat hash map and measures distance, silhouette and validity on their own threads,
+  with the same bytes in the output.
 - **Production writer:** `count` runs `Pipeline/qa/construction_counts.py` with `--python` in place of a Blender script, and `accept --panel` takes
   `--context-evidence` at the slice checkpoint, both as `run.py` does since 2026-12-26.
 - The toolbox is headless by default: only the `workbench` command and an interactive `preview` open a window.

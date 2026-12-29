@@ -8,10 +8,12 @@
 #include "uzasset/gltf_import.hpp"
 #include "uzasset/gltf_write.hpp"
 #include "uzasset/layers.hpp"
+#include "uzasset/parallel.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <future>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -491,9 +493,18 @@ Result geometry_remesh(const Json& p, const fs::path& input, const fs::path& out
     silhouette.keep_masks = true;
 
     const MeshSource source = load_mesh_source(input);
-    const ValidationReport source_check = validate(source.mesh);
+    auto source_ready = beside(o.threads, [&] { return validate(source.mesh); });
     VoxelRemeshResult r = voxel_remesh(source.mesh, o);
+    const ValidationReport source_check = source_ready.get();
     const bool empty = r.mesh.triangles.empty();
+    // Distances and silhouette read this copy while the materials change in r.mesh.
+    const IndexedMesh measured = r.mesh;
+    std::future<SurfaceDistance> distance_ready;
+    std::future<SilhouetteReport> silhouette_ready;
+    if (!empty) {
+        distance_ready = beside(o.threads, [&] { return surface_distance(source.mesh, measured, samples, kSampleSeed, o.threads); });
+        silhouette_ready = beside(o.threads, [&] { return silhouette_difference(source.mesh, measured, silhouette); });
+    }
     LayerLabels carried;
     if (!empty && carry_materials) {
         carried = transfer_layer_labels(source.mesh, source.mesh.material_domain, r.mesh);
@@ -503,8 +514,8 @@ Result geometry_remesh(const Json& p, const fs::path& input, const fs::path& out
     std::optional<SurfaceDistance> distance;
     std::optional<SilhouetteReport> sil;
     if (!empty) {
-        distance = surface_distance(source.mesh, r.mesh, samples);
-        sil = silhouette_difference(source.mesh, r.mesh, silhouette);
+        distance = distance_ready.get();
+        sil = silhouette_ready.get();
     }
     create_output_dir(out, "geometry.remesh");
     std::vector<fs::path> outputs;
