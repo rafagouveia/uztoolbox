@@ -6,7 +6,11 @@
 #include <exception>
 #include <vector>
 
+#ifdef _WIN32
 #define UZRIG_API extern "C" __declspec(dllexport)
+#else
+#define UZRIG_API extern "C" __attribute__((visibility("default")))
+#endif
 
 using uzasset::rig::LimbContacts;
 using uzasset::rig::LimbContactsMesh;

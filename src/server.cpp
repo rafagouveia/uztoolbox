@@ -57,7 +57,12 @@ void run_http_server(JobService& service, std::uint16_t port, const std::string&
     httplib::Server server;
     server.set_socket_options([](socket_t socket) {
         const int enabled = 1;
-        if (::setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+#ifdef _WIN32
+        constexpr int exclusive = SO_EXCLUSIVEADDRUSE;
+#else
+        constexpr int exclusive = SO_REUSEADDR;  // Linux refuses a second listener with it; SO_REUSEPORT would allow one
+#endif
+        if (::setsockopt(socket, SOL_SOCKET, exclusive,
                          reinterpret_cast<const char*>(&enabled), sizeof(enabled)) != 0)
             throw std::runtime_error("Cannot configure exclusive HTTP socket");
     });

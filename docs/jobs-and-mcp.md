@@ -58,7 +58,9 @@ application API, not a browser UI or a remotely exposed service.
   returns 409 `source_tree_changed`. An operation with that capability but no
   enumerator is still refused with 422 `unsupported_source_tree`.
 - Two same-executable workers use Windows Job Objects with kill-on-close and
-  512 MiB per-process memory limits. Timeout is 1..300000 ms including queue wait
+  512 MiB per-process memory limits. On Linux each worker is a process group that
+  ends with the service, and the limit is on the data it allocates (`RLIMIT_DATA`).
+  Timeout is 1..300000 ms including queue wait
   after acceptance. Shutdown/crash does not silently rerun interrupted jobs.
 - Repeating an identical normalized request/key returns the same receipt; changed
   requests with the same key return 409. Store has an exclusive writer lease and
@@ -77,7 +79,8 @@ The service publishes its contract at `GET /v1/contracts` and MCP `contracts_get
 changes only within a version).
 - **Requests:** `expected_revision` is `pinned` (default: the job runs on its snapshot whatever happens to the live
   files) or `current`: before publication every live source and every file of its recorded tree is opened with
-  read-only sharing, re-hashed and held until the succeeded receipt commits; a difference fails with
+  read-only sharing, re-hashed and held until the succeeded receipt commits (on Linux by a read lease: a writer waits,
+  and a file replaced or deleted after its check is not noticed); a difference fails with
   `stale_revision`, a dependency missing at submission with `unpinnable_dependency`. An asset revision is a SHA-256;
   the receipt's `revision` is its own rewrite counter.
 - **Publication:** outputs folder (one rename), `report.json`, succeeded receipt. A failed receipt commit withdraws

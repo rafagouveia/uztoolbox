@@ -3,7 +3,7 @@ param([Parameter(Mandatory = $true)][string]$Exe, [Parameter(Mandatory = $true)]
 # written here: at frame 1 the bar has fallen to its side.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-Add-Type -AssemblyName System.Drawing
+. (Join-Path $PSScriptRoot 'png.ps1')
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 $work = Join-Path ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../out/test-work'))) ([Guid]::NewGuid().ToString('N'))
 $count = 0
@@ -13,8 +13,7 @@ function Report([string]$Out) { return Get-Content -LiteralPath (Join-Path $work
 function Text([string]$Name, [string]$Content) { $path = Join-Path $work $Name; [IO.File]::WriteAllText($path, $Content); return $path }
 function Hash([string]$Name) { return (Get-FileHash -LiteralPath (Join-Path $work $Name)).Hash }
 function Pixel([string]$Name, [int]$X, [int]$Y) {
-    $picture = [System.Drawing.Bitmap]::new((Join-Path $work $Name))
-    try { return $picture.GetPixel($X, $Y) } finally { $picture.Dispose() }
+    return (Read-Png (Join-Path $work $Name)).P["$X,$Y"]
 }
 # A source document: the JSON is given with (Block type numbers) where an array stands.
 $script:blocks = [IO.MemoryStream]::new()

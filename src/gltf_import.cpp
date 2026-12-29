@@ -1,6 +1,10 @@
 #include "uzasset/gltf_import.hpp"
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include "uzasset/posix.hpp"
+#endif
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
 #include <algorithm>
@@ -37,6 +41,7 @@ std::vector<unsigned char> read(const std::filesystem::path& p, std::uint64_t li
     return bytes;
 }
 std::string digest(const std::vector<unsigned char>& bytes) {
+#ifdef _WIN32
     BCRYPT_ALG_HANDLE alg{}; BCRYPT_HASH_HANDLE hash{};
     if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) fail("BCrypt SHA256 unavailable");
     struct Cleanup { BCRYPT_ALG_HANDLE a; BCRYPT_HASH_HANDLE& h; ~Cleanup() { if(h) BCryptDestroyHash(h); BCryptCloseAlgorithmProvider(a,0); } } cleanup{alg,hash};
@@ -47,6 +52,11 @@ std::string digest(const std::vector<unsigned char>& bytes) {
     std::string out; const char* hex = "0123456789abcdef";
     for(auto b:value) { out += hex[b >> 4]; out += hex[b & 15]; }
     return out;
+#else
+    posix::Sha256 hash;
+    hash.update(bytes.data(), bytes.size());
+    return hash.hex();
+#endif
 }
 std::string decode_uri(const std::string& uri) {
     auto digit=[](char c)->int { if(c>='0'&&c<='9')return c-'0'; if(c>='a'&&c<='f')return c-'a'+10; if(c>='A'&&c<='F')return c-'A'+10; return -1; };

@@ -19,6 +19,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #endif
 
 #include <chrono>
@@ -112,7 +116,10 @@ void test_file_text_round_trip(const fs::path& fixtures) {
     for (const auto& entry : fs::directory_iterator(fixtures)) {
         if (!entry.is_directory() || !fs::exists(entry.path() / "expected.json") || entry.path().filename() == "hand_edit")
             continue;
-        const std::string bytes = read(entry.path() / kLog);
+        std::string bytes = read(entry.path() / kLog);
+#ifndef _WIN32
+        std::erase(bytes, '\r');   // the fixtures were written on Windows; Python writes "\n" here
+#endif
         check(production_file_text(Ordered::parse(bytes)) == bytes,
               entry.path().filename().string() + ": native file text equals run.py's bytes");
         ++compared;
@@ -167,6 +174,38 @@ void test_one_writer_and_append(const fs::path& fixtures) {
           "a second rollback is refused");
 }
 
+// A handle on the ownership lease as the other writer (run.py, root side) opens it: shared or exclusive.
+struct HeldLease {
+#ifdef _WIN32
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    HeldLease(const fs::path& path, bool exclusive) {
+        handle = CreateFileW(path.c_str(), exclusive ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ, exclusive ? 0 : FILE_SHARE_READ,
+                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    HeldLease(const HeldLease&) = delete;
+    HeldLease& operator=(const HeldLease&) = delete;
+    ~HeldLease() {
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+    }
+    bool held() const { return handle != INVALID_HANDLE_VALUE; }
+#else
+    int fd = -1;
+    HeldLease(const fs::path& path, bool exclusive) {
+        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (fd >= 0 && ::flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
+            ::close(fd);
+            fd = -1;
+        }
+    }
+    HeldLease(const HeldLease&) = delete;
+    HeldLease& operator=(const HeldLease&) = delete;
+    ~HeldLease() {
+        if (fd >= 0) ::close(fd);
+    }
+    bool held() const { return fd >= 0; }
+#endif
+};
+
 void test_lock(const fs::path& fixtures) {
     Scratch s(fixtures / "sequence_review_checkpoint");
     backup(s.dir, kLog, "Backups/b", kFast);
@@ -182,6 +221,18 @@ void test_lock(const fs::path& fixtures) {
     fs::last_write_time(lock, fs::file_time_type::clock::now() - std::chrono::seconds(700));
     detail::append_events(s.dir, kLog, {note("after stale lock")}, kUtc, kFast);
     check(!fs::exists(lock) && read(s.log()) != before, "a lock older than 600 s is removed as run.py removes it");
+#ifndef _WIN32
+    {   // Windows refuses to remove an open file by itself
+        write(lock, "");
+        HeldLease paused(lock, true);   // another native runner, stopped while it holds its lock
+        fs::last_write_time(lock, fs::file_time_type::clock::now() - std::chrono::seconds(700));
+        const std::string held = read(s.log());
+        check(throws<WriterBlocked>([&] { detail::append_events(s.dir, kLog, {note("x")}, kUtc, kFast); }, "locked"),
+              "an old lock that a running command still holds refuses the append");
+        check(fs::exists(lock) && read(s.log()) == held, "the old held lock and the log are untouched");
+    }
+    fs::remove(lock);
+#endif
 }
 
 void test_refusals(const fs::path& fixtures) {
@@ -418,21 +469,14 @@ void test_cli_refusals(const fs::path& fixtures) {
     check(cli_run(init).first == 0 && fs::exists(t.log()), "the same init without the bad option creates the ledger");
 }
 
+void set_barrier(const fs::path& folder) {   // empty: no barrier
 #ifdef _WIN32
-// A handle on the ownership lease as the other writer (run.py, root side) opens it: shared or exclusive.
-struct HeldLease {
-    HANDLE handle = INVALID_HANDLE_VALUE;
-    HeldLease(const fs::path& path, bool exclusive) {
-        handle = CreateFileW(path.c_str(), exclusive ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ, exclusive ? 0 : FILE_SHARE_READ,
-                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    }
-    HeldLease(const HeldLease&) = delete;
-    HeldLease& operator=(const HeldLease&) = delete;
-    ~HeldLease() {
-        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
-    }
-    bool held() const { return handle != INVALID_HANDLE_VALUE; }
-};
+    SetEnvironmentVariableW(L"UZ_PRODUCTION_TEST_BARRIER", folder.empty() ? nullptr : folder.c_str());
+#else
+    if (folder.empty()) ::unsetenv("UZ_PRODUCTION_TEST_BARRIER");
+    else ::setenv("UZ_PRODUCTION_TEST_BARRIER", folder.c_str(), 1);
+#endif
+}
 
 // The ownership lease (root's interop protocol): ownership changes wait for every command in flight, no command starts
 // during an ownership change, ordinary commands run beside each other, a migration cannot slip between a command's
@@ -469,7 +513,7 @@ void test_lease(const fs::path& fixtures) {
     const fs::path barrier = s.dir / "barrier";
     fs::create_directories(barrier);
     const std::string record_before = read(writer_record_path(s.dir, kLog));
-    SetEnvironmentVariableW(L"UZ_PRODUCTION_TEST_BARRIER", barrier.c_str());
+    set_barrier(barrier);
     bool appended = false;
     std::thread command([&] {
         try {
@@ -480,7 +524,7 @@ void test_lease(const fs::path& fixtures) {
         }
     });
     for (int i = 0; i < 500 && !fs::exists(barrier / "entered"); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    SetEnvironmentVariableW(L"UZ_PRODUCTION_TEST_BARRIER", nullptr);
+    set_barrier({});
     check(fs::exists(barrier / "entered"), "the command reached its barrier holding its lease");
     check(throws<WriterBlocked>([&] { rollback(s.dir, kLog, "Backups/b", kFast); }, "shared lease held"),
           "a rollback cannot slip between a command's entry and its first side effect");
@@ -496,7 +540,9 @@ void test_lease(const fs::path& fixtures) {
         backup(a.dir, kLog, "Backups/b", kFast);
         migrate(a.dir, kLog, "Backups/b", kFast);
         const fs::path real = ownership_lease_path(a.dir, kLog);
-        check(CreateHardLinkW((a.dir / "lease-alias").c_str(), real.c_str(), nullptr) != 0, "a hard link to the lease is created");
+        std::error_code linked;
+        fs::create_hard_link(real, a.dir / "lease-alias", linked);
+        check(!linked, "a hard link to the lease is created");
         const std::string before = read(a.log());
         check(throws<WriterBlocked>([&] { detail::append_events(a.dir, kLog, {note("x")}, kUtc, kFast); }, "cannot be an alias"),
               "a hard-linked lease (an alias) refuses the command");
@@ -505,8 +551,13 @@ void test_lease(const fs::path& fixtures) {
         check(read(a.log()) != before, "with the alias removed the command runs");
         const fs::path family = a.dir / "Creatures/Undead";
         fs::rename(family / "Ghoul", family / "GhoulReal");
+#ifdef _WIN32
         const std::string cmd = "mklink /J \"" + (family / "Ghoul").string() + "\" \"" + (family / "GhoulReal").string() + "\" >NUL";
         check(std::system(cmd.c_str()) == 0, "a creature junction is created");
+#else
+        fs::create_directory_symlink(family / "GhoulReal", family / "Ghoul", linked);
+        check(!linked, "a creature link is created");
+#endif
         const std::string through = read(a.log());
         check(throws<WriterBlocked>([&] { detail::append_events(a.dir, kLog, {note("x")}, kUtc, kFast); }, "link or junction"),
               "a creature reached through a junction refuses the command");
@@ -526,7 +577,6 @@ void test_lease(const fs::path& fixtures) {
           "init refuses a surviving writer record without its log");
     check(!fs::exists(t.log()), "the refused init created no ledger");
 }
-#endif
 
 fs::path utf8_path(const std::string& text) { return fs::path(std::u8string(text.begin(), text.end())); }
 
@@ -597,9 +647,7 @@ int run_driver(const std::vector<std::string>& args) {
     test_owner_said();
     test_init_ownership(fixtures);
     test_cli_refusals(fixtures);
-#ifdef _WIN32
     test_lease(fixtures);
-#endif
     if (failures) {
         std::cerr << failures << " failure(s)\n";
         return 1;

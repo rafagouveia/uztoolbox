@@ -9,6 +9,7 @@ param([Parameter(Mandatory = $true)][string]$Exe)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'png.ps1')
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 $workRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../out/test-work'))
 $work = Join-Path $workRoot ([Guid]::NewGuid().ToString('N'))
@@ -216,9 +217,7 @@ function Write-UvTriangles([string]$Path) {
 
 # RGBA of one texel of a PNG, as '#rrggbbaa'.
 function Texel([string]$Path, [int]$X, [int]$Y) {
-    Add-Type -AssemblyName System.Drawing
-    $bitmap = [Drawing.Bitmap]::new($Path)
-    try { $c = $bitmap.GetPixel($X, $Y) } finally { $bitmap.Dispose() }
+    $c = (Read-Png $Path).P["$X,$Y"]
     if ($c.A -eq 0) { return '#00000000' }
     return ('#{0:x2}{1:x2}{2:x2}{3:x2}' -f $c.R, $c.G, $c.B, $c.A)
 }

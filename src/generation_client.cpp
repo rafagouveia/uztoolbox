@@ -2,14 +2,24 @@
 #include "uzasset/assembly.hpp" // sha256_hex
 
 #include <httplib.h>
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include "uzasset/posix.hpp"
+
+#include <fcntl.h>
+#include <semaphore.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <thread>
@@ -22,8 +32,9 @@ namespace {
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
+// Rounded up: a wait of the whole milliseconds left would end just before the deadline.
 std::chrono::milliseconds remaining(Clock::time_point deadline) {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+    return std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
 }
 
 std::string utf8(const fs::path& path) {
@@ -33,6 +44,7 @@ std::string utf8(const fs::path& path) {
 
 constexpr std::size_t kVerifyChunk = 64u << 10;
 
+#ifdef _WIN32
 // Incremental SHA-256 (Windows CNG), so verification can check the deadline and cancel between chunks.
 class StreamHash {
 public:
@@ -68,6 +80,16 @@ private:
     BCRYPT_ALG_HANDLE algorithm_ = nullptr;
     BCRYPT_HASH_HANDLE hash_ = nullptr;
 };
+#else
+class StreamHash {
+public:
+    void update(const char* data, std::size_t length) { hash_.update(data, length); }
+    std::string hex() { return hash_.hex(); }
+
+private:
+    posix::Sha256 hash_;
+};
+#endif
 
 // GLB 2.0 container checks on the first 20 bytes and the total byte count.
 void verify_glb_header(const std::string& head, std::uint64_t size) {
@@ -268,19 +290,26 @@ void write_file(const fs::path& path, const std::string& bytes) {
 // generation_pause_after_transfer holds 500 ms after the bytes arrived, generation_pause_before_commit holds 500 ms
 // before the folder is published and generation_hold_verification holds at a barrier after the first verified chunk, so generation_client_tests can prove rollback, deadline and publication order.
 bool test_fault(const wchar_t* step) {
+#ifdef _WIN32
     wchar_t value[40]{};
     const DWORD n = GetEnvironmentVariableW(L"UZASSET_TEST_FAULT", value, 40);
     return n > 0 && n < 40 && std::wstring(value, n) == step;
+#else
+    const char* value = std::getenv("UZASSET_TEST_FAULT");
+    return value && fs::path(value) == fs::path(step);
+#endif
 }
 
 void test_pause(const wchar_t* step) {
-    if (test_fault(step)) Sleep(500);
+    if (test_fault(step)) std::this_thread::sleep_for(std::chrono::milliseconds(500));
 }
 
 // Test hook: with UZASSET_TEST_FAULT=<step>, signals the named event Local\UzAssetGeneration-<pid>-reached and waits
 // (at most 10 s) for Local\UzAssetGeneration-<pid>-release, both created by the test, so it can act at that point.
+// On Linux they are the semaphores /UzAssetGeneration-<pid>-reached and -release.
 void test_barrier(const wchar_t* step) {
     if (!test_fault(step)) return;
+#ifdef _WIN32
     const std::wstring prefix = L"Local\\UzAssetGeneration-" + std::to_wstring(GetCurrentProcessId());
     HANDLE reached = OpenEventW(EVENT_MODIFY_STATE, FALSE, (prefix + L"-reached").c_str());
     HANDLE release = OpenEventW(SYNCHRONIZE, FALSE, (prefix + L"-release").c_str());
@@ -288,13 +317,32 @@ void test_barrier(const wchar_t* step) {
     if (release) WaitForSingleObject(release, 10000);
     if (reached) CloseHandle(reached);
     if (release) CloseHandle(release);
+#else
+    const std::string prefix = "/UzAssetGeneration-" + std::to_string(::getpid());
+    sem_t* reached = ::sem_open((prefix + "-reached").c_str(), 0);
+    sem_t* release = ::sem_open((prefix + "-release").c_str(), 0);
+    if (reached != SEM_FAILED) ::sem_post(reached);
+    if (release != SEM_FAILED) {
+        timespec until{};
+        ::clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 10;
+        while (::sem_timedwait(release, &until) != 0 && errno == EINTR) {}
+        ::sem_close(release);
+    }
+    if (reached != SEM_FAILED) ::sem_close(reached);
+#endif
 }
 
 // Renames a file or a folder without replacing: fails if `to` exists.
 void publish_no_overwrite(const fs::path& from, const fs::path& to) {
+#ifdef _WIN32
     if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH))
         throw GenerationError(GetLastError() == ERROR_ALREADY_EXISTS || GetLastError() == ERROR_FILE_EXISTS ? "target_exists" : "io_error",
                               "cannot publish " + utf8(to.filename()));
+#else
+    if (!posix::move_no_replace(from, to))
+        throw GenerationError(fs::exists(fs::symlink_status(to)) ? "target_exists" : "io_error", "cannot publish " + utf8(to.filename()));
+#endif
 }
 
 } // namespace
@@ -417,9 +465,15 @@ DownloadResult Client::download(const DownloadRequest& request, std::chrono::mil
     // The pair is staged in an owned hidden sibling folder and published by ONE folder rename without replacement, so
     // the chosen folder never shows a GLB without its provenance. A competing folder created meanwhile is kept.
     static std::atomic<unsigned> serial{0};
-    // Built with wide (native) path text: a leaf the ANSI code page cannot represent must not throw.
-    const fs::path staging = dir.parent_path() / (L"." + dir.filename().native() + L"." + std::to_wstring(GetCurrentProcessId()) + L"-" +
-                                                  std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++serial) + L".partial");
+#ifdef _WIN32
+    const auto process = GetCurrentProcessId();
+#else
+    const auto process = ::getpid();
+#endif
+    const auto ticks = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+    // Built with wide path text: a leaf the ANSI code page cannot represent must not throw.
+    const fs::path staging = dir.parent_path() / (L"." + dir.filename().wstring() + L"." + std::to_wstring(process) + L"-" +
+                                                  std::to_wstring(ticks) + L"-" + std::to_wstring(++serial) + L".partial");
     if (!fs::create_directory(staging, ec)) throw GenerationError("io_error", "cannot create the staging folder");
     const fs::path partial = staging / ("." + request.file_name + ".partial");
     const fs::path provenance_name = name.stem().string() + ".provenance.json";
@@ -477,7 +531,7 @@ DownloadResult Client::download(const DownloadRequest& request, std::chrono::mil
                     unsigned long long first = 0, last = 0, total = 0;
                     int consumed = -1;
                     const std::string range = response.get_header_value("Content-Range");
-                    if (sscanf_s(range.c_str(), "bytes %llu-%llu/%llu%n", &first, &last, &total, &consumed) != 3 ||
+                    if (std::sscanf(range.c_str(), "bytes %llu-%llu/%llu%n", &first, &last, &total, &consumed) != 3 ||
                         consumed != static_cast<int>(range.size()) || first != offset || first > last || last >= total || total != declared ||
                         last != declared - 1) {
                         refusal = "Content-Range '" + range + "' is not bytes " + std::to_string(offset) + "-" + std::to_string(declared - 1) + "/" +

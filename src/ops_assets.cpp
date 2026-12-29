@@ -161,8 +161,12 @@ struct LoadedAssembly {
 
 bool within(const fs::path& folder, const fs::path& file) {
     const auto f = folder.lexically_normal().native(), p = file.lexically_normal().native();
+#ifdef _WIN32
     return p.size() > f.size() && _wcsnicmp(p.c_str(), f.c_str(), f.size()) == 0 &&
            (p[f.size()] == L'\\' || p[f.size()] == L'/' || f.back() == L'\\');
+#else
+    return p.size() > f.size() && p.starts_with(f) && (p[f.size()] == '/' || f.back() == '/');
+#endif
 }
 
 // A part path is relative to the assembly document's folder and must stay inside it.

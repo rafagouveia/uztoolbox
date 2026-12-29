@@ -4,9 +4,28 @@
 #include "uzasset/uzpainter_client.hpp"
 #include "uzasset/assembly.hpp"
 
+#ifdef _WIN32
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <tlhelp32.h>
+
+unsigned long own_pid() { return GetCurrentProcessId(); }
+constexpr int MSG_NOSIGNAL = 0;
+#else
+#include "uzasset/posix.hpp"
+
+#include <arpa/inet.h>
+#include <csignal>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+using SOCKET = int;
+constexpr SOCKET INVALID_SOCKET = -1;
+int closesocket(SOCKET s) { return ::close(s); }
+unsigned long own_pid() { return static_cast<unsigned long>(::getpid()); }
+#endif
 #include <spng.h>
 
 #include <algorithm>
@@ -75,11 +94,16 @@ Client::Connector stdio_connector(const fs::path& dir, std::vector<std::wstring>
 
 // An HTTP mock child, killed with its job object at scope exit.
 struct HttpMock {
+#ifdef _WIN32
     HANDLE job = nullptr;
     HANDLE process = nullptr;
+#else
+    uzasset::posix::Process process;
+#endif
     int port = 0;
     HttpMock(const fs::path& dir, const std::vector<std::wstring>& extra) {
         const fs::path port_file = dir / "port.txt";
+#ifdef _WIN32
         std::wstring command = L"\"" + mock.wstring() + L"\" --mcp --http --token secret --state \"" + (dir / "state.json").wstring() +
                                L"\" --port-file \"" + port_file.wstring() + L"\"";
         for (const auto& arg : extra) command += L" " + arg;
@@ -97,16 +121,25 @@ struct HttpMock {
         ResumeThread(info.hThread);
         CloseHandle(info.hThread);
         process = info.hProcess;
+#else
+        uzasset::posix::Launch launch;
+        launch.argv = {mock.string(), "--mcp", "--http", "--token", "secret", "--state", (dir / "state.json").string(),
+                       "--port-file", port_file.string()};
+        for (const auto& arg : extra) launch.argv.push_back(fs::path(arg).string());
+        process = uzasset::posix::Process(launch);
+#endif
         for (int i = 0; i < 200 && port == 0; ++i) {
             std::ifstream in(port_file);
             if (!(in >> port)) port = 0;
             if (port == 0) std::this_thread::sleep_for(25ms);
         }
     }
+#ifdef _WIN32
     ~HttpMock() {
         if (job) CloseHandle(job);
         if (process) CloseHandle(process);
     }
+#endif
 };
 
 void test_handshake_and_capability_gate() {
@@ -263,24 +296,40 @@ void test_spawn_cleanup() {
     StdioOptions missing;
     missing.executable = dir / "does-not-exist.exe";
     check(error_code([&] { spawn_stdio(missing); }) == "transport", "missing executable is a transport error");
-    DWORD before = 0, after = 0;
-    GetProcessHandleCount(GetCurrentProcess(), &before);
+    const auto open_handles = [] {
+#ifdef _WIN32
+        DWORD count = 0;
+        GetProcessHandleCount(GetCurrentProcess(), &count);
+        return count;
+#else
+        return std::distance(fs::directory_iterator("/proc/self/fd"), fs::directory_iterator());
+#endif
+    };
+    const auto before = open_handles();
     for (int i = 0; i < 5; ++i) error_code([&] { spawn_stdio(missing); });
-    GetProcessHandleCount(GetCurrentProcess(), &after);
+    const auto after = open_handles();
     check(after <= before, "failed spawns leak no handles (" + std::to_string(before) + " -> " + std::to_string(after) + ")");
 
-    DWORD child_pid = 0;
+    long child_pid = 0;
     StdioOptions refused;
     refused.executable = mock;
     refused.arguments = {L"--state", (dir / "state.json").wstring()};
     refused.assign_to_job = [&](void*, void* process) {
-        child_pid = GetProcessId(static_cast<HANDLE>(process));
+#ifdef _WIN32
+        child_pid = static_cast<long>(GetProcessId(static_cast<HANDLE>(process)));
+#else
+        child_pid = static_cast<long>(reinterpret_cast<std::intptr_t>(process));
+#endif
         return false;
     };
     check(error_code([&] { spawn_stdio(refused); }) == "transport", "failed job assignment is a transport error");
-    HANDLE child = OpenProcess(SYNCHRONIZE, FALSE, child_pid);
+#ifdef _WIN32
+    HANDLE child = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(child_pid));
     const bool gone = child == nullptr || WaitForSingleObject(child, 0) == WAIT_OBJECT_0;
     if (child) CloseHandle(child);
+#else
+    const bool gone = child_pid > 0 && ::kill(static_cast<pid_t>(child_pid), 0) != 0;
+#endif
     check(child_pid != 0 && gone, "the unassigned child was terminated and reaped");
 }
 
@@ -529,14 +578,16 @@ struct RawServer {
     int port = 0;
     std::thread thread;
     RawServer(int connections, std::function<void(SOCKET, const std::string&)> handler) {
+#ifdef _WIN32
         WSADATA data{};
         WSAStartup(MAKEWORD(2, 2), &data);
+#endif
         listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address));
-        int length = sizeof(address);
+        socklen_t length = sizeof(address);
         getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length);
         port = ntohs(address.sin_port);
         listen(listener, 4);
@@ -563,12 +614,15 @@ struct RawServer {
         });
     }
     ~RawServer() {
+#ifndef _WIN32
+        ::shutdown(listener, SHUT_RDWR); // close() alone does not wake accept() here
+#endif
         closesocket(listener);
         if (thread.joinable()) thread.join();
     }
 };
 
-void send_all(SOCKET s, const std::string& data) { send(s, data.data(), static_cast<int>(data.size()), 0); }
+void send_all(SOCKET s, const std::string& data) { send(s, data.data(), static_cast<int>(data.size()), MSG_NOSIGNAL); }
 
 void test_http_absolute_deadline() {
     RawServer server(3, [](SOCKET s, const std::string& request) {
@@ -576,7 +630,7 @@ void test_http_absolute_deadline() {
             send_all(s, "HTTP/1.1 200 OK\r\nContent-Length: 1073741824\r\n\r\n");
             const std::string block(64u << 10, 'd');
             const auto end = std::chrono::steady_clock::now() + 5s;
-            while (std::chrono::steady_clock::now() < end && send(s, block.data(), static_cast<int>(block.size()), 0) > 0) {}
+            while (std::chrono::steady_clock::now() < end && send(s, block.data(), static_cast<int>(block.size()), MSG_NOSIGNAL) > 0) {}
             return;
         }
         if (request.find("\"initialize\"") != std::string::npos) {
@@ -587,7 +641,7 @@ void test_http_absolute_deadline() {
         }
         send_all(s, "HTTP/1.1 200 OK\r\nX-Slow: "); // dribble the headers: every read makes progress, none completes
         const auto end = std::chrono::steady_clock::now() + 4s;
-        while (std::chrono::steady_clock::now() < end && send(s, "a", 1, 0) == 1) std::this_thread::sleep_for(50ms);
+        while (std::chrono::steady_clock::now() < end && send(s, "a", 1, MSG_NOSIGNAL) == 1) std::this_thread::sleep_for(50ms);
     });
     auto transport = connect_http({server.port, "t"});
     transport->request({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"}, {"params", {{"protocolVersion", "2025-11-25"}}}}, 2s);
@@ -603,6 +657,7 @@ void test_http_absolute_deadline() {
 }
 
 size_t mock_processes() {
+#ifdef _WIN32
     size_t count = 0;
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     PROCESSENTRY32W entry{};
@@ -610,6 +665,13 @@ size_t mock_processes() {
     for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry))
         if (_wcsicmp(entry.szExeFile, L"uzpainter_mock_server.exe") == 0) ++count;
     CloseHandle(snapshot);
+#else
+    size_t count = 0;
+    for (const auto& process : fs::directory_iterator("/proc")) {
+        std::error_code error;
+        if (fs::read_symlink(process.path() / "exe", error) == mock) ++count;
+    }
+#endif
     return count;
 }
 
@@ -946,7 +1008,7 @@ void test_dribble_repeated() {
         RawServer server(1, [](SOCKET s, const std::string&) {
             send_all(s, "HTTP/1.1 200 OK\r\nX-Slow: ");
             const auto end = std::chrono::steady_clock::now() + 2s;
-            while (std::chrono::steady_clock::now() < end && send(s, "a", 1, 0) == 1) std::this_thread::sleep_for(20ms);
+            while (std::chrono::steady_clock::now() < end && send(s, "a", 1, MSG_NOSIGNAL) == 1) std::this_thread::sleep_for(20ms);
         });
         auto transport = connect_http({server.port, "t"});
         const auto start = std::chrono::steady_clock::now();
@@ -1260,6 +1322,7 @@ std::string file_sha256(const fs::path& path) {
 // (other lanes, the owner's Painter) are neither counted nor touched; a process whose image cannot be read counts when
 // its name matches, so the count never reports a survivor as gone.
 int count_uzpainter_processes(const fs::path& exe) {
+#ifdef _WIN32
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) return -1;
     const fs::path package = exe.parent_path();
@@ -1283,6 +1346,15 @@ int count_uzpainter_processes(const fs::path& exe) {
         if (ours) ++count;
     }
     CloseHandle(snapshot);
+#else
+    int count = 0;
+    std::error_code error;
+    const fs::path package = fs::canonical(exe.parent_path(), error);
+    for (const auto& process : fs::directory_iterator("/proc")) {
+        const fs::path image = fs::read_symlink(process.path() / "exe", error);
+        if (!error && image.parent_path() == package && process.path().filename() != std::to_string(::getpid())) ++count;
+    }
+#endif
     return count;
 }
 
@@ -1393,7 +1465,8 @@ int run_live_workflow(const fs::path& exe, const fs::path& fixture_arg) {
         return Json{{"error", "exception"}, {"message", error.what()}};
     };
     evidence["executable"] = {{"path", exe.string()}, {"sha256", file_sha256(exe)}};
-    const fs::path source_mesh = "E:/UzmiGames/UzPainter/parity/fixtures/meshes/plane.obj";
+    const char* source = std::getenv("UZPAINTER_PLANE_OBJ");
+    const fs::path source_mesh = source ? source : "E:/UzmiGames/UzPainter/parity/fixtures/meshes/plane.obj";
     const fs::path mesh = fixture / "inputs" / "plane.obj";
     fs::copy_file(source_mesh, mesh);
     evidence["input"] = {{"source", source_mesh.string()}, {"source_sha256", file_sha256(source_mesh)}, {"copy", mesh.string()},
@@ -1403,10 +1476,15 @@ int run_live_workflow(const fs::path& exe, const fs::path& fixture_arg) {
         step("preflight", false, {{"reason", "UzPainter processes already running; nothing launched"}});
         return 1;
     }
+#ifdef _WIN32
     SetEnvironmentVariableW(L"UZP_HEADLESS", L"1");
     SetEnvironmentVariableW(L"UZP_NO_CACHE", L"1");
     SetEnvironmentVariableW(L"TEMP", (fixture / "temp").wstring().c_str());
     SetEnvironmentVariableW(L"TMP", (fixture / "temp").wstring().c_str());
+#else
+    for (const char* name : {"UZP_HEADLESS", "UZP_NO_CACHE"}) ::setenv(name, "1", 1);
+    ::setenv("TMPDIR", (fixture / "temp").c_str(), 1);
+#endif
     const std::wstring roots = L"project=" + (fixture / "projects").wstring() + L";mesh=" + (fixture / "inputs").wstring() +
                                L";bake_mesh=" + (fixture / "bake_mesh").wstring() + L";resource=" + (fixture / "resources").wstring() +
                                L";export=" + (fixture / "exports").wstring();
@@ -1886,11 +1964,11 @@ int run_live_workflow(const fs::path& exe, const fs::path& fixture_arg) {
         // the lease and creates a project, client B is refused the lease, reads anyway and cannot mutate; after A
         // releases, B acquires and commits.
         try {
-            const std::string token = "toolbox-live-" + std::to_string(GetCurrentProcessId());
+            const std::string token = "toolbox-live-" + std::to_string(own_pid());
             Json http_evidence;
             bool pass = false;
             for (int attempt = 0; attempt < 3 && !pass; ++attempt) {
-                const int port = 47731 + attempt * 7 + static_cast<int>(GetCurrentProcessId() % 50);
+                const int port = 47731 + attempt * 7 + static_cast<int>(own_pid() % 50);
                 const std::wstring address = L"127.0.0.1:" + std::to_wstring(port);
                 auto server = connector_for(L"http", {L"--mcp-http", address, L"--token", std::wstring(token.begin(), token.end())})();
                 HttpOptions options_a{port, token};
@@ -2023,7 +2101,7 @@ int main(int argc, char** argv) {
         }
     }
     mock = fs::absolute(argv[1]);
-    root = fs::temp_directory_path() / ("uzpainter-client-tests-" + std::to_string(GetCurrentProcessId()));
+    root = fs::temp_directory_path() / ("uzpainter-client-tests-" + std::to_string(own_pid()));
     fs::remove_all(root);
     fs::create_directories(root);
     const std::vector<std::pair<const char*, std::function<void()>>> tests{

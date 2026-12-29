@@ -1,38 +1,25 @@
 #include "uzasset/workbench.hpp"
 #include "uzasset/assembly.hpp"
-#include "uzasset/cook_preview.hpp"
-#include "uzasset/gltf_import.hpp"
-#include "uzasset/inspection.hpp"
-#include "uzasset/jobs.hpp"
-#include "uzasset/operations.hpp"
-#include "uzasset/preview.hpp"
 #include "uzasset/uv_view.hpp"
+#include "uzasset/workbench_model.hpp"
 
-#include <nlohmann/json.hpp>
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <objbase.h>
 #include <shobjidl.h>
-#define SPNG_STATIC
-#include "spng/spng.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iterator>
-#include <cwchar>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -46,7 +33,7 @@
 
 namespace uzasset {
 namespace {
-namespace fs = std::filesystem;
+using namespace workbench;
 
 constexpr wchar_t kClassName[] = L"UzAsset3DWorkbench";
 constexpr wchar_t kSubmitClassName[] = L"UzAsset3DSubmitForm";
@@ -68,37 +55,13 @@ constexpr int kToolbarId = 1000, kOpenId = 1001, kReloadId = 1002, kFitId = 1003
               kSplitterId = 1035, kPaneId = 1036, kClosePreviewId = 1037, kDetailsLabelId = 1038,
               kRendererId = 1101, kExitId = 1102;
 constexpr std::size_t kMaxReceiptBytes = 16u << 20; // A capture receipt read back for the summary.
-constexpr std::size_t kMaxDetails = 12000; // Characters of job details shown; the report excerpt is cut first.
 constexpr UINT kJobDone = WM_APP + 1;
 constexpr UINT kUvSelection = WM_APP + 42;
 // Test hook (UZASSET_TEST_HIDDEN runs only): focus the control whose ID is wParam, so a harness can qualify keyboard
 // focus by window messages without touching the user's keyboard.
 constexpr UINT kTestFocus = WM_APP + 70;
-constexpr int kMaxRows = 5000;
+constexpr std::size_t kMaxRows = 5000; // Diagnostic faces listed.
 constexpr LPARAM kAllMaterials = -1;
-
-std::wstring widen(const std::string& text) {
-    if (text.empty()) return {};
-    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (size <= 0) return L"(text not valid UTF-8)";
-    std::wstring out(static_cast<std::size_t>(size), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
-    return out;
-}
-
-std::wstring number(double value, int decimals) {
-    wchar_t buffer[64]{};
-    swprintf_s(buffer, L"%.*f", decimals, value);
-    return buffer;
-}
-
-fs::path executable_path() {
-    std::wstring path(32768, L'\0');
-    const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-    if (!length || length >= path.size()) throw std::runtime_error("Cannot resolve executable path");
-    path.resize(length);
-    return path;
-}
 
 // Quoting that CommandLineToArgvW and the CRT parse back to the exact argument.
 std::wstring quote(const std::wstring& argument) {
@@ -198,350 +161,6 @@ void reclaim_orphaned_preview_folders() noexcept {
     for (const auto& folder : orphaned) remove_owned(folder);
 }
 
-std::string narrow(const std::wstring& text) {
-    if (text.empty()) return {};
-    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr,
-                                         nullptr);
-    if (size <= 0) throw std::runtime_error("Path is not representable as UTF-8");
-    std::string out(static_cast<std::size_t>(size), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size, nullptr, nullptr);
-    return out;
-}
-
-// A job output the user opened: the store, the job and the output file, with the hash its receipt records.
-struct JobSelection {
-    fs::path store;
-    std::string job, output, sha256;
-};
-
-// Per-user selection record: %LOCALAPPDATA%\UzAsset3D\workbench-settings.json (schema uzasset.workbench-settings/1).
-fs::path settings_path() {
-    wchar_t buffer[32768]{};
-    const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, static_cast<DWORD>(std::size(buffer)));
-    if (!length || length >= std::size(buffer)) throw std::runtime_error("LOCALAPPDATA is not set");
-    return fs::path(buffer) / L"UzAsset3D" / L"workbench-settings.json";
-}
-
-std::optional<JobSelection> load_settings() {
-    const auto path = settings_path();
-    std::error_code error;
-    if (!fs::is_regular_file(path, error)) return std::nullopt;
-    if (fs::file_size(path, error) > 65536 || error) throw std::runtime_error("Workbench settings file is too large");
-    std::ifstream file(path, std::ios::binary);
-    const auto json = nlohmann::json::parse(file, nullptr, false);
-    if (json.is_discarded() || !json.is_object() || json.value("schema", "") != "uzasset.workbench-settings/1")
-        throw std::runtime_error("Workbench settings file is not uzasset.workbench-settings/1");
-    const auto& selected = json.at("selected_result");
-    if (!selected.is_object()) return std::nullopt;
-    JobSelection out;
-    out.store = fs::path(widen(selected.at("store").get<std::string>()));
-    out.job = selected.at("job").get<std::string>();
-    out.output = selected.at("output").get<std::string>();
-    out.sha256 = selected.at("sha256").get<std::string>();
-    return out;
-}
-
-void save_settings(const JobSelection& selection) {
-    const auto path = settings_path();
-    fs::create_directories(path.parent_path());
-    const nlohmann::json json{{"schema", "uzasset.workbench-settings/1"},
-                              {"selected_result", {{"store", narrow(selection.store.wstring())}, {"job", selection.job},
-                                                   {"output", selection.output}, {"sha256", selection.sha256}}}};
-    const auto temporary = path.wstring() + L".tmp";
-    {
-        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-        file << json.dump(2) << '\n';
-        if (!file.flush()) throw std::runtime_error("Cannot write the workbench settings");
-    }
-    if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        throw std::runtime_error("Cannot replace the workbench settings");
-}
-
-bool is_mesh_output(const std::string& name) {
-    const auto dot = name.find_last_of('.');
-    if (dot == std::string::npos) return false;
-    std::string extension = name.substr(dot);
-    for (auto& c : extension) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-    return extension == ".glb"; // Self-contained only: a .gltf's external files have no loaded-bytes check here.
-}
-
-std::string text_of(const nlohmann::json& value) {
-    if (value.is_null()) return "none";
-    return value.is_string() ? value.get<std::string>() : value.dump();
-}
-
-// Provenance text of one stored job; integrity failures are spelled out, never hidden.
-std::wstring job_details(const StoredJob& job) {
-    std::string text = "Job " + job.id + "\r\n";
-    if (!job.receipt.is_object()) return widen(text + "INTEGRITY FAILURE: receipt rejected: " + job.problem + "\r\n");
-    const auto& r = job.receipt;
-    const auto state = r.at("state").get<std::string>();
-    text += "State: " + state + " (receipt revision " + r.at("revision").dump() + ")\r\n";
-    text += "Operation: " + r.at("operation").get<std::string>() + " v" + r.at("operation_version").dump() + "\r\n";
-    if (r.contains("event") && r.at("event").is_object()) {
-        const auto& e = r.at("event");
-        text += "Event: " + text_of(e.value("schema", nlohmann::json())) + " " + text_of(e.value("type", nlohmann::json())) +
-                " " + text_of(e.value("from", nlohmann::json())) + " -> " + text_of(e.value("to", nlohmann::json())) +
-                " (revision " + text_of(e.value("revision", nlohmann::json())) + ", error " +
-                text_of(e.value("error", nlohmann::json())) + ")\r\n";
-    } else {
-        text += "Event: none recorded\r\n";
-    }
-    if (r.contains("error")) text += "Error: " + text_of(r.at("error")) + "\r\n";
-    const auto& request = r.at("request");
-    text += "Sources:\r\n";
-    if (request.contains("input"))
-        text += "  input " + text_of(request.at("input")) + " sha256 " + text_of(request.at("source_sha256")) + "\r\n";
-    if (request.contains("sources") && request.at("sources").is_object())
-        for (const auto& [name, source] : request.at("sources").items())
-            text += "  " + name + " " + text_of(source.value("input", nlohmann::json())) + " sha256 " +
-                    text_of(source.value("source_sha256", nlohmann::json())) + "\r\n";
-    if (r.contains("source_trees"))
-        for (const auto& [name, tree] : r.at("source_trees").items())
-            text += "  " + name + " tree: " + std::to_string(tree.at("files").size()) + " snapshotted files\r\n";
-    if (state == "succeeded" && !job.verified) {
-        text += "Report: report.json sha256 " + text_of(r.value("report_sha256", nlohmann::json())) + " [" +
-                (job.limit.empty() ? std::string("not verified yet") : job.limit) + "]\r\n";
-    } else if (state == "succeeded") {
-        text += "Report: report.json sha256 " + text_of(r.value("report_sha256", nlohmann::json())) +
-                (job.report_ok ? " [verified]" : " [INTEGRITY FAILURE: report.json does not match report_sha256]") + "\r\n";
-        text += std::string("Outputs:") + (job.outputs_ok ? " [verified]" : " [INTEGRITY FAILURE: outputs do not match the receipt]") +
-                "\r\n";
-        if (r.contains("outputs"))
-            for (const auto& output : r.at("outputs"))
-                text += "  " + text_of(output.value("name", nlohmann::json())) + "  " +
-                        text_of(output.value("bytes", nlohmann::json())) + " bytes  sha256 " +
-                        text_of(output.value("sha256", nlohmann::json())) + "\r\n";
-        if (job.report_ok) { // The exact bytes that hashed to report_sha256; never a second read.
-            std::string excerpt;
-            for (const char c : job.report_text) {
-                if (c == '\n') excerpt += "\r\n";
-                else if (c != '\r') excerpt += c;
-            }
-            const std::size_t room = kMaxDetails > text.size() + 200 ? kMaxDetails - text.size() - 200 : 0;
-            if (excerpt.size() > room) excerpt = excerpt.substr(0, room) + "\r\n... (report truncated)";
-            text += "Report contents:\r\n" + excerpt + "\r\n";
-        }
-    }
-    return widen(text);
-}
-
-// The PBR textures of a GLB as the UV view can show them (phase18 1.4 "PBR channels"): embedded PNG images decoded
-// once at load; an image that cannot be shown keeps the reason instead of pixels.
-struct TextureImage {
-    std::uint32_t width{}, height{};
-    std::vector<std::uint8_t> rgba;   // top row first
-    std::string mime, error;
-};
-struct MaterialTextures {
-    std::optional<std::size_t> base_color, normal, metallic_roughness, occlusion, emissive; // image indices
-};
-constexpr std::size_t kMaxTextureImages = 64, kMaxTextureMaterials = 256;
-constexpr std::uint32_t kMaxTextureSide = 4096;
-constexpr std::uintmax_t kMaxGlbBytes = 64u << 20;
-
-struct Document {
-    fs::path path;
-    LoadedMesh loaded;
-    InspectionReport report;
-    std::vector<std::uint32_t> overlaps;  // Overlap pairs per source triangle.
-    std::vector<std::size_t> diagnostic;  // Indices into report.faces, ascending triangle.
-    struct Domain { std::uint32_t id{}; std::size_t faces{}, diagnostic{}; };
-    std::vector<Domain> domains;
-    std::vector<TextureImage> images;         // glTF image index -> decoded pixels or the reason
-    std::vector<MaterialTextures> materials;  // glTF material index -> its texture images
-    std::string texture_note;                 // why no texture is available, when none is
-    // Source material features the UV channels and the 3D material views do not render (cook_preview.hpp).
-    std::vector<PreviewMaterialNotice> material_notices;
-    std::size_t material_notices_omitted{};
-};
-
-TextureImage decode_png_image(const std::uint8_t* bytes, std::size_t size) {
-    TextureImage image;
-    image.mime = "image/png";
-    std::unique_ptr<spng_ctx, decltype(&spng_ctx_free)> ctx(spng_ctx_new(0), spng_ctx_free);
-    if (!ctx) { image.error = "PNG decoder unavailable"; return image; }
-    int err = spng_set_png_buffer(ctx.get(), bytes, size);
-    spng_ihdr ihdr{};
-    if (!err) err = spng_get_ihdr(ctx.get(), &ihdr);
-    if (err) { image.error = std::string("not a readable PNG: ") + spng_strerror(err); return image; }
-    if (ihdr.width == 0 || ihdr.height == 0 || ihdr.width > kMaxTextureSide || ihdr.height > kMaxTextureSide) {
-        image.error = "larger than " + std::to_string(kMaxTextureSide) + " pixels per side (" + std::to_string(ihdr.width) + "x" + std::to_string(ihdr.height) + ")";
-        return image;
-    }
-    std::size_t decoded = 0;
-    if (!err) err = spng_decoded_image_size(ctx.get(), SPNG_FMT_RGBA8, &decoded);
-    image.rgba.resize(decoded);
-    if (!err) err = spng_decode_image(ctx.get(), image.rgba.data(), decoded, SPNG_FMT_RGBA8, 0);
-    if (err || decoded != std::size_t(ihdr.width) * ihdr.height * 4) { image.rgba.clear(); image.error = std::string("PNG decode failed: ") + (err ? spng_strerror(err) : "size mismatch"); return image; }
-    image.width = ihdr.width;
-    image.height = ihdr.height;
-    return image;
-}
-
-// Reads the images and material texture slots of a GLB (embedded buffer views only; a .gltf or an image with a
-// `uri` is reported, not read). Never throws: problems become the document's texture_note or an image's error.
-void load_glb_textures(Document& document) {
-    std::error_code error;
-    if (document.path.extension() != L".glb" && document.path.extension() != L".GLB") { document.texture_note = "textures: only GLB-embedded PNG images are shown in the UV view"; return; }
-    const auto size = fs::file_size(document.path, error);
-    if (error || size > kMaxGlbBytes) { document.texture_note = "textures: file not readable or over 64 MiB"; return; }
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
-    std::ifstream file(document.path, std::ios::binary);
-    if (!file || (size && !file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)))) { document.texture_note = "textures: GLB not readable"; return; }
-    if (bytes.size() < 20 || std::memcmp(bytes.data(), "glTF", 4) != 0) { document.texture_note = "textures: not a GLB container"; return; }
-    const auto u32 = [&](std::size_t at) { std::uint32_t v; std::memcpy(&v, bytes.data() + at, 4); return v; };
-    const std::uint32_t json_length = u32(12);
-    if (u32(16) != 0x4E4F534A || 20ull + json_length > bytes.size()) { document.texture_note = "textures: GLB JSON chunk malformed"; return; }
-    try {
-        require_bounded_gltf_json(bytes.data() + 20, json_length);
-    } catch (const std::exception& failure) { document.texture_note = std::string("textures: ") + failure.what(); return; }
-    const auto json = nlohmann::json::parse(bytes.begin() + 20, bytes.begin() + 20 + json_length, nullptr, false);
-    if (json.is_discarded() || !json.is_object()) { document.texture_note = "textures: GLB JSON unreadable"; return; }
-    std::size_t bin_offset = 0, bin_length = 0;
-    const std::size_t bin_header = 20 + json_length;
-    if (bin_header + 8 <= bytes.size() && u32(bin_header + 4) == 0x004E4942) {
-        bin_length = u32(bin_header);
-        bin_offset = bin_header + 8;
-        if (bin_offset + bin_length > bytes.size()) { document.texture_note = "textures: GLB BIN chunk malformed"; return; }
-    }
-    const auto images = json.value("images", nlohmann::json::array()), textures = json.value("textures", nlohmann::json::array()),
-               materials = json.value("materials", nlohmann::json::array()), views = json.value("bufferViews", nlohmann::json::array());
-    if (!images.is_array() || !textures.is_array() || !materials.is_array() || !views.is_array()) { document.texture_note = "textures: GLB arrays malformed"; return; }
-    if (images.empty() || materials.empty()) { document.texture_note = "textures: the GLB has no images or no materials"; return; }
-    if (images.size() > kMaxTextureImages || materials.size() > kMaxTextureMaterials) { document.texture_note = "textures: more than 64 images or 256 materials"; return; }
-    for (const auto& image : images) {
-        TextureImage decoded;
-        const std::string mime = image.is_object() ? image.value("mimeType", "") : "";
-        if (!image.is_object()) decoded.error = "image entry malformed";
-        else if (image.contains("uri")) decoded.error = "external or data URI images are not read";
-        else if (!image.contains("bufferView") || !image.at("bufferView").is_number_unsigned()) decoded.error = "image without bufferView";
-        else {
-            const auto view_index = image.at("bufferView").get<std::size_t>();
-            if (view_index >= views.size() || !views[view_index].is_object()) decoded.error = "image bufferView out of range";
-            else {
-                const auto& view = views[view_index];
-                const auto offset = view.value("byteOffset", std::uint64_t{0}), length = view.value("byteLength", std::uint64_t{0});
-                if (view.value("buffer", std::uint64_t{0}) != 0 || !bin_length || offset > bin_length || length > bin_length - offset) decoded.error = "image bytes outside the GLB BIN chunk";
-                else if (mime != "image/png" && mime != "") decoded.error = mime + " is not decoded by the UV view (PNG only)";
-                else decoded = decode_png_image(bytes.data() + bin_offset + offset, static_cast<std::size_t>(length));
-            }
-        }
-        if (decoded.mime.empty()) decoded.mime = mime;
-        document.images.push_back(std::move(decoded));
-    }
-    const auto image_of = [&](const nlohmann::json& material, const char* group, const char* key) -> std::optional<std::size_t> {
-        const nlohmann::json* holder = &material;
-        if (group) {
-            if (!material.contains(group) || !material.at(group).is_object()) return std::nullopt;
-            holder = &material.at(group);
-        }
-        if (!holder->contains(key) || !holder->at(key).is_object() || !holder->at(key).contains("index")) return std::nullopt;
-        const auto& index = holder->at(key).at("index");
-        if (!index.is_number_unsigned() || index.get<std::size_t>() >= textures.size()) return std::nullopt;
-        const auto& texture = textures[index.get<std::size_t>()];
-        if (!texture.is_object() || !texture.contains("source") || !texture.at("source").is_number_unsigned()) return std::nullopt;
-        const auto source = texture.at("source").get<std::size_t>();
-        return source < document.images.size() ? std::optional<std::size_t>(source) : std::nullopt;
-    };
-    for (const auto& material : materials) {
-        MaterialTextures slots;
-        if (material.is_object()) {
-            slots.base_color = image_of(material, "pbrMetallicRoughness", "baseColorTexture");
-            slots.metallic_roughness = image_of(material, "pbrMetallicRoughness", "metallicRoughnessTexture");
-            slots.normal = image_of(material, nullptr, "normalTexture");
-            slots.occlusion = image_of(material, nullptr, "occlusionTexture");
-            slots.emissive = image_of(material, nullptr, "emissiveTexture");
-        }
-        document.materials.push_back(slots);
-    }
-}
-
-// The texture channels a material offers to the UV view: name, image, the channel extraction (0 = RGB, 1..3 = one
-// channel as grey) and the cook channel the 3D preview shows for it (cook_preview.hpp kCookChannels).
-struct TextureChannel { std::wstring name; std::size_t image{}; int channel{}; const char* cook{}; };
-std::vector<TextureChannel> texture_channels(const Document& document, std::uint32_t material) {
-    std::vector<TextureChannel> out;
-    if (material >= document.materials.size()) return out;
-    const auto& slots = document.materials[material];
-    const auto add = [&](const std::optional<std::size_t>& image, const wchar_t* name, int channel, const char* cook) {
-        if (image && *image < document.images.size()) out.push_back({name, *image, channel, cook});
-    };
-    add(slots.base_color, L"Base colour", 0, "base_color");
-    add(slots.normal, L"Normal", 0, "normal");
-    add(slots.occlusion, L"Occlusion (R)", 1, "occlusion");
-    add(slots.metallic_roughness, L"Roughness (G)", 2, "roughness");
-    add(slots.metallic_roughness, L"Metallic (B)", 3, "metallic");
-    add(slots.emissive, L"Emissive", 0, "emissive");
-    return out;
-}
-
-std::unique_ptr<Document> load_document(const fs::path& path) {
-    auto document = std::make_unique<Document>();
-    document->path = path;
-    // Same loader as asset.inspect: UVs in the bottom-left UDIM convention, so the canvas reads like Blender's.
-    document->loaded = load_gltf_udim(path);
-    document->report = inspect_uv(document->loaded.mesh);
-    const auto count = document->loaded.mesh.triangles.size();
-    document->overlaps.assign(count, 0);
-    for (const auto& pair : document->report.overlaps) {
-        if (pair.first < count) ++document->overlaps[pair.first];
-        if (pair.second < count) ++document->overlaps[pair.second];
-    }
-    std::map<std::uint32_t, Document::Domain> domains;
-    const auto& faces = document->report.faces;
-    for (std::size_t i = 0; i < faces.size(); ++i) {
-        auto& domain = domains[faces[i].material_domain];
-        domain.id = faces[i].material_domain;
-        ++domain.faces;
-        const bool overlapped = faces[i].triangle < count && document->overlaps[faces[i].triangle];
-        if (faces[i].issues.empty() && !overlapped) continue;
-        ++domain.diagnostic;
-        document->diagnostic.push_back(i);
-    }
-    std::sort(document->diagnostic.begin(), document->diagnostic.end(),
-              [&](std::size_t a, std::size_t b) { return faces[a].triangle < faces[b].triangle; });
-    for (const auto& [id, domain] : domains) document->domains.push_back(domain);
-    load_glb_textures(*document);
-    // The notices count only when they were read from the bytes the importer hashed.
-    auto materials = read_preview_glb_materials(path);
-    if (materials.note.empty() && !document->loaded.source_files.empty() && materials.sha256 == document->loaded.source_files.front().sha256) {
-        document->material_notices = std::move(materials.notices);
-        document->material_notices_omitted = materials.notices_omitted;
-    }
-    return document;
-}
-
-enum class JobKind { load, cook, store, verify, service, submit, compare };
-enum class Intent { show, open, restore };
-constexpr std::uint64_t kMaxVerifyBytes = 2ull << 30; // Report plus outputs hashed per job selection.
-
-struct JobResult {
-    JobKind kind{};
-    std::unique_ptr<Document> document;
-    nlohmann::json manifest;
-    std::string error;
-    fs::path store;
-    std::vector<StoredJob> jobs;          // store listing
-    std::optional<StoredJob> job;         // verified job
-    Intent intent{};
-    std::optional<JobSelection> wanted;   // restore: the exact saved output and hash
-    bool cancelled{};
-    std::uint64_t generation{};          // request generation that started this job
-    std::unique_ptr<JobService> service;  // service: the writable service opened on the worker
-    std::string job_id, job_state;        // submit: the submitted job and its terminal state
-    ImageComparison comparison;           // compare: the CPU comparison of two capture PNGs
-    fs::path first, second, difference;   // compare: its inputs and the published difference image
-};
-
-// Shared with the worker; the worker posts only while the window is not closing.
-struct Shared {
-    std::mutex mutex;
-    HWND hwnd{};
-    bool closing{};
-    std::unique_ptr<JobResult> result;
-};
-
 struct PreviewChild {
     HANDLE process{};
     HANDLE job{};
@@ -552,94 +171,6 @@ struct PreviewChild {
     bool reopen{};      // Docked preview closing for a refresh: start it again after a clean exit.
 };
 
-// Text of the comparison the details pane shows; the same numbers the CLI prints.
-std::wstring comparison_text(const ImageComparison& c, const fs::path& first, const fs::path& second, const fs::path& difference) {
-    std::string text = "Capture comparison (per-pixel RGB, alpha ignored)\r\n";
-    text += "First:  " + narrow(first.wstring()) + " sha256 " + c.first_sha256 + "\r\n";
-    text += "Second: " + narrow(second.wstring()) + " sha256 " + c.second_sha256 + "\r\n";
-    text += "Size: " + std::to_string(c.width) + " x " + std::to_string(c.height) + " (" + std::to_string(c.compared_pixels) + " pixels)\r\n";
-    text += "Mismatching pixels: " + std::to_string(c.mismatching_pixels) + " (" + narrow(number(c.mismatch_fraction * 100.0, 4)) + " %)\r\n";
-    text += "Maximum absolute difference: " + std::to_string(c.max_abs_difference) + "; mean: " + narrow(number(c.mean_abs_difference, 4)) + "\r\n";
-    if (c.box_left >= 0)
-        text += "Mismatch box: left " + std::to_string(c.box_left) + ", top " + std::to_string(c.box_top) + ", right " +
-                std::to_string(c.box_right) + ", bottom " + std::to_string(c.box_bottom) + "\r\n";
-    if (!difference.empty()) text += "Difference image: " + narrow(difference.wstring()) + " sha256 " + c.difference_sha256 + "\r\n";
-    return widen(text);
-}
-
-// Test hook: when <variable> names a folder, the worker that finished job <id> creates <folder>/<id>.held and
-// waits until <folder>/<id>.release exists (bounded to 60 s) before posting its completion.
-void test_barrier(const wchar_t* variable, const std::string& id) {
-    wchar_t folder[1024]{};
-    const DWORD length = GetEnvironmentVariableW(variable, folder, 1024);
-    if (!length || length >= 1024) return;
-    const fs::path base(folder);
-    std::error_code error;
-    { std::ofstream held(base / (widen(id) + L".held")); }
-    for (int i = 0; i < 1200 && !fs::exists(base / (widen(id) + L".release"), error); ++i) Sleep(50);
-}
-
-// Test hook: the value of an environment variable, or nullopt when unset (UZASSET_TEST_* switches only).
-std::optional<std::wstring> test_value(const wchar_t* variable) {
-    wchar_t value[1024]{};
-    const DWORD length = GetEnvironmentVariableW(variable, value, 1024);
-    if (!length || length >= 1024) return std::nullopt;
-    return std::wstring(value, length);
-}
-
-// Submits one request through `service` and waits for its terminal state off the UI thread; a raised cancel flag
-// (closing, a newer request) cancels the owned job so no worker outlives the window.
-JobResult run_submission(JobService& service, const fs::path& root, std::string operation, nlohmann::json sources,
-                         nlohmann::json parameters, std::shared_ptr<std::atomic<bool>> cancel) {
-    JobResult result;
-    result.kind = JobKind::submit;
-    try {
-        const ops::Descriptor* descriptor = ops::find(operation);
-        if (!descriptor) throw std::invalid_argument("Unknown operation " + operation);
-        parameters = ops::normalize_parameters(operation, parameters); // the registry's types, ranges and defaults
-        if (cancel->load()) throw std::runtime_error("cancelled before submission");
-        nlohmann::json request{{"schema_version", 1}, {"operation", operation}, {"operation_version", descriptor->version},
-                               {"timeout_ms", 300000}, {"options", parameters}};
-        nlohmann::json named = nlohmann::json::object();
-        for (const auto& name : descriptor->sources) {
-            if (!sources.contains(name) || !sources.at(name).is_string() || sources.at(name).get<std::string>().empty())
-                throw std::invalid_argument("Missing source path: " + name);
-            fs::path given(widen(sources.at(name).get<std::string>()));
-            if (given.is_relative()) given = root / given; // root-relative, like the service request's input
-            const fs::path path = fs::absolute(given).lexically_normal();
-            const fs::path relative = path.lexically_relative(fs::absolute(root).lexically_normal());
-            if (relative.empty() || *relative.begin() == L"..")
-                throw std::invalid_argument("Source " + name + " is outside the service root");
-            named[name] = {{"input", narrow(relative.generic_wstring())}, {"source_sha256", assembly::sha256_file(path)}};
-        }
-        if (descriptor->sources.size() == 1 && descriptor->sources[0] == "input") {
-            request["input"] = named["input"]["input"];
-            request["source_sha256"] = named["input"]["source_sha256"];
-        } else {
-            request["sources"] = named;
-        }
-        request["idempotency_key"] = "workbench-" + std::to_string(GetTickCount64()) + "-" + std::to_string(GetCurrentProcessId());
-        if (cancel->load()) throw std::runtime_error("cancelled before submission");
-        const nlohmann::json receipt = service.submit(request);
-        result.job_id = receipt.at("id").get<std::string>();
-        for (;;) {
-            const nlohmann::json state = service.get(result.job_id);
-            result.job_state = state.at("state").get<std::string>();
-            if (result.job_state == "succeeded" || result.job_state == "failed" || result.job_state == "cancelled") break;
-            if (cancel->load() && !result.cancelled) { // the service API is called here, on the worker
-                service.cancel(result.job_id);
-                result.cancelled = true;
-            }
-            Sleep(100);
-        }
-        if (result.job_state == "failed")
-            result.error = "Job " + result.job_id + " failed: " + service.get(result.job_id).value("error", std::string("unknown"));
-    } catch (const std::exception& failure) {
-        result.error = failure.what();
-    }
-    return result;
-}
-
 // Test hook: UZASSET_TEST_OPEN_STORE names the folder File > Open Job Store opens instead of showing the dialog.
 std::optional<fs::path> test_store_folder() {
     wchar_t folder[1024]{};
@@ -648,11 +179,9 @@ std::optional<fs::path> test_store_folder() {
     return fs::path(folder);
 }
 
-class Workbench {
+class Workbench final : public Model {
 public:
-    explicit Workbench(const WorkbenchOptions& options) : renderer_(options.renderer), input_(options.input) {}
-    Workbench(const Workbench&) = delete;
-    Workbench& operator=(const Workbench&) = delete;
+    explicit Workbench(const WorkbenchOptions& options) : Model(options.input), renderer_(options.renderer) {}
     ~Workbench() {
         shutdown();
         if (accelerators_) DestroyAcceleratorTable(accelerators_);
@@ -718,10 +247,7 @@ public:
             UpdateWindow(hwnd_);
             SetFocus(faces_);
         }
-        std::error_code folder_error;
-        if (!input_.empty() && fs::is_directory(input_, folder_error)) guarded([&] { open_store(input_); });
-        else if (!input_.empty()) guarded([&] { start_load(input_); });
-        else guarded([&] { restore_selection(); });
+        open_input();
 
         for (;;) {
             HANDLE process = preview_.process;
@@ -746,29 +272,11 @@ public:
     }
 
 private:
-    std::shared_ptr<Shared> shared_ = std::make_shared<Shared>();
-    fs::path renderer_, input_, path_, cook_folder_, capture_output_;
-    std::unique_ptr<Document> document_;
-    std::thread worker_;
-    std::shared_ptr<std::atomic<bool>> cancel_ = std::make_shared<std::atomic<bool>>(false);
-    std::function<void()> next_;  // Store/verify request waiting for a cancelled one to report back.
-    std::uint64_t generation_{};  // Bumped by every store/verify request; older completions are superseded.
-    JobKind job_kind_{};
-    bool busy_{}, shut_down_{}, hidden_{};
+    fs::path renderer_, cook_folder_, capture_output_;
+    bool shut_down_{}, hidden_{};
     PreviewChild preview_;
-    std::wstring message_;
     std::unordered_map<std::size_t, int> rows_;
-    std::size_t shown_{}, matching_{};
-    std::optional<std::uint32_t> material_;
-    fs::path store_;                              // Job store being browsed (read-only).
-    std::unique_ptr<JobService> service_;         // Writable service deliberately opened here (holds the store lock).
-    fs::path service_root_, service_store_;
-    std::string open_after_listing_;              // Submitted job to select (and open when it succeeded) once listed.
-    bool open_submitted_{};
     HWND form_{}, form_operation_{}, form_request_{}, form_hint_{}; // Submission form (operation, sources, parameters).
-    std::vector<StoredJob> jobs_;                 // Its jobs as last listed; reread before any use.
-    std::optional<JobSelection> pending_job_;     // Job output being loaded; checked against its receipt hash.
-    std::optional<JobSelection> loaded_job_;      // Job output currently shown.
     HWND hwnd_{}, toolbar_{}, status_{}, material_label_{}, material_combo_{}, face_label_{}, faces_{}, uv_{},
          focus_{}, ops_label_{}, ops_list_{}, jobs_label_{}, jobs_list_{}, details_{}, camera_label_{}, camera_combo_{},
          channel_label_{}, channel_combo_{}, details_label_{}, splitter_{}, pane_{};
@@ -778,8 +286,6 @@ private:
     int split_shared_{};          // Width the UV view and the pane share, as last laid out.
     int drag_origin_{-1};         // Splitter drag: the grab point inside the splitter, -1 when not dragging.
     UINT ready_message_{}, focus_message_{};
-    std::vector<TextureChannel> channels_;   // The channel combo's entries after "Checker", for the chosen material.
-    UvBackground background_;                // The texture channel the UV view borrows while a channel is chosen.
     HMENU menu_{};
     HACCEL accelerators_{};
     HFONT font_{};
@@ -831,18 +337,7 @@ private:
         return out;
     }
 
-    // Commands report failures in the status bar; nothing escapes a window procedure.
-    template<class F> void guarded(F&& action) noexcept {
-        try {
-            action();
-        } catch (const std::exception& error) {
-            report_error(widen(error.what()));
-        } catch (...) {
-            report_error(L"Unexpected internal error");
-        }
-    }
-
-    void report_error(const std::wstring& text) noexcept {
+    void report_error(const std::wstring& text) noexcept override {
         try {
             message_ = L"Error: " + text;
             update_commands();
@@ -858,7 +353,7 @@ private:
             self = static_cast<Workbench*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
             self->hwnd_ = hwnd;
-            self->shared_->hwnd = hwnd;
+            self->wake_with([hwnd] { PostMessageW(hwnd, kJobDone, 0, 0); });
         }
         if (!self) return DefWindowProcW(hwnd, message, wparam, lparam);
         if (message == WM_NCDESTROY) {
@@ -1306,7 +801,7 @@ private:
         EnableMenuItem(menu_, id, MF_BYCOMMAND | (on ? MF_ENABLED : MF_GRAYED));
     }
 
-    void update_commands() {
+    void update_commands() override {
         if (!toolbar_ || !menu_) return;
         const bool loaded = document_ != nullptr;
         enable(kOpenId, !busy_ && !preview_.process);
@@ -1326,113 +821,37 @@ private:
         if (channel_combo_) EnableWindow(channel_combo_, loaded && !channels_.empty());
     }
 
-    // The material the texture channels belong to: the chosen domain, or the first domain under "All materials".
-    std::optional<std::uint32_t> texture_material() const {
-        if (!document_) return std::nullopt;
-        if (material_) return material_;
-        if (document_->domains.empty()) return std::nullopt;
-        return document_->domains.front().id;
-    }
-
     // Rebuilds the channel combo for the current material and restores the checker.
     void populate_channels() {
         if (!channel_combo_) return;
         SendMessageW(channel_combo_, CB_RESETCONTENT, 0, 0);
-        channels_.clear();
         if (uv_) uv_view_set_background(uv_, nullptr);
-        background_ = {};
+        list_channels();
         SendMessageW(channel_combo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Checker"));
-        if (const auto material = texture_material()) {
-            channels_ = texture_channels(*document_, *material);
-            for (const auto& channel : channels_)
-                SendMessageW(channel_combo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>((channel.name + L" (material " + std::to_wstring(*material) + L")").c_str()));
-        }
+        for (const auto& channel : channels_)
+            SendMessageW(channel_combo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(channel_text(channel).c_str()));
         SendMessageW(channel_combo_, CB_SETCURSEL, 0, 0);
         EnableWindow(channel_combo_, document_ && !channels_.empty());
     }
 
-    // The chosen channel becomes the UV view's background: RGB as is, or one channel as grey; an image that could not
-    // be decoded shows the reason in the status bar and keeps the checker.
+    // An image that could not be decoded shows the reason in the status bar and keeps the checker.
     void on_channel_change() {
         const auto row = SendMessageW(channel_combo_, CB_GETCURSEL, 0, 0);
         if (uv_) uv_view_set_background(uv_, nullptr);
-        background_ = {};
-        if (row == CB_ERR || row == 0 || !document_ || static_cast<std::size_t>(row) > channels_.size()) {
-            update_status();
-            return;
-        }
-        const auto& channel = channels_[static_cast<std::size_t>(row) - 1];
-        const auto& image = document_->images[channel.image];
-        const auto material = texture_material();
-        if (!image.error.empty() || image.rgba.empty()) {
-            message_ = L"Error: texture " + channel.name + L" of material " + std::to_wstring(material.value_or(0)) + L": " + widen(image.error.empty() ? "no pixels" : image.error);
-            SendMessageW(channel_combo_, CB_SETCURSEL, 0, 0);
-            update_status();
-            return;
-        }
-        background_.width = image.width;
-        background_.height = image.height;
-        background_.bgra.resize(std::size_t(image.width) * image.height * 4);
-        for (std::size_t i = 0; i < std::size_t(image.width) * image.height; ++i) {
-            const std::uint8_t* p = image.rgba.data() + i * 4;
-            std::uint8_t* q = background_.bgra.data() + i * 4;
-            if (channel.channel == 0) { q[0] = p[2]; q[1] = p[1]; q[2] = p[0]; }
-            else { const std::uint8_t value = p[channel.channel - 1]; q[0] = q[1] = q[2] = value; }
-            q[3] = 255;
-        }
-        std::wstring name = channel.name;
-        for (auto& c : name) c = static_cast<wchar_t>(towlower(c));
-        background_.label = L"texture " + name + L" of material " + std::to_wstring(material.value_or(0)) + L" (" + std::to_wstring(image.width) + L"x" + std::to_wstring(image.height) + L")";
-        if (uv_) uv_view_set_background(uv_, &background_);
-        message_.clear();
+        if (!choose_channel(row == CB_ERR ? 0 : static_cast<std::size_t>(row))) SendMessageW(channel_combo_, CB_SETCURSEL, 0, 0);
+        else if (uv_ && background_.width) uv_view_set_background(uv_, &background_);
         update_status();
     }
 
-    void update_status() {
+    void update_status() override {
         if (!status_) return;
-        std::vector<std::wstring> parts;
-        if (!message_.empty()) parts.push_back(message_);
-        if (busy_) parts.emplace_back(job_kind_ == JobKind::load ? L"Busy: loading and inspecting"
-                                      : job_kind_ == JobKind::compare ? L"Busy: comparing captures"
-                                                                      : L"Busy: cooking 3D preview");
-        if (document_) {
-            const auto& report = document_->report;
-            parts.push_back(document_->path.filename().wstring());
-            parts.push_back(std::to_wstring(document_->loaded.mesh.triangles.size()) + L" triangles");
-            parts.push_back(std::to_wstring(document_->diagnostic.size()) + L" diagnostic faces");
-            parts.push_back(std::to_wstring(report.overlaps.size()) + L" overlap pairs" +
-                            (report.overlap_complete ? L"" : L" (overlap check incomplete: candidate cap)"));
-            if (report.minimum_density_px_cm)
-                parts.push_back(L"min density " + number(*report.minimum_density_px_cm, 2) + L" px/cm");
-            parts.push_back(matching_ > shown_
-                ? L"list truncated: showing " + std::to_wstring(shown_) + L" of " + std::to_wstring(matching_)
-                : L"list " + std::to_wstring(shown_) + L" faces");
-            if (const auto selected = uv_ ? uv_view_selected_face(uv_) : std::nullopt)
-                parts.push_back(L"selected triangle " + std::to_wstring(*selected) + L" (linked to the 3D highlight)");
-            parts.push_back(L"camera " + camera_text());
-            parts.push_back(L"3D shows " + widen(cook_channel()));
-            if (!background_.label.empty()) parts.push_back(background_.label);
-            else if (!document_->texture_note.empty()) parts.push_back(widen(document_->texture_note));
-            if (const auto notices = document_->material_notices.size() + document_->material_notices_omitted)
-                parts.push_back(std::to_wstring(notices) + L" material notices: the UV and 3D material views are not full material parity");
-        } else if (!busy_ && message_.empty()) {
-            parts.emplace_back(L"No asset loaded");
-        }
+        PreviewStatus preview;
+        preview.selection = L" (linked to the 3D highlight)";
+        preview.view = {L"camera " + camera_text(), L"3D shows " + widen(cook_channel())};
         if (preview_.process)
-            parts.push_back((preview_.capture.empty() ? L"3D preview running (PID " : L"3D capture running (PID ") + std::to_wstring(preview_.pid) + L")");
-        if (!last_capture_.empty()) parts.push_back(last_capture_);
-        if (!store_.empty()) parts.push_back(L"store " + std::to_wstring(jobs_.size()) + L" jobs");
-        if (loaded_job_)
-            parts.push_back(L"result job " + widen(loaded_job_->job) + L" output " + widen(loaded_job_->output) +
-                            L" from " + loaded_job_->store.filename().wstring() + L" (hash verified)");
-        if (document_ && !document_->loaded.source_files.empty()) {
-            const auto& sources = document_->loaded.source_files;
-            parts.push_back(L"SHA-256 " + widen(sources.front().sha256) +
-                            (sources.size() > 1 ? L" (+" + std::to_wstring(sources.size() - 1) + L" files)"
-                                                : std::wstring()));
-        }
-        std::wstring text;
-        for (const auto& part : parts) text += (text.empty() ? L"" : L" | ") + part;
+            preview.work.push_back((preview_.capture.empty() ? L"3D preview running (PID " : L"3D capture running (PID ") + std::to_wstring(preview_.pid) + L")");
+        if (!last_capture_.empty()) preview.work.push_back(last_capture_);
+        const auto text = status_text(preview);
         SendMessageW(status_, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(text.c_str()));
     }
 
@@ -1492,12 +911,8 @@ private:
                 if (const auto path = choose_file(L"glTF assets (*.glb;*.gltf)\0*.glb;*.gltf\0", L"Open GLB/glTF"))
                     start_load(*path);
             break;
-        case kReloadId: // A job result reloads through its receipt checks again.
-            if (!busy_ && loaded_job_) {
-                const auto selection = *loaded_job_;
-                schedule([this, selection] { start_verify(selection.store, selection.job, Intent::restore, selection); });
-            }
-            else if (!busy_ && !path_.empty()) start_load(path_);
+        case kReloadId:
+            reload();
             break;
         case kOpenStoreId:
             if (!busy_)
@@ -1527,12 +942,8 @@ private:
                 update_status();
             }
             break;
-        case kCancelSubmitId: // The submission worker cancels its job through the service at its next poll.
-            if (busy_ && job_kind_ == JobKind::submit) {
-                cancel_->store(true);
-                message_ = L"Cancelling the submitted job";
-                update_status();
-            }
+        case kCancelSubmitId:
+            cancel_submission();
             break;
         case kFitId:
             if (document_) uv_view_fit(uv_);
@@ -1580,7 +991,19 @@ private:
         }
     }
 
-    void clear_document() {
+    void show_details(const std::wstring& text) override { SetWindowTextW(details_, text.c_str()); }
+    std::optional<std::size_t> selected_face() const override { return uv_ ? uv_view_selected_face(uv_) : std::nullopt; }
+    bool preview_open() const override { return preview_.process != nullptr; }
+
+    void show_document() override {
+        uv_view_set_mesh(uv_, &document_->loaded.mesh, &document_->report);
+        populate_materials();
+        populate_channels();
+        populate_faces();
+        SetWindowTextW(hwnd_, (std::wstring(kTitle) + L" - " + document_->path.filename().wstring()).c_str());
+    }
+
+    void clear_document() override {
         if (uv_) uv_view_set_mesh(uv_, nullptr, nullptr); // Before the borrowed data goes away.
         document_.reset();
         material_.reset();
@@ -1590,115 +1013,7 @@ private:
         SetWindowTextW(hwnd_, kTitle);
     }
 
-    void begin_job(JobKind kind, std::function<JobResult()> work) {
-        if (worker_.joinable()) worker_.join();
-        job_kind_ = kind;
-        busy_ = true;
-        next_ = nullptr;
-        try {
-            worker_ = std::thread([shared = shared_, work = std::move(work)]() noexcept {
-                std::unique_ptr<JobResult> result;
-                try {
-                    result = std::make_unique<JobResult>(work());
-                } catch (...) {
-                }
-                std::lock_guard lock(shared->mutex);
-                if (shared->closing) return;
-                shared->result = std::move(result);
-                PostMessageW(shared->hwnd, kJobDone, 0, 0);
-            });
-        } catch (...) {
-            busy_ = false;
-            update_commands();
-            throw;
-        }
-        update_commands();
-        update_status();
-    }
-
-    void start_load(const fs::path& requested, std::optional<JobSelection> job = std::nullopt) {
-        if (busy_) return;
-        if (preview_.process) {
-            message_ = L"Close the current 3D preview (View > Close 3D Preview) before changing the asset";
-            update_status();
-            return;
-        }
-        std::error_code error;
-        auto path = fs::absolute(requested, error);
-        if (error) path = requested;
-        clear_document();
-        loaded_job_.reset();
-        pending_job_ = std::move(job);
-        path_ = path;
-        message_ = L"Loading " + path.filename().wstring();
-        begin_job(JobKind::load, [path] {
-            JobResult result;
-            result.kind = JobKind::load;
-            try {
-                result.document = load_document(path);
-            } catch (const std::exception& failure) {
-                result.error = failure.what();
-            } catch (...) {
-                result.error = "Unknown load failure";
-            }
-            return result;
-        });
-    }
-
-    void on_job_done() {
-        std::unique_ptr<JobResult> result;
-        {
-            std::lock_guard lock(shared_->mutex);
-            result = std::move(shared_->result);
-        }
-        if (worker_.joinable()) worker_.join();
-        busy_ = false;
-        if (!result) {
-            if (job_kind_ == JobKind::cook) remove_owned(std::exchange(cook_folder_, {}));
-            message_ = L"Error: background job failed (out of memory?)";
-        } else if (result->kind == JobKind::load) {
-            finish_load(*result);
-        } else if (result->kind == JobKind::cook) {
-            finish_cook(*result);
-        } else if (result->kind == JobKind::service) {
-            finish_service(*result);
-        } else if (result->kind == JobKind::submit) {
-            finish_submit(*result);
-        } else if (result->kind == JobKind::compare) {
-            finish_compare(*result);
-        } else if (result->cancelled || result->generation != generation_) {
-            message_ = L"Store verification cancelled";
-        } else if (result->kind == JobKind::store) {
-            finish_store(*result);
-        } else {
-            finish_verify(*result);
-        }
-        if (auto next = std::exchange(next_, nullptr); next && !busy_) next();
-        update_commands();
-        update_status();
-    }
-
-    // Store listing and verification share the one owned worker. A newer request cancels a running one and
-    // runs after it reports back; load and cook are not cancellable and make the request wait for the user.
-    bool schedule(std::function<void()> action) {
-        ++generation_; // Any completion started before this request is superseded.
-        if (!busy_) {
-            action();
-            return true;
-        }
-        if (job_kind_ == JobKind::store || job_kind_ == JobKind::verify) {
-            cancel_->store(true);
-            next_ = std::move(action);
-            return true;
-        }
-        message_ = L"Busy: wait for the current load or preview cook";
-        update_status();
-        return false;
-    }
-
-    // A writable service is a deliberate choice, separate from read-only browsing: root and store folders come from
-    // UZASSET_TEST_SERVICE_ROOT/_STORE in tests, else two folder dialogs. Opening (recovery included) runs on the
-    // worker; a store another service owns is refused by its lock.
+    // Root and store folders come from UZASSET_TEST_SERVICE_ROOT/_STORE in tests, else two folder dialogs.
     void open_service() {
         std::optional<fs::path> root, store;
         if (const auto value = test_value(L"UZASSET_TEST_SERVICE_ROOT")) root = fs::path(*value);
@@ -1707,36 +1022,7 @@ private:
         if (const auto value = test_value(L"UZASSET_TEST_SERVICE_STORE")) store = fs::path(*value);
         else store = choose_folder();
         if (!store) return;
-        wchar_t module[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, module, MAX_PATH);
-        JobConfig config{*root, *store, fs::path(module)};
-        service_.reset();
-        message_ = L"Opening writable job service on " + store->wstring();
-        begin_job(JobKind::service, [config] {
-            JobResult result;
-            result.kind = JobKind::service;
-            result.store = config.store;
-            try {
-                result.service = std::make_unique<JobService>(config);
-            } catch (const std::exception& failure) {
-                result.error = failure.what();
-            }
-            return result;
-        });
-        service_root_ = *root;
-        service_store_ = *store;
-    }
-
-    void finish_service(JobResult& result) {
-        if (!result.error.empty() || !result.service) {
-            message_ = L"Error: cannot open the writable job service: " + widen(result.error);
-            service_root_.clear();
-            service_store_.clear();
-            return;
-        }
-        service_ = std::move(result.service);
-        message_ = L"Writable job service: store " + service_store_.wstring() + L", root " + service_root_.wstring();
-        open_store(service_store_);
+        Model::open_service(*root, *store);
     }
 
     // The request (operation, named source paths, parameters) comes from UZASSET_TEST_SUBMIT in tests; parameters are
@@ -1759,53 +1045,6 @@ private:
             message_ = L"Error: submission refused: " + widen(failure.what());
             update_status();
         }
-    }
-
-    // One submission path for the form and the test hook: {operation, sources: {name: path}, parameters}. The
-    // registry normalizes the parameters (types, ranges, defaults) before any hashing or service work.
-    void submit_spec(const nlohmann::json& spec) {
-        if (!service_ || busy_) throw std::runtime_error("no idle writable job service");
-        const std::string operation = spec.at("operation").get<std::string>();
-        const nlohmann::json sources = spec.value("sources", nlohmann::json::object());
-        const nlohmann::json parameters = spec.value("parameters", nlohmann::json::object());
-        cancel_ = std::make_shared<std::atomic<bool>>(false);
-        message_ = L"Submitting " + widen(operation);
-        JobService* service = service_.get();
-        begin_job(JobKind::submit, [service, root = service_root_, operation, sources, parameters, cancel = cancel_] {
-            return run_submission(*service, root, operation, sources, parameters, cancel);
-        });
-    }
-
-    // Interactive UV edit: the selected source triangle becomes a uzasset.uv-changes/1 request for uv.repair on the
-    // loaded file (mesh and previous), written as a new file under <service root>/.uzasset-edits (never overwritten)
-    // and submitted through the same validated path; the repaired result opens through the verified receipt path.
-    void repair_selected_face() {
-        if (!service_) throw std::runtime_error("open a writable job service first");
-        if (!document_ || path_.empty()) throw std::runtime_error("load a mesh with UVs first");
-        const auto face = uv_view_selected_face(uv_);
-        if (!face) throw std::runtime_error("select a UV face to repair");
-        const fs::path folder = service_root_ / L".uzasset-edits";
-        fs::create_directories(folder);
-        fs::path changes;
-        for (unsigned attempt = 0; attempt < 100 && changes.empty(); ++attempt) {
-            const fs::path candidate = folder / (L"uv-changes-" + std::to_wstring(GetTickCount64()) + L"-" +
-                                                 std::to_wstring(attempt) + L".json");
-            const HANDLE file = CreateFileW(candidate.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (file == INVALID_HANDLE_VALUE) continue;
-            const std::string body = nlohmann::json{{"schema", "uzasset.uv-changes/1"}, {"triangles", {*face}}}.dump() + "\n";
-            DWORD written = 0;
-            const bool ok = WriteFile(file, body.data(), static_cast<DWORD>(body.size()), &written, nullptr) && written == body.size();
-            CloseHandle(file);
-            if (!ok) throw std::runtime_error("cannot write the UV change request");
-            changes = candidate;
-        }
-        if (changes.empty()) throw std::runtime_error("cannot create a new UV change request file");
-        const std::string mesh = narrow(path_.wstring());
-        submit_spec({{"operation", "uv.repair"},
-                     {"sources", {{"mesh", mesh}, {"previous", mesh}, {"changes", narrow(changes.wstring())}}},
-                     {"parameters", nlohmann::json::object()}});
-        message_ = L"Repairing UV face " + std::to_wstring(*face);
-        update_status();
     }
 
     // The form lists the registry's operations; choosing one fills the request with its source names and the
@@ -1859,15 +1098,7 @@ private:
     void fill_form_template() {
         const ops::Descriptor* descriptor = ops::find(form_operation());
         if (!descriptor) return;
-        nlohmann::json request{{"sources", nlohmann::json::object()}, {"parameters", nlohmann::json::object()}};
-        std::string hint = descriptor->description + "\r\nSources are paths inside the service root " +
-                           narrow(service_root_.wstring()) + ".\r\n";
-        for (const auto& name : descriptor->sources) request["sources"][name] = "";
-        for (const auto& parameter : descriptor->parameters) {
-            if (!parameter.default_value.is_null()) request["parameters"][parameter.name] = parameter.default_value;
-            hint += parameter.name + ": " + ops::parameters_schema(*descriptor).at("properties").at(parameter.name).dump() + "\r\n";
-        }
-        std::string text = request.dump(2);
+        const auto [text, hint] = submission_template(*descriptor);
         std::string crlf;
         for (const char c : text) crlf += c == '\n' ? std::string("\r\n") : std::string(1, c);
         SetWindowTextW(form_request_, widen(crlf).c_str());
@@ -1907,105 +1138,6 @@ private:
         return DefWindowProcW(window, message, wparam, lparam);
     }
 
-    void finish_submit(JobResult& result) {
-        if (result.job_id.empty()) { // refused before the service accepted anything
-            message_ = L"Error: submission: " + widen(result.error);
-            return;
-        }
-        // Every terminal job is listed from the owned store; a success then opens through the verified path.
-        open_after_listing_ = result.job_id;
-        open_submitted_ = result.job_state == "succeeded";
-        const std::wstring outcome = L"Job " + widen(result.job_id) + L" ended " + widen(result.job_state) +
-                                     (result.error.empty() ? L"" : L": " + widen(result.error));
-        schedule([this, store = service_store_] { start_store(store, std::nullopt); });
-        message_ = outcome;
-    }
-
-    void start_store(const fs::path& folder, std::optional<JobSelection> restore) {
-        cancel_ = std::make_shared<std::atomic<bool>>(false);
-        message_ = L"Reading job store " + folder.wstring();
-        const auto generation = generation_;
-        begin_job(JobKind::store, [folder, restore, generation, cancel = cancel_] {
-            JobResult result;
-            result.kind = JobKind::store;
-            result.store = folder;
-            result.wanted = restore;
-            result.intent = restore ? Intent::restore : Intent::show;
-            try {
-                result.jobs = browse_job_store(folder);
-            } catch (const std::exception& failure) {
-                result.error = failure.what();
-            }
-            result.cancelled = cancel->load();
-            result.generation = generation;
-            return result;
-        });
-    }
-
-    void start_verify(const fs::path& store, const std::string& id, Intent intent, std::optional<JobSelection> wanted) {
-        cancel_ = std::make_shared<std::atomic<bool>>(false);
-        message_ = L"Verifying job " + widen(id) + L" (report and outputs)";
-        DWORD delay = 0; // Test hook: UZASSET_TEST_VERIFY_DELAY_MS holds verification so its responsiveness is testable.
-        wchar_t value[32]{};
-        if (GetEnvironmentVariableW(L"UZASSET_TEST_VERIFY_DELAY_MS", value, 32)) delay = wcstoul(value, nullptr, 10);
-        std::uint64_t budget = kMaxVerifyBytes; // Test hook: UZASSET_TEST_VERIFY_BUDGET_BYTES lowers the byte budget.
-        if (GetEnvironmentVariableW(L"UZASSET_TEST_VERIFY_BUDGET_BYTES", value, 32)) budget = wcstoull(value, nullptr, 10);
-        const auto generation = generation_;
-        begin_job(JobKind::verify, [store, id, intent, wanted, delay, budget, generation, cancel = cancel_] {
-            JobResult result;
-            result.kind = JobKind::verify;
-            result.store = store;
-            result.intent = intent;
-            result.wanted = wanted;
-            for (DWORD waited = 0; waited < delay && !cancel->load(); waited += 50) Sleep(50);
-            try {
-                if (cancel->load()) throw std::runtime_error("Verification cancelled");
-                result.job = verify_stored_job(store, id, budget, cancel.get());
-            } catch (const std::exception& failure) {
-                result.error = failure.what();
-            }
-            result.cancelled = cancel->load();
-            result.generation = generation;
-            test_barrier(L"UZASSET_TEST_VERIFY_BARRIER", id);
-            return result;
-        });
-        SetWindowTextW(details_, (L"Job " + widen(id) + L"\r\nVerifying report and outputs...").c_str());
-    }
-
-    void finish_load(JobResult& result) {
-        const auto job = std::exchange(pending_job_, std::nullopt);
-        if (!result.error.empty()) {
-            message_ = L"Error: cannot load " + path_.filename().wstring() + L": " + widen(result.error);
-            return;
-        }
-        // The loader hashed the bytes it parsed: they must be the bytes the receipt published.
-        // Exactly one loaded file: a GLB that pulls external buffers/images is refused, not partly verified.
-        if (job && (result.document->loaded.source_files.size() != 1 ||
-                    result.document->loaded.source_files.front().sha256 != job->sha256)) {
-            message_ = L"Error: INTEGRITY FAILURE: output " + widen(job->output) + L" of job " + widen(job->job) +
-                       L" changed after its receipt check; not opened";
-            return;
-        }
-        document_ = std::move(result.document);
-        uv_view_set_mesh(uv_, &document_->loaded.mesh, &document_->report);
-        populate_materials();
-        populate_channels();
-        populate_faces();
-        uv_view_fit(uv_);
-        message_ = document_->loaded.limitations.empty() ? std::wstring(L"Loaded")
-            : L"Loaded with " + std::to_wstring(document_->loaded.limitations.size()) + L" importer limitations";
-        SetWindowTextW(hwnd_, (std::wstring(kTitle) + L" - " + document_->path.filename().wstring()).c_str());
-        if (job) {
-            loaded_job_ = job;
-            message_ += L"; job result opened";
-            try {
-                save_settings(*job);
-            } catch (const std::exception& failure) {
-                message_ += L"; Error: selection not saved: " + widen(failure.what());
-            }
-        }
-    }
-
     std::optional<fs::path> choose_folder() {
         if (hidden_) return std::nullopt; // hidden test runs never open a dialog
         IFileOpenDialog* dialog = nullptr;
@@ -2032,55 +1164,7 @@ private:
         return folder;
     }
 
-    // Read-only listing on the worker: receipts validated as the job service validates them; no writer runs.
-    void open_store(const fs::path& requested, std::optional<JobSelection> restore = std::nullopt) {
-        std::error_code error;
-        auto folder = fs::absolute(requested, error);
-        if (error) folder = requested;
-        schedule([this, folder, restore] { start_store(folder, restore); });
-    }
-
-    void finish_store(JobResult& result) {
-        if (!result.error.empty()) {
-            message_ = L"Error: cannot open job store " + result.store.wstring() + L": " + widen(result.error);
-            return;
-        }
-        store_ = result.store;
-        jobs_ = std::move(result.jobs);
-        SendMessageW(jobs_list_, LB_RESETCONTENT, 0, 0);
-        for (std::size_t i = 0; i < jobs_.size(); ++i) {
-            const auto& job = jobs_[i];
-            const std::wstring text = job.receipt.is_object()
-                ? widen(job.receipt.at("state").get<std::string>() + "  " + job.receipt.at("operation").get<std::string>() +
-                        "  " + job.id)
-                : L"INVALID RECEIPT  " + widen(job.id);
-            const auto row = SendMessageW(jobs_list_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
-            if (row < 0) throw std::runtime_error("Cannot fill the job list");
-            SendMessageW(jobs_list_, LB_SETITEMDATA, static_cast<WPARAM>(row), static_cast<LPARAM>(i));
-        }
-        SetWindowTextW(jobs_label_, (L"&Jobs in " + store_.filename().wstring() + L" (" + std::to_wstring(jobs_.size()) +
-                                     L")").c_str());
-        SetWindowTextW(details_, L"");
-        message_ = L"Job store opened read-only: " + store_.wstring();
-        if (!open_after_listing_.empty() && store_ == service_store_) {
-            const std::string id = std::exchange(open_after_listing_, {});
-            select_job_row(id);
-            message_ = L"Job " + widen(id) + L" listed";
-            if (std::exchange(open_submitted_, false)) start_verify(store_, id, Intent::open, std::nullopt);
-            return;
-        }
-        if (result.wanted) {
-            select_job_row(result.wanted->job);
-            const auto index = selected_job_index();
-            if (!index || jobs_[*index].id != result.wanted->job) {
-                message_ = L"Error: saved job " + widen(result.wanted->job) + L" is no longer in the store; nothing opened";
-                return;
-            }
-            start_verify(store_, result.wanted->job, Intent::restore, result.wanted);
-        }
-    }
-
-    std::optional<std::size_t> selected_job_index() const {
+    std::optional<std::size_t> selected_job_index() const override {
         const auto row = SendMessageW(jobs_list_, LB_GETCURSEL, 0, 0);
         if (row == LB_ERR) return std::nullopt;
         const auto data = SendMessageW(jobs_list_, LB_GETITEMDATA, static_cast<WPARAM>(row), 0);
@@ -2088,7 +1172,7 @@ private:
         return static_cast<std::size_t>(data);
     }
 
-    void select_job_row(const std::string& id) {
+    void select_job_row(const std::string& id) override {
         SendMessageW(jobs_list_, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
         for (std::size_t i = 0; i < jobs_.size(); ++i)
             if (jobs_[i].id == id) {
@@ -2099,107 +1183,15 @@ private:
             }
     }
 
-    // Every selection rereads the receipt and rehashes the report and outputs on the worker.
-    void show_selected_job() {
-        if (const auto index = selected_job_index()) {
-            const auto id = jobs_[*index].id;
-            schedule([this, id, store = store_] { start_verify(store, id, Intent::show, std::nullopt); });
+    void show_jobs() override {
+        SendMessageW(jobs_list_, LB_RESETCONTENT, 0, 0);
+        for (std::size_t i = 0; i < jobs_.size(); ++i) {
+            const auto row = SendMessageW(jobs_list_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(job_row_text(jobs_[i]).c_str()));
+            if (row < 0) throw std::runtime_error("Cannot fill the job list");
+            SendMessageW(jobs_list_, LB_SETITEMDATA, static_cast<WPARAM>(row), static_cast<LPARAM>(i));
         }
-        update_commands();
-        update_status();
-    }
-
-    void open_selected_job() {
-        if (preview_.process) {
-            message_ = L"Close the current 3D preview before changing the asset";
-            update_status();
-            return;
-        }
-        if (const auto index = selected_job_index()) {
-            const auto id = jobs_[*index].id;
-            schedule([this, id, store = store_] { start_verify(store, id, Intent::open, std::nullopt); });
-        }
-    }
-
-    // Opens a succeeded job's GLB only when its receipt, report and outputs passed; a restore also requires the
-    // exact saved output with the exact saved hash and never substitutes another output.
-    void finish_verify(JobResult& result) {
-        if (!result.error.empty() || !result.job) {
-            message_ = L"Error: cannot verify job: " + widen(result.error);
-            return;
-        }
-        const auto& job = *result.job;
-        if (result.store == store_)
-            for (auto& entry : jobs_)
-                if (entry.id == job.id) entry = job;
-        SetWindowTextW(details_, job_details(job).c_str());
-        const auto id = widen(job.id);
-        if (!job.receipt.is_object()) {
-            message_ = L"Error: INTEGRITY FAILURE: job " + id + L" receipt rejected: " + widen(job.problem);
-            return;
-        }
-        const auto state = job.receipt.at("state").get<std::string>();
-        if (state == "succeeded" && !job.verified) {
-            message_ = L"Error: job " + id + L" " + widen(job.limit) + L"; result not opened";
-            return;
-        }
-        const bool broken = state == "succeeded" && (!job.report_ok || !job.outputs_ok);
-        if (broken) {
-            message_ = L"Error: INTEGRITY FAILURE: job " + id +
-                       (!job.report_ok ? L" report.json does not match report_sha256" : L" outputs do not match the receipt") +
-                       L"; result not opened";
-            return;
-        }
-        if (result.intent == Intent::show) {
-            message_ = L"Job " + id + L" selected; " + (state == "succeeded" ? L"report and outputs verified" : widen(state));
-            return;
-        }
-        if (state != "succeeded") {
-            message_ = L"Job " + id + L" is " + widen(state) + L": it has no result to open";
-            return;
-        }
-        const nlohmann::json none = nlohmann::json::array();
-        const nlohmann::json* chosen = nullptr;
-        for (const auto& output : job.receipt.contains("outputs") ? job.receipt.at("outputs") : none) {
-            const auto name = output.at("name").get<std::string>();
-            if (result.wanted ? name == result.wanted->output : (!chosen && is_mesh_output(name))) chosen = &output;
-        }
-        if (result.wanted) {
-            if (!chosen) {
-                message_ = L"Error: saved output " + widen(result.wanted->output) + L" is no longer in job " + id +
-                           L"; nothing opened";
-                return;
-            }
-            if (chosen->at("sha256").get<std::string>() != result.wanted->sha256) {
-                message_ = L"Error: saved output " + widen(result.wanted->output) + L" of job " + id +
-                           L" has a different SHA-256 than the saved selection; nothing opened";
-                return;
-            }
-            if (!is_mesh_output(result.wanted->output)) {
-                message_ = L"Error: saved output " + widen(result.wanted->output) + L" is not a self-contained GLB";
-                return;
-            }
-        }
-        if (!chosen) {
-            message_ = L"Job " + id + L" has no self-contained GLB output to open (.gltf results are not opened); "
-                       L"its report is in the job details";
-            return;
-        }
-        JobSelection selection{result.store, job.id, chosen->at("name").get<std::string>(), chosen->at("sha256").get<std::string>()};
-        const auto path = result.store / L"jobs" / fs::path(job.id) / L"outputs" / fs::path(widen(selection.output));
-        start_load(path, std::move(selection));
-    }
-
-    void restore_selection() {
-        const auto selection = load_settings();
-        if (!selection) return;
-        std::error_code error;
-        if (!fs::is_directory(selection->store, error)) {
-            message_ = L"Error: saved job store no longer exists: " + selection->store.wstring();
-            update_status();
-            return;
-        }
-        open_store(selection->store, selection);
+        SetWindowTextW(jobs_label_, (L"&Jobs in " + store_.filename().wstring() + L" (" + std::to_wstring(jobs_.size()) +
+                                     L")").c_str());
     }
 
     void populate_materials() {
@@ -2207,16 +1199,11 @@ private:
         SendMessageW(material_combo_, CB_RESETCONTENT, 0, 0);
         material_.reset();
         if (!document_) return;
-        const auto add = [&](const std::wstring& text, LPARAM data) {
+        for (const auto& [text, id] : material_rows()) {
             const auto row = SendMessageW(material_combo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
             if (row < 0) throw std::runtime_error("Cannot fill the material list");
-            SendMessageW(material_combo_, CB_SETITEMDATA, static_cast<WPARAM>(row), data);
-        };
-        add(L"All materials (" + std::to_wstring(document_->report.faces.size()) + L" triangles, " +
-            std::to_wstring(document_->diagnostic.size()) + L" diagnostic)", kAllMaterials);
-        for (const auto& domain : document_->domains)
-            add(L"Material " + std::to_wstring(domain.id) + L" (" + std::to_wstring(domain.faces) + L" triangles, " +
-                std::to_wstring(domain.diagnostic) + L" diagnostic)", static_cast<LPARAM>(domain.id));
+            SendMessageW(material_combo_, CB_SETITEMDATA, static_cast<WPARAM>(row), id ? static_cast<LPARAM>(*id) : kAllMaterials);
+        }
         SendMessageW(material_combo_, CB_SETCURSEL, 0, 0);
         uv_view_set_material(uv_, std::nullopt);
     }
@@ -2232,36 +1219,21 @@ private:
         update_status();
     }
 
-    std::wstring row_text(const FaceDiagnostic& face) const {
-        std::wstring text = L"#" + std::to_wstring(face.triangle) + L"  M" + std::to_wstring(face.material_domain) + L"  ";
-        std::wstring issues;
-        for (const auto& issue : face.issues) issues += (issues.empty() ? L"" : L", ") + widen(issue);
-        if (face.triangle < document_->overlaps.size() && document_->overlaps[face.triangle])
-            issues += (issues.empty() ? L"" : L", ") + std::wstring(L"overlap x") +
-                      std::to_wstring(document_->overlaps[face.triangle]);
-        text += issues;
-        if (face.density_px_cm) text += L"  " + number(*face.density_px_cm, 1) + L" px/cm";
-        return text;
-    }
-
     void populate_faces() {
         if (!faces_) return;
         SendMessageW(faces_, WM_SETREDRAW, FALSE, 0);
         SendMessageW(faces_, LB_RESETCONTENT, 0, 0);
         rows_.clear();
-        shown_ = matching_ = 0;
         bool failed = false;
+        shown_ = matching_ = 0;
         if (document_) {
-            const auto& faces = document_->report.faces;
-            SendMessageW(faces_, LB_INITSTORAGE, std::min<std::size_t>(document_->diagnostic.size(), kMaxRows), 64);
-            for (const auto index : document_->diagnostic) {
-                const auto& face = faces[index];
-                if (material_ && face.material_domain != *material_) continue;
-                ++matching_;
-                if (shown_ >= kMaxRows || failed) continue;
+            const auto indices = list_faces(kMaxRows);
+            SendMessageW(faces_, LB_INITSTORAGE, indices.size(), 64);
+            for (const auto index : indices) {
+                const auto& face = document_->report.faces[index];
                 const auto text = row_text(face);
                 const auto row = SendMessageW(faces_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
-                if (row < 0) { failed = true; continue; }
+                if (row < 0) { failed = true; break; }
                 SendMessageW(faces_, LB_SETITEMDATA, static_cast<WPARAM>(row), static_cast<LPARAM>(face.triangle));
                 rows_[face.triangle] = static_cast<int>(row);
                 ++shown_;
@@ -2320,8 +1292,8 @@ private:
         return fs::path(buffer);
     }
 
-    // CPU comparison of two capture PNGs (phase18 1.4): inputs from UZASSET_TEST_COMPARE ("first;second[;difference]")
-    // in tests, else two open dialogs and a save dialog for the optional difference image; runs on the owned worker.
+    // Inputs from UZASSET_TEST_COMPARE ("first;second[;difference]")
+    // in tests, else two open dialogs and a save dialog for the optional difference image.
     void compare_captures() {
         fs::path first, second, difference;
         if (const auto value = test_value(L"UZASSET_TEST_COMPARE")) {
@@ -2345,32 +1317,7 @@ private:
             first = *a;
             second = *b;
         }
-        message_ = L"Comparing " + first.filename().wstring() + L" with " + second.filename().wstring();
-        begin_job(JobKind::compare, [first, second, difference] {
-            JobResult result;
-            result.kind = JobKind::compare;
-            result.first = first;
-            result.second = second;
-            result.difference = difference;
-            try {
-                result.comparison = compare_png_files(first, second, difference);
-            } catch (const std::exception& failure) {
-                result.error = failure.what();
-            }
-            return result;
-        });
-    }
-
-    void finish_compare(JobResult& result) {
-        if (!result.error.empty()) {
-            message_ = L"Error: capture comparison: " + widen(result.error);
-            return;
-        }
-        const auto& c = result.comparison;
-        SetWindowTextW(details_, comparison_text(c, result.first, result.second, result.difference).c_str());
-        message_ = L"Compared " + result.first.filename().wstring() + L" with " + result.second.filename().wstring() + L": " +
-                   std::to_wstring(c.mismatching_pixels) + L" of " + std::to_wstring(c.compared_pixels) + L" pixels differ (max " +
-                   std::to_wstring(c.max_abs_difference) + L")" + (result.difference.empty() ? L"" : L"; difference image published");
+        Model::compare_captures(first, second, difference);
     }
 
     // The capture receipt (<png>.json) the hidden child published, read back once for the summary; never trusted
@@ -2526,8 +1473,10 @@ private:
         }
     }
 
-    void finish_cook(JobResult& result) {
+    void finish_cook(JobResult* done) override {
         const auto folder = std::exchange(cook_folder_, {});
+        if (!done) return remove_owned(folder);
+        auto& result = *done;
         try {
             if (!result.error.empty()) throw std::runtime_error("preview cook failed: " + result.error);
             if (!document_) throw std::runtime_error("no asset is loaded");
@@ -2692,11 +1641,7 @@ private:
     void shutdown() noexcept {
         if (shut_down_) return;
         shut_down_ = true;
-        {
-            std::lock_guard lock(shared_->mutex);
-            shared_->closing = true;
-        }
-        cancel_->store(true); // Store verification stops at its next 1 MiB chunk.
+        stop_jobs();
         if (preview_.process) {
             // A docked preview is asked to close first (it shuts its runtime down and exits 0); only one that does not
             // end within 3 s is ended by closing its kill-on-close job, like a capture child.
@@ -2707,26 +1652,18 @@ private:
             if (exited) remove_owned(preview_.folder);
             preview_ = {};
         }
-        if (worker_.joinable()) {
-            if (status_) {
-                SendMessageW(status_, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(L"Closing: waiting for the background job"));
-                UpdateWindow(status_);
-            }
-            if (WaitForSingleObject(worker_.native_handle(), 3000) != WAIT_OBJECT_0) {
-                // Import owns no source writes. Preserve any unfinished private cook directory.
-                OutputDebugStringW(L"UzAsset3D: forced-close-abandoned-worker (exit 1460)\n");
-                TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
-                std::abort();
-            }
-            worker_.join();
+        if (busy_ && status_) {
+            SendMessageW(status_, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(L"Closing: waiting for the background job"));
+            UpdateWindow(status_);
         }
-        {
-            std::lock_guard lock(shared_->mutex);
-            shared_->result.reset();
+        if (!wait_for_jobs(std::chrono::seconds(3))) {
+            // Import owns no source writes. Preserve any unfinished private cook directory.
+            OutputDebugStringW(L"UzAsset3D: forced-close-abandoned-worker (exit 1460)\n");
+            TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
+            std::abort();
         }
         if (form_) DestroyWindow(form_);
-        if (service_) service_->shutdown(); // Ends its workers; the store lock goes with the service.
-        service_.reset();
+        close_service();
         remove_owned(std::exchange(cook_folder_, {}));
     }
 };

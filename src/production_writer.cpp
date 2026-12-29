@@ -21,8 +21,11 @@
 #endif
 #include <spng.h>
 #ifndef _WIN32
+#include "uzasset/posix.hpp"
+
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -186,13 +189,16 @@ public:
 #ifdef _WIN32
             file_ = _wfsopen(path_.c_str(), L"wxN", _SH_DENYNO);   // O_CREAT | O_EXCL, shared as os.open opens it; not inherited
 #else
-            file_ = std::fopen(path_.c_str(), "wx");
+            // held by flock from its creation: a file with this name can be removed here while another runner has it open
+            const int fd = ::open(path_.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+            if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0) file_ = ::fdopen(fd, "w");
+            else if (fd >= 0) ::close(fd);
 #endif
             if (file_) return;
             std::error_code ec;
             const auto written = fs::last_write_time(path_, ec);
             if (!ec && fs::file_time_type::clock::now() - written > std::chrono::seconds(options.stale_seconds))
-                fs::remove(path_, ec);   // a lock left by a killed runner; a held one cannot be removed: wait on it
+                remove_unheld();   // a lock left by a killed runner; a held one cannot be removed: wait on it
             std::this_thread::sleep_for(std::chrono::milliseconds(options.wait_ms));
         }
         throw WriterBlocked("production.json is locked by another runner command; retry");
@@ -200,12 +206,34 @@ public:
     Lock(const Lock&) = delete;
     Lock& operator=(const Lock&) = delete;
     ~Lock() {
+#ifdef _WIN32
         std::fclose(file_);
         std::error_code ec;
         fs::remove(path_, ec);
+#else
+        std::error_code ec;
+        fs::remove(path_, ec);   // before the close: until then no other runner takes the name
+        std::fclose(file_);
+#endif
     }
 
 private:
+    // Windows refuses to remove a file that is open; here its flock tells, and the name must still be that file's.
+    void remove_unheld() {
+        std::error_code ec;
+#ifdef _WIN32
+        fs::remove(path_, ec);
+#else
+        const int fd = ::open(path_.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) return;
+        struct stat opened {}, named {};
+        if (::flock(fd, LOCK_EX | LOCK_NB) == 0 && ::fstat(fd, &opened) == 0 && ::lstat(path_.c_str(), &named) == 0 &&
+            opened.st_dev == named.st_dev && opened.st_ino == named.st_ino)
+            fs::remove(path_, ec);
+        ::close(fd);
+#endif
+    }
+
     fs::path path_;
     std::FILE* file_ = nullptr;
 };
@@ -230,13 +258,17 @@ void test_barrier() {
     const DWORD n = GetEnvironmentVariableW(L"UZ_PRODUCTION_TEST_BARRIER", buffer, 2048);
     if (n == 0 || n >= 2048) return;
     const fs::path folder(std::wstring(buffer, n));
+#else
+    const char* value = std::getenv("UZ_PRODUCTION_TEST_BARRIER");
+    if (!value || !*value) return;
+    const fs::path folder(value);
+#endif
     {
         std::ofstream entered(folder / "entered", std::ios::binary);
         entered << "entered";
     }
     std::error_code ec;
     for (int i = 0; i < 600 && !fs::exists(folder / "release", ec); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-#endif
 }
 
 #ifdef _WIN32
@@ -273,6 +305,12 @@ bool is_reparse(const fs::path& path) {
     const DWORD attributes = GetFileAttributesW(path.c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
+#else
+bool is_reparse(const fs::path& path) {
+    std::error_code ec;
+    return fs::is_symlink(path, ec);
+}
+#endif
 
 // The alias policy both runtimes apply (run.py writer_ownership.canonical): the creature lies strictly inside the
 // root, and no folder between them is a link or junction.
@@ -280,7 +318,9 @@ void require_plain_creature_path(const fs::path& root, const fs::path& creature_
     const auto key = [](const fs::path& p) {
         std::wstring s = p.lexically_normal().generic_wstring();
         while (s.size() > 1 && s.back() == L'/') s.pop_back();
+#ifdef _WIN32
         for (wchar_t& c : s) c = static_cast<wchar_t>(towlower(c));
+#endif
         return s;
     };
     const std::wstring base = key(root.empty() ? fs::current_path() : root);
@@ -295,16 +335,13 @@ void require_plain_creature_path(const fs::path& root, const fs::path& creature_
     }
     throw WriterBlocked("creature ownership path must be inside the repository");
 }
-#endif
 
 class OwnershipLease {
 public:
     OwnershipLease(const fs::path& root, const fs::path& creature_dir, bool exclusive, const LockOptions& options) {
         std::error_code ec;
         if (!fs::is_directory(creature_dir, ec)) throw WriterInvalid("no creature folder for the ownership lease: " + creature_dir.generic_string());
-#ifdef _WIN32
         require_plain_creature_path(root, creature_dir);
-#endif
         const fs::path path = creature_dir / ".production-ownership.lock";
         for (int i = 0; i < options.tries; ++i) {
 #ifdef _WIN32
@@ -316,8 +353,8 @@ public:
             if (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION)
                 throw WriterBlocked("cannot open the ownership lease " + path.generic_string() + " (error " + std::to_string(error) + ")");
 #else
-            fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-            if (fd_ < 0) throw WriterBlocked("cannot open the ownership lease " + path.generic_string());
+            fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
+            if (fd_ < 0) throw WriterBlocked("cannot open the ownership lease " + path.generic_string() + " (error " + std::to_string(errno) + ")");
             if (::flock(fd_, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0) break;
             ::close(fd_);
             fd_ = -1;
@@ -327,23 +364,37 @@ public:
         if (!held())
             throw WriterBlocked(exclusive ? "production ownership is in use by a running runner command (shared lease held); retry when it ends"
                                           : "production ownership is changing (init, restart, migrate or rollback holds the lease); retry");
-#ifdef _WIN32
         // a refusal after the open releases the handle first (the destructor does not run for a throwing constructor)
         const auto refuse = [&](const std::string& why) {
+#ifdef _WIN32
             CloseHandle(handle_);
             handle_ = INVALID_HANDLE_VALUE;
+#else
+            ::close(fd_);
+            fd_ = -1;
+#endif
             throw WriterBlocked(why);
         };
         // repository containment: the opened lease resolves under the root; the lease is no link and no hard-linked
         // alias; the Project folder (where the writer record lives) is no link or junction
+#ifdef _WIN32
         const std::wstring resolved_root = final_dir_of(root.empty() ? fs::current_path() : root);
         if (!resolves_under(final_path_of(handle_), resolved_root))
             refuse("the ownership lease " + path.generic_string() + " resolves outside the repository");
         BY_HANDLE_FILE_INFORMATION info{};
         if (!GetFileInformationByHandle(handle_, &info) || info.nNumberOfLinks != 1 || is_reparse(path))
             refuse("ownership lease cannot be an alias: " + path.generic_string());
-        if (is_reparse(creature_dir / "Project")) refuse("Project cannot be a link or junction");
+#else
+        // the opened file is <resolved creature>/<name>: the last component was opened without following a link
+        struct stat opened {}, named {};
+        const fs::path resolved_root = fs::canonical(root.empty() ? fs::current_path() : root, ec);
+        const fs::path resolved = ec ? fs::path() : fs::canonical(creature_dir, ec) / path.filename();
+        if (ec || ::fstat(fd_, &opened) != 0 || ::lstat(resolved.c_str(), &named) != 0 || opened.st_dev != named.st_dev ||
+            opened.st_ino != named.st_ino || resolved.lexically_relative(resolved_root).begin()->string() == "..")
+            refuse("the ownership lease " + path.generic_string() + " resolves outside the repository");
+        if (opened.st_nlink != 1) refuse("ownership lease cannot be an alias: " + path.generic_string());
 #endif
+        if (is_reparse(creature_dir / "Project")) refuse("Project cannot be a link or junction");
         if (!exclusive) test_barrier();
     }
     OwnershipLease(const OwnershipLease&) = delete;
@@ -1874,7 +1925,7 @@ double file_mtime_seconds(const fs::path& path) {
 #else
     std::error_code ec;
     const auto t = fs::last_write_time(path, ec);
-    return std::chrono::duration<double>(t.time_since_epoch()).count();
+    return ec ? 0.0 : std::chrono::duration<double>(std::chrono::file_clock::to_sys(t).time_since_epoch()).count();
 #endif
 }
 double unix_now_seconds() {
@@ -1883,6 +1934,7 @@ double unix_now_seconds() {
 
 // ---- subprocess on this platform -------------------------------------------------------------------------------
 
+#ifdef _WIN32
 // subprocess.list2cmdline: the MS C runtime quoting rules Python applies to every argv on Windows.
 std::string list2cmdline(const std::vector<std::string>& argv) {
     std::string result;
@@ -1912,6 +1964,7 @@ std::string list2cmdline(const std::vector<std::string>& argv) {
     }
     return result;
 }
+#endif
 
 struct RunOutcome {
     std::optional<std::int64_t> exit_code;   // None when the process was killed on timeout
@@ -2100,8 +2153,24 @@ RunOutcome run_bounded(const std::vector<std::string>& argv, const fs::path& cwd
     CloseHandle(pi.hProcess);
     if (job) CloseHandle(job);
 #else
-    (void)argv; (void)cwd; (void)env_name; (void)env_value; (void)log; (void)timeout; (void)input; (void)split_stderr;
-    outcome.error = "OSError: the native runner drives processes on Windows only";
+    posix::Command command{argv, cwd, env_name, env_value, log, {}, split_stderr,
+                           std::chrono::milliseconds(static_cast<std::int64_t>(std::clamp(timeout, 1.0, 1e9) * 1000.0))};
+    if (input) command.input = *input;
+    try {
+        posix::Outcome run = posix::run(command);
+        outcome.timed_out = run.timed_out;
+        if (!run.timed_out) outcome.exit_code = run.exit_code;
+        outcome.output = std::move(run.out);
+        outcome.error_output = std::move(run.err);
+    } catch (const posix::StartError& e) {
+        outcome.error = std::string(e.code().value() == ENOENT ? "FileNotFoundError" : "OSError") + ": [Errno " +
+                        std::to_string(e.code().value()) + "] cannot start " + argv[0];
+        return outcome;
+    } catch (const std::system_error& e) {
+        outcome.error = std::string("OSError: ") + e.what();
+        return outcome;
+    }
+    outcome.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 #endif
     return outcome;
 }
@@ -2203,7 +2272,8 @@ bool fnmatch(const std::string& name, const std::string& pattern) {
     return fnmatch_at(normcase(name), 0, normcase(pattern), 0);
 }
 
-// os.scandir names in the file system's order (FindFirstFileW: the same order Python sees).
+// os.scandir names in the file system's order (FindFirstFileW: the same order Python sees). NTFS lists names in
+// order; a Linux file system does not, so they are sorted here.
 std::vector<std::pair<std::string, bool>> listdir(const fs::path& dir) {
     std::vector<std::pair<std::string, bool>> out;
     std::error_code ec;
@@ -2211,16 +2281,25 @@ std::vector<std::pair<std::string, bool>> listdir(const fs::path& dir) {
         std::error_code probe;
         out.emplace_back(u8str(it->path().filename()), fs::is_directory(it->path(), probe));
     }
+#ifndef _WIN32
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return posix::listed_before(a.first, b.first); });
+#endif
     return out;
 }
 
-std::pair<std::string, std::string> py_split(const std::string& path) {   // os.path.split (Windows separators)
-    std::size_t at = path.find_last_of("\\/");
+#ifdef _WIN32
+constexpr std::string_view kSeparators = "\\/";   // os.path.sep first
+#else
+constexpr std::string_view kSeparators = "/";
+#endif
+
+std::pair<std::string, std::string> py_split(const std::string& path) {   // os.path.split
+    std::size_t at = path.find_last_of(kSeparators);
     if (at == std::string::npos) return {"", path};
     std::string head = path.substr(0, at + 1), tail = path.substr(at + 1);
     // strip trailing separators from head unless it is all separators (or a drive root)
     std::size_t keep = head.size();
-    while (keep > 0 && (head[keep - 1] == '\\' || head[keep - 1] == '/')) --keep;
+    while (keep > 0 && kSeparators.find(head[keep - 1]) != std::string_view::npos) --keep;
     if (keep > 0 && !(keep == 2 && head[1] == ':')) head.resize(keep);
     else if (keep == 2 && head[1] == ':') head.resize(3);
     return {head, tail};
@@ -2228,8 +2307,8 @@ std::pair<std::string, std::string> py_split(const std::string& path) {   // os.
 
 std::string py_join(const std::string& a, const std::string& b) {   // os.path.join
     if (a.empty()) return b;
-    if (a.back() == '\\' || a.back() == '/') return a + b;
-    return a + "\\" + b;
+    if (kSeparators.find(a.back()) != std::string_view::npos) return a + b;
+    return a + kSeparators.front() + b;
 }
 
 bool is_hidden(const std::string& name) { return !name.empty() && name[0] == '.'; }

@@ -4,6 +4,7 @@ param([string]$Exe, [switch]$FixtureOnly, [string]$WorkRoot = '', [string]$Fixtu
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'png.ps1')
 $ctx = @{ Count = 0 }
 $outRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../out'))
 $workRoot = if ($WorkRoot) { [IO.Path]::GetFullPath($WorkRoot) } else { Join-Path $outRoot 'test-work' }
@@ -100,6 +101,51 @@ function Cook([string]$InputPath, [string]$OutputPath, [string[]]$Extra = @()) {
     }
 }
 
+# PNG files are made here: System.Drawing does it on Windows only.
+function Crc32([byte[]]$Bytes) {
+    [int64]$crc = 4294967295
+    foreach ($b in $Bytes) {
+        $crc = $crc -bxor $b
+        for ($k = 0; $k -lt 8; $k++) {
+            if ($crc -band 1) { $crc = ($crc -shr 1) -bxor 3988292384 } else { $crc = $crc -shr 1 }
+        }
+    }
+    return [uint32]($crc -bxor 4294967295)
+}
+
+function Be32([Collections.Generic.List[byte]]$Out, [uint32]$Value) {
+    foreach ($shift in 24, 16, 8, 0) { $Out.Add([byte](($Value -shr $shift) -band 0xFF)) }
+}
+
+function Add-Chunk([Collections.Generic.List[byte]]$Png, [string]$Type, [byte[]]$Data) {
+    Be32 $Png ([uint32]$Data.Length)
+    $body = [Collections.Generic.List[byte]]::new()
+    $body.AddRange([Text.Encoding]::ASCII.GetBytes($Type))
+    $body.AddRange($Data)
+    $Png.AddRange($body)
+    Be32 $Png (Crc32 $body.ToArray())
+}
+
+function New-PngBytes([int]$W, [int]$H, [scriptblock]$Pixel) {
+    $lines = [IO.MemoryStream]::new()
+    for ($y = 0; $y -lt $H; $y++) {
+        $lines.WriteByte(0)
+        for ($x = 0; $x -lt $W; $x++) { $c = & $Pixel $x $y; foreach ($v in $c.R, $c.G, $c.B) { $lines.WriteByte($v) } }
+    }
+    $packed = [IO.MemoryStream]::new()
+    $zlib = [IO.Compression.ZLibStream]::new($packed, [IO.Compression.CompressionLevel]::Optimal, $true)
+    $zlib.Write($lines.ToArray(), 0, [int]$lines.Length); $zlib.Dispose()
+    $png = [Collections.Generic.List[byte]]::new([byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+    $ihdr = [Collections.Generic.List[byte]]::new()
+    Be32 $ihdr ([uint32]$W); Be32 $ihdr ([uint32]$H)
+    $ihdr.AddRange([byte[]](8, 2, 0, 0, 0))
+    Add-Chunk $png 'IHDR' $ihdr.ToArray()
+    Add-Chunk $png 'IDAT' $packed.ToArray()
+    Add-Chunk $png 'IEND' ([byte[]]@())
+    return , $png.ToArray()
+}
+
+# Colours of an 8-bit grey, RGB or RGBA PNG without interlace, by 'x,y'.
 function Read-Mesh([string]$Path) {
     $bytes = [IO.File]::ReadAllBytes($Path)
     Check ($bytes.Length -ge 96) 'mesh contains header, LOD and submesh records'
@@ -343,14 +389,7 @@ try {
     Check ((Cook $source $badSelection @('--select-face', '-1')).Code -eq 1 -and -not (Test-Path -LiteralPath $badSelection)) 'a negative face index is refused'
 
     # ---- compare-captures (phase18 1.4): CPU comparison of two PNGs, no renderer ----
-    Add-Type -AssemblyName System.Drawing
-    function Write-Png([string]$Path, [int]$W, [int]$H, [scriptblock]$Pixel) {
-        $bitmap = [Drawing.Bitmap]::new($W, $H, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
-        try {
-            for ($y = 0; $y -lt $H; $y++) { for ($x = 0; $x -lt $W; $x++) { $bitmap.SetPixel($x, $y, (& $Pixel $x $y)) } }
-            $bitmap.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
-        } finally { $bitmap.Dispose() }
-    }
+    function Write-Png([string]$Path, [int]$W, [int]$H, [scriptblock]$Pixel) { [IO.File]::WriteAllBytes($Path, (New-PngBytes $W $H $Pixel)) }
     $pngA = Join-Path $work 'compare-a.png'; $pngB = Join-Path $work 'compare-b.png'; $pngSmall = Join-Path $work 'compare-small.png'
     Write-Png $pngA 16 8 { param($x, $y) [Drawing.Color]::FromArgb(10 * $x, 20 * $y, 100) }
     # B differs from A in a 3 x 2 block at (4..6, 2..3) by +40 red and nowhere else.
@@ -367,11 +406,9 @@ try {
     Check ([Math]::Abs($diffJson.mismatch_fraction - 6.0 / 128.0) -lt 1e-12 -and [Math]::Abs($diffJson.mean_abs_difference - (6.0 * 40.0) / (3.0 * 128.0)) -lt 1e-9) 'mismatch fraction and mean difference computed over every pixel and channel'
     Check ($diffJson.mismatch_box.left -eq 4 -and $diffJson.mismatch_box.top -eq 2 -and $diffJson.mismatch_box.right -eq 6 -and $diffJson.mismatch_box.bottom -eq 3) 'mismatch box bounds the changed block'
     Check ((Test-Path -LiteralPath $diffPng) -and (Get-FileHash -LiteralPath $diffPng -Algorithm SHA256).Hash.ToLowerInvariant() -eq $diffJson.difference_sha256) 'difference image published and hashed'
-    $diffBitmap = [Drawing.Bitmap]::new($diffPng)
-    try {
-        Check ($diffBitmap.Width -eq 16 -and $diffBitmap.Height -eq 8) 'difference image has the compared size'
-        Check ($diffBitmap.GetPixel(5, 2).R -eq 40 -and $diffBitmap.GetPixel(0, 0).R -eq 0 -and $diffBitmap.GetPixel(7, 2).R -eq 0) 'difference image holds the per-pixel maximum RGB difference'
-    } finally { $diffBitmap.Dispose() }
+    $diffPixels = Read-Png $diffPng
+    Check ($diffPixels.W -eq 16 -and $diffPixels.H -eq 8) 'difference image has the compared size'
+    Check ($diffPixels.P['5,2'].R -eq 40 -and $diffPixels.P['0,0'].R -eq 0 -and $diffPixels.P['7,2'].R -eq 0) 'difference image holds the per-pixel maximum RGB difference'
     $tolerant = Run-Exe @('compare-captures', $pngA, $pngB, '--tolerance', '40')
     Check ($tolerant.Code -eq 0 -and ($tolerant.Out | ConvertFrom-Json).mismatching_pixels -eq 0) 'a tolerance of 40 absorbs the 40-level difference'
     $diffHash = (Get-FileHash -LiteralPath $diffPng -Algorithm SHA256).Hash
@@ -402,13 +439,6 @@ try {
 
     # ---- Material views (phase18 1.4): the source GLB material carried into the scene ----
     function To-Engine($v) { return @($v[2], -$v[0], $v[1]) }   # the cook's det -1 position/direction mapping
-    function New-PngBytes([int]$W, [int]$H, [scriptblock]$Pixel, [string]$Format = 'Png') {
-        $bitmap = [Drawing.Bitmap]::new($W, $H, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
-        try {
-            for ($y = 0; $y -lt $H; $y++) { for ($x = 0; $x -lt $W; $x++) { $bitmap.SetPixel($x, $y, (& $Pixel $x $y)) } }
-            $stream = [IO.MemoryStream]::new(); $bitmap.Save($stream, [Drawing.Imaging.ImageFormat]::$Format); return ,$stream.ToArray()
-        } finally { $bitmap.Dispose() }
-    }
     # -TexturesJson replaces the generated textures array, -ExtraJson adds top-level members (samplers,
     # extensionsUsed), -VertexColors adds a COLOR_0 attribute.
     function Write-MaterialQuad([string]$Path, [byte[][]]$Images, [string[]]$Mimes, [string]$MaterialJson, [double[]]$Normal = $null,
@@ -450,10 +480,6 @@ try {
             foreach ($v in [uint32[]]@(0x46546C67, 2, (28 + $jsonBytes.Length + $bin.Count), $jsonBytes.Length, 0x4E4F534A)) { $writer.Write($v) }
             $writer.Write($jsonBytes); $writer.Write([uint32]$bin.Count); $writer.Write([uint32]0x004E4942); $writer.Write($bin.ToArray())
         } finally { $writer.Dispose(); $file.Dispose() }
-    }
-    function Read-Png([string]$Path) {
-        $bitmap = [Drawing.Bitmap]::new($Path)
-        try { $pixels = @{}; for ($y = 0; $y -lt $bitmap.Height; $y++) { for ($x = 0; $x -lt $bitmap.Width; $x++) { $pixels["$x,$y"] = $bitmap.GetPixel($x, $y) } }; return @{ W = $bitmap.Width; H = $bitmap.Height; P = $pixels } } finally { $bitmap.Dispose() }
     }
     # Base colour 4x4 quadrants, metallic-roughness 2x2 (G and B vary), occlusion 4x4 (R varies), normal 2x2 tilted +u.
     $baseBytes = New-PngBytes 4 4 { param($x, $y) if ($y -lt 2) { if ($x -lt 2) { [Drawing.Color]::FromArgb(255,0,0) } else { [Drawing.Color]::FromArgb(0,255,0) } } else { if ($x -lt 2) { [Drawing.Color]::FromArgb(0,0,255) } else { [Drawing.Color]::FromArgb(255,255,255) } } }
@@ -557,7 +583,7 @@ try {
         for ($axis = 0; $axis -lt 3; $axis++) { Check ([Math]::Abs($vertex[3 + $axis] - $expectedNormal[$axis]) -lt 1e-5) 'source normal (engine basis) written per corner' }
     }
     # A JPEG metallic-roughness texture cannot be decoded for the ORM: factors still apply, the reason is recorded.
-    $jpegMr = New-PngBytes 2 2 { param($x, $y) [Drawing.Color]::FromArgb(0, 128, 128) } 'Jpeg'
+    $jpegMr = [Convert]::FromBase64String('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAACAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z') # grey, 2 x 2
     $jpegSource = Join-Path $work 'jpeg mr.glb'
     Write-MaterialQuad $jpegSource @($baseBytes, $jpegMr) @('image/png', 'image/jpeg') '{"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":1},"metallicFactor":0.25,"roughnessFactor":0.5}}'
     $out = Join-Path $work 'material-jpeg'

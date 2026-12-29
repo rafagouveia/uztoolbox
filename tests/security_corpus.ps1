@@ -11,7 +11,8 @@ param(
 #   - API authentication: missing, wrong, truncated, wrong-scheme bearer; Origin and Host checks; query strings; weak or
 #     missing tokens at startup;
 #   - DLL search order: System32 copies of bcrypt.dll and comctl32.dll (the imports that are not KnownDLLs) planted
-#     beside a copy of the executable must not be mapped by the running process; DependentLoadFlags must be 0x800.
+#     beside a copy of the executable must not be mapped by the running process; DependentLoadFlags must be 0x800. On
+#     Linux the same with libc.so.6 and libm.so.6 (release_qualification.ps1 checks that no run path is recorded).
 # Loopback only (127.0.0.1); every UNC/device path is refused before any file or network access. No window opens.
 
 $ErrorActionPreference = 'Stop'
@@ -19,7 +20,9 @@ Set-StrictMode -Version Latest
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 $startedUtc = [DateTime]::UtcNow
 $work = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ('../out/test-work/security-' + [Guid]::NewGuid().ToString('N'))))
-$system32 = [Environment]::GetFolderPath('System')
+# The folder of the system libraries; on Linux it differs between distributions, and is where this process has libc from.
+$system32 = if ($IsWindows) { [Environment]::GetFolderPath('System') }
+    else { Split-Path -Parent ((Select-String -LiteralPath "/proc/$PID/maps" -Pattern '/\S+/libc\.so\.6$' | Select-Object -First 1).Matches[0].Value) }
 $result = [ordered]@{ schema = 'uzasset.security_corpus/1'; started_utc = $startedUtc.ToString('o'); exe = $Exe
     exe_sha256 = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash.ToLowerInvariant(); cases = [Collections.Generic.List[object]]::new() }
 $failures = 0
@@ -246,7 +249,7 @@ try {
     [IO.Directory]::CreateDirectory($outsideDir) | Out-Null
     [IO.File]::WriteAllBytes((Join-Path $outsideDir 'outside.glb'), $valid)
     [IO.File]::WriteAllBytes((Join-Path $store 'in-store.glb'), $valid)
-    $null = New-Item -ItemType Junction -Path (Join-Path $root 'ligacao') -Target $outsideDir
+    $null = New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $root 'ligacao') -Target $outsideDir
     $validHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($valid)).ToLowerInvariant()
     $paths = [ordered]@{ traversal = '../fora/outside.glb'; nested_traversal = 'a/../../fora/outside.glb'; absolute_root = '/fora/outside.glb'
         absolute_drive = 'C:/Windows/outside.glb'; unc_forward = '//uzasset-unreachable.invalid/share/x.glb'
@@ -304,12 +307,12 @@ try {
     # ---- DLL search order: System32 copies of the non-KnownDLL imports planted beside a copy of the executable ----
     # The serving process does not allow module enumeration by another process here, so a planted file counts as loaded
     # when it is mapped, which a write-exclusive open reveals; the running executable copy is the detector's control.
-    $image = [IO.File]::ReadAllBytes($Exe)
+    # On Linux /proc names the mapped files.
     $plant = Join-Path $work 'plant'
     [IO.Directory]::CreateDirectory($plant) | Out-Null
-    $copy = Join-Path $plant 'UzAsset3D.exe'
-    [IO.File]::WriteAllBytes($copy, $image)
-    $plantedDlls = @('bcrypt.dll', 'comctl32.dll')
+    $copy = Join-Path $plant (Split-Path -Leaf $Exe)
+    Copy-Item -LiteralPath $Exe -Destination $copy
+    $plantedDlls = $IsWindows ? @('bcrypt.dll', 'comctl32.dll') : @('libc.so.6', 'libm.so.6')
     foreach ($dll in $plantedDlls) { Copy-Item -LiteralPath (Join-Path $system32 $dll) -Destination (Join-Path $plant $dll) }
     $probeRoot = Join-Path $plant 'root'; $probeStore = Join-Path $probeRoot 'store'
     [IO.Directory]::CreateDirectory($probeStore) | Out-Null
@@ -322,30 +325,38 @@ try {
     $process = [Diagnostics.Process]::Start($probe)
     $processes.Add($process)
     $null = $process.StandardOutput.ReadToEndAsync(); $null = $process.StandardError.ReadToEndAsync()
+    function Test-Mapped([string]$Path) {
+        if ($IsLinux) { return [bool](Select-String -LiteralPath "/proc/$($process.Id)/maps" -SimpleMatch " $Path" -Quiet) }
+        try { $s = [IO.File]::Open($Path, 'Open', 'ReadWrite', 'None'); $s.Dispose(); return $false } catch { return $true }
+    }
     $loaded = $false; $t = [Diagnostics.Stopwatch]::StartNew()
     while ($t.Elapsed.TotalSeconds -lt 10 -and -not $process.HasExited -and -not $loaded) {
-        $loaded = ((tasklist /m bcrypt.dll /fi "PID eq $($process.Id)" /fo csv /nh) -join '') -match '"bcrypt[.]dll"'
+        $loaded = if ($IsWindows) { ((tasklist /m bcrypt.dll /fi "PID eq $($process.Id)" /fo csv /nh) -join '') -match '"bcrypt[.]dll"' }
+            else { Test-Mapped (Join-Path $system32 'libc.so.6') }
         if (-not $loaded) { $null = $process.WaitForExit(100) }
     }
-    function Test-Mapped([string]$Path) { try { $s = [IO.File]::Open($Path, 'Open', 'ReadWrite', 'None'); $s.Dispose(); return $false } catch { return $true } }
-    Record 'dll_search' 'probe_running' 'serving process alive with bcrypt.dll loaded' ($loaded -and -not $process.HasExited) @{ bcrypt_loaded = $loaded; exited = $process.HasExited }
+    $library = $IsWindows ? 'bcrypt.dll' : 'libc.so.6'
+    Record 'dll_search' 'probe_running' "serving process alive with $library loaded" ($loaded -and -not $process.HasExited) @{ library = $library; loaded = $loaded; exited = $process.HasExited }
     Record 'dll_search' 'detector_sees_running_image' 'the running executable copy is mapped' (Test-Mapped $copy)
     foreach ($dll in $plantedDlls) {
         $mapped = Test-Mapped (Join-Path $plant $dll)
-        Record 'dll_search' "planted_$($dll -replace '[.]dll$', '')_not_mapped" 'planted copy beside the executable is not mapped' (-not $mapped) @{ mapped = $mapped }
+        Record 'dll_search' "planted_$($dll -replace '[.](dll|so[.].*)$', '')_not_mapped" 'planted copy beside the executable is not mapped' (-not $mapped) @{ mapped = $mapped }
     }
     if (-not $process.HasExited) { $process.Kill($true); $null = $process.WaitForExit(5000) }
-    # Load configuration DependentLoadFlags (offset 78) restricts static imports to System32.
-    $pe = [BitConverter]::ToInt32($image, 0x3C); $optional = $pe + 24
-    $loadConfigRva = [BitConverter]::ToUInt32($image, $optional + 112 + 8 * 10)
-    $sections = [BitConverter]::ToUInt16($image, $pe + 6); $table = $optional + [BitConverter]::ToUInt16($image, $pe + 20); $offset = -1
-    for ($i = 0; $i -lt $sections; $i++) {
-        $at = $table + 40 * $i; $va = [BitConverter]::ToUInt32($image, $at + 12); $size = [BitConverter]::ToUInt32($image, $at + 8)
-        if ($loadConfigRva -ge $va -and $loadConfigRva -lt $va + $size) { $offset = [int]($loadConfigRva - $va + [BitConverter]::ToUInt32($image, $at + 20)) }
+    if ($IsWindows) {
+        # Load configuration DependentLoadFlags (offset 78) restricts static imports to System32.
+        $image = [IO.File]::ReadAllBytes($Exe)
+        $pe = [BitConverter]::ToInt32($image, 0x3C); $optional = $pe + 24
+        $loadConfigRva = [BitConverter]::ToUInt32($image, $optional + 112 + 8 * 10)
+        $sections = [BitConverter]::ToUInt16($image, $pe + 6); $table = $optional + [BitConverter]::ToUInt16($image, $pe + 20); $offset = -1
+        for ($i = 0; $i -lt $sections; $i++) {
+            $at = $table + 40 * $i; $va = [BitConverter]::ToUInt32($image, $at + 12); $size = [BitConverter]::ToUInt32($image, $at + 8)
+            if ($loadConfigRva -ge $va -and $loadConfigRva -lt $va + $size) { $offset = [int]($loadConfigRva - $va + [BitConverter]::ToUInt32($image, $at + 20)) }
+        }
+        if ($offset -lt 0) { throw 'Load configuration directory not found' }
+        $flags = [BitConverter]::ToUInt16($image, $offset + 78)
+        Record 'dll_search' 'dependent_load_flags_system32' 'DependentLoadFlags = 0x800' ($flags -eq 0x800) @{ flags = ('0x{0:X}' -f $flags) }
     }
-    if ($offset -lt 0) { throw 'Load configuration directory not found' }
-    $flags = [BitConverter]::ToUInt16($image, $offset + 78)
-    Record 'dll_search' 'dependent_load_flags_system32' 'DependentLoadFlags = 0x800' ($flags -eq 0x800) @{ flags = ('0x{0:X}' -f $flags) }
 } catch {
     $failures++
     $result.error = $_.Exception.Message

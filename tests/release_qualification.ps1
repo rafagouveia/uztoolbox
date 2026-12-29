@@ -9,16 +9,20 @@ param(
 # phase28 release qualification (CTest label "release"). Builds nothing: installs the already built configuration to a
 # fresh prefix under a path with spaces and non-ASCII characters, then checks
 #   - the package holds exactly UzAsset3D.exe, UzAsset3D.sbom.json and the SHA-256 manifest UzAsset3D.sha256, which
-#     matches the other two files;
+#     matches the other two files; on Linux the executable has no extension, and the workbench window, a program of its
+#     own, and its license are in the package and the manifest where they were built;
 #   - the PE import and delay-import inventory of every shipped binary names only the allow-listed Windows system DLLs
 #     (own PE parser), and dumpbin /dependents from the build machine's MSVC tools lists the same DLLs;
 #   - DLL search-order hardening: static imports resolve from System32 only (load-config DependentLoadFlags 0x800) and
 #     the executable imports SetDefaultDllDirectories;
+#   - on Linux instead, from the ELF dynamic section (own parser, and readelf lists the same): only allow-listed system
+#     libraries are needed, and no DT_RPATH or DT_RUNPATH adds a folder to their search;
 #   - every pinned third-party file hashes to the SHA-256 in third_party/README.md, and every file there is listed;
 #   - `--licenses` carries every README notice and the full text of every pinned license file;
 #   - the packaged SBOM is CycloneDX 1.5 and equals the README components, licenses, sources and hashes;
 #   - offline smoke: --help, --version, operations and one operation per registered namespace on generated fixtures,
-#     each spawned with PATH = System32 only (no Python/Node), with source hashes, peak working set and wall time.
+#     each spawned with PATH = System32 only, or on Linux an empty folder (no Python/Node), with source hashes, peak
+#     working set and wall time.
 # Writes a machine-readable result (default <Build>/release-qualification/release-qualification-<UTC>.json).
 # Not a clean-machine claim: it runs on the build machine with its installed runtimes present outside PATH.
 # Clean-machine mode (phase28 1.2): -Package <folder with the three package files> copies that package into the test
@@ -36,12 +40,12 @@ $spaced = Join-Path $work 'teste ação'
 $prefix = Join-Path $spaced 'pacote instalado'
 $fixtures = Join-Path $spaced 'entradas'
 $outputs = Join-Path $spaced 'saídas'
-$system32 = [Environment]::GetFolderPath('System')
+$system32 = $IsWindows ? [Environment]::GetFolderPath('System') : (Join-Path $work 'no programs')
 $result = [ordered]@{ schema = 'uzasset.release_qualification/1'; started_utc = $startedUtc.ToString('o'); config = $Config
-    machine = $env:COMPUTERNAME; os = [Environment]::OSVersion.VersionString; checks = [Collections.Generic.List[object]]::new() }
+    machine = [Environment]::MachineName; os = [Environment]::OSVersion.VersionString; checks = [Collections.Generic.List[object]]::new() }
 $failures = 0
 
-Add-Type -TypeDefinition @'
+if ($IsWindows) { Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class UzReleasePsapi {
@@ -60,7 +64,20 @@ public static class UzReleasePsapi {
         return (long)c.PeakWorkingSetSize.ToUInt64();
     }
 }
-'@
+'@ }
+
+# Linux keeps no counters of a process that ended: its peak resident size is read while it runs, every 2 ms. A run about
+# as short can end before it is read, and has none.
+function Wait-Exit([Diagnostics.Process]$Process, [int]$TimeoutSeconds) {
+    if ($IsWindows) { return $Process.WaitForExit($TimeoutSeconds * 1000) }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $script:sampledPeak = $null
+    do {
+        try { $Process.Refresh(); $peak = $Process.PeakWorkingSet64; if ($peak -gt 0) { $script:sampledPeak = $peak } } catch { }
+        if ($Process.WaitForExit(2)) { return $true }
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    return $false
+}
 
 function Check([string]$Name, [bool]$Pass, $Detail = $null) {
     $result.checks.Add([ordered]@{ check = $Name; pass = $Pass; detail = $Detail })
@@ -89,7 +106,7 @@ function Invoke-Sanitized([string]$File, [string[]]$Arguments, [int]$TimeoutSeco
     $info.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
     foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
     foreach ($key in @($info.Environment.Keys)) {
-        if ($key -match '^(PATH|PYTHON.*|NODE_.*|NPM_.*|VIRTUAL_ENV|CONDA_.*|UZASSET_TOKEN)$') { $null = $info.Environment.Remove($key) }
+        if ($key -match '^(PATH|PYTHON.*|NODE_.*|NPM_.*|VIRTUAL_ENV|CONDA_.*|LD_.*|UZASSET_TOKEN)$') { $null = $info.Environment.Remove($key) }
     }
     $info.Environment['PATH'] = $system32
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -97,13 +114,13 @@ function Invoke-Sanitized([string]$File, [string[]]$Arguments, [int]$TimeoutSeco
     $handle = $process.SafeHandle
     $out = $process.StandardOutput.ReadToEndAsync()
     $err = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+    if (-not (Wait-Exit $process $TimeoutSeconds)) {
         $process.Kill($true)
         throw "$([IO.Path]::GetFileName($File)) $($Arguments -join ' ') exceeded $TimeoutSeconds s"
     }
     $process.WaitForExit()
     $timer.Stop()
-    $peak = [UzReleasePsapi]::PeakWorkingSet($handle.DangerousGetHandle())
+    $peak = $IsWindows ? [UzReleasePsapi]::PeakWorkingSet($handle.DangerousGetHandle()) : $sampledPeak
     $record = @{ Code = $process.ExitCode; Out = $out.GetAwaiter().GetResult(); Err = $err.GetAwaiter().GetResult()
         WallMs = [Math]::Round($timer.Elapsed.TotalMilliseconds, 1); PeakWorkingSetBytes = $peak }
     $process.Dispose()
@@ -176,6 +193,29 @@ function Get-PeImports([string]$Path) {
     }
     return @{ Machine = $machine; Subsystem = $subsystem; Imports = @($imports); DelayImports = @($delay); Functions = $functions
         DependentLoadFlags = $dependentLoadFlags }
+}
+
+# Machine, needed libraries and run paths of an ELF64 image, read from its dynamic section.
+function Get-ElfImports([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ([BitConverter]::ToUInt32($bytes, 0) -ne 0x464C457F -or $bytes[4] -ne 2 -or $bytes[5] -ne 1) { throw 'Not a little-endian ELF64 image' }
+    $table = [int][BitConverter]::ToUInt64($bytes, 32)
+    $segments = for ($i = 0; $i -lt [BitConverter]::ToUInt16($bytes, 56); $i++) {
+        $at = $table + $i * [BitConverter]::ToUInt16($bytes, 54)
+        @{ Type = [BitConverter]::ToUInt32($bytes, $at); Raw = [BitConverter]::ToUInt64($bytes, $at + 8)
+            Va = [BitConverter]::ToUInt64($bytes, $at + 16); Size = [BitConverter]::ToUInt64($bytes, $at + 32) }
+    }
+    $dynamic = @($segments | Where-Object { $_.Type -eq 2 })
+    if ($dynamic.Count -ne 1) { throw 'Not a dynamically linked image' }
+    $entries = for ($at = [int]$dynamic[0].Raw; [BitConverter]::ToInt64($bytes, $at) -ne 0; $at += 16) {
+        @{ Tag = [BitConverter]::ToInt64($bytes, $at); Value = [BitConverter]::ToUInt64($bytes, $at + 8) }
+    }
+    $strings = @($entries | Where-Object { $_.Tag -eq 5 })[0].Value   # DT_STRTAB, an address: PT_LOAD gives its offset
+    $load = @($segments | Where-Object { $_.Type -eq 1 -and $strings -ge $_.Va -and $strings -lt $_.Va + $_.Size })[0]
+    $text = { param([long]$Tag) foreach ($entry in $entries) { if ($entry.Tag -eq $Tag) {
+        $o = [int]($strings - $load.Va + $load.Raw + $entry.Value); $e = $o; while ($bytes[$e] -ne 0) { $e++ }
+        [Text.Encoding]::UTF8.GetString($bytes, $o, $e - $o) } } }
+    return @{ Machine = [BitConverter]::ToUInt16($bytes, 18); Needed = @(& $text 1); RunPaths = @(@(& $text 15) + @(& $text 29)) }
 }
 
 # Machine-readable component records of third_party/README.md.
@@ -329,66 +369,98 @@ try {
         Check 'package.install' ($LASTEXITCODE -eq 0) @{ prefix = $prefix; log = (@($install) -join "`n") }
     }
     $entries = @(Get-ChildItem -LiteralPath $prefix -Recurse -Force | ForEach-Object { [IO.Path]::GetRelativePath($prefix, $_.FullName) } | Sort-Object)
-    Check 'package.exactly_exe_sbom_and_checksums' (($entries -join '|') -eq 'UzAsset3D.exe|UzAsset3D.sbom.json|UzAsset3D.sha256') @{ entries = $entries }
-    $exe = Join-Path $prefix 'UzAsset3D.exe'
+    $exeName = $IsWindows ? 'UzAsset3D.exe' : 'UzAsset3D'
+    $window = @(if ($IsLinux -and $entries -contains 'UzAsset3DWorkbench') { 'UzAsset3DWorkbench', 'UzAsset3DWorkbench.imgui-license.txt' })
+    Check 'package.exactly_exe_sbom_and_checksums' (($entries -join '|') -eq ((@($exeName, 'UzAsset3D.sbom.json', 'UzAsset3D.sha256') + $window) -join '|')) @{ entries = $entries }
+    $exe = Join-Path $prefix $exeName
     $sbomPath = Join-Path $prefix 'UzAsset3D.sbom.json'
     $sumsPath = Join-Path $prefix 'UzAsset3D.sha256'
     $result.package = [ordered]@{ entries = $entries; exe_bytes = (Get-Item -LiteralPath $exe).Length; exe_sha256 = (Hash $exe)
         sbom_bytes = (Get-Item -LiteralPath $sbomPath).Length; sbom_sha256 = (Hash $sbomPath); sha256_manifest = (Hash $sumsPath) }
-    $expectedSums = "$(Hash $exe)  UzAsset3D.exe`n$(Hash $sbomPath)  UzAsset3D.sbom.json`n"
+    $expectedSums = -join (@($exeName, 'UzAsset3D.sbom.json') + $window | ForEach-Object { "$(Hash (Join-Path $prefix $_))  $_`n" })
     Check 'package.checksum_manifest_matches' ([IO.File]::ReadAllText($sumsPath) -ceq $expectedSums) @{ manifest = [IO.File]::ReadAllText($sumsPath) }
 
-    # ---- PE import inventory ----
-    # Allow-list: Windows system DLLs the executable may import, each for a known use. A new import fails this check
-    # until it is reviewed and added here.
-    $allowList = @{ 'bcrypt.dll' = 'SHA-256'; 'comctl32.dll' = 'workbench common controls'; 'comdlg32.dll' = 'workbench file dialogs'
-        'gdi32.dll' = 'workbench drawing'; 'kernel32.dll' = 'Win32 base'; 'ole32.dll' = 'workbench shell dialogs'
-        'user32.dll' = 'workbench windows'; 'ws2_32.dll' = 'loopback jobs API' }
-    $pe = Get-PeImports $exe
-    $inventory = foreach ($dll in @($pe.Imports) + @($pe.DelayImports)) {
-        $inSystem = Test-Path -LiteralPath (Join-Path $system32 $dll)
-        [ordered]@{ dll = $dll.ToLowerInvariant(); delay_loaded = (@($pe.DelayImports) -contains $dll); in_system32 = $inSystem
-            allowed = ($inSystem -and $allowList.ContainsKey($dll.ToLowerInvariant())) }
-    }
-    $inventory = @($inventory | Sort-Object { $_.dll })
-    $result.pe = [ordered]@{ machine = ('0x{0:X4}' -f $pe.Machine); subsystem = $pe.Subsystem; imports = $inventory
-        dependent_load_flags = $pe.DependentLoadFlags }
-    Check 'pe.x64' ($pe.Machine -eq 0x8664) @{ machine = $result.pe.machine }
-    Check 'pe.imports_only_allow_listed_system_dlls' (@($inventory | Where-Object { -not $_.allowed }).Count -eq 0) @{
-        disallowed = @($inventory | Where-Object { -not $_.allowed } | ForEach-Object { $_.dll }) }
-    $binaries = @(Get-ChildItem -LiteralPath $prefix -Recurse -File | Where-Object { $_.Extension -in @('.exe', '.dll') })
-    Check 'pe.only_shipped_binary_is_the_exe' ($binaries.Count -eq 1 -and $binaries[0].Name -eq 'UzAsset3D.exe') @{
-        binaries = @($binaries | ForEach-Object { $_.Name }) }
-    Check 'pe.static_imports_from_system32_only' ($pe.DependentLoadFlags -eq 0x800) @{ dependent_load_flags = $pe.DependentLoadFlags }
-    Check 'pe.imports_SetDefaultDllDirectories' (@($pe.Functions['kernel32.dll']) -contains 'SetDefaultDllDirectories')
-    # Cross-check with dumpbin /dependents from the MSVC tools that built the package (required on the build machine).
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    $dumpbin = $null
-    if (Test-Path -LiteralPath $vswhere) {
-        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if ($vs) {
-            $dumpbin = Get-ChildItem -Path (Join-Path $vs 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe') -ErrorAction SilentlyContinue |
-                Sort-Object FullName -Descending | Select-Object -First 1 | ForEach-Object { $_.FullName }
+    if ($IsWindows) {
+        # ---- PE import inventory ----
+        # Allow-list: Windows system DLLs the executable may import, each for a known use. A new import fails this check
+        # until it is reviewed and added here.
+        $allowList = @{ 'bcrypt.dll' = 'SHA-256'; 'comctl32.dll' = 'workbench common controls'; 'comdlg32.dll' = 'workbench file dialogs'
+            'gdi32.dll' = 'workbench drawing'; 'kernel32.dll' = 'Win32 base'; 'ole32.dll' = 'workbench shell dialogs'
+            'user32.dll' = 'workbench windows'; 'ws2_32.dll' = 'loopback jobs API' }
+        $pe = Get-PeImports $exe
+        $inventory = foreach ($dll in @($pe.Imports) + @($pe.DelayImports)) {
+            $inSystem = Test-Path -LiteralPath (Join-Path $system32 $dll)
+            [ordered]@{ dll = $dll.ToLowerInvariant(); delay_loaded = (@($pe.DelayImports) -contains $dll); in_system32 = $inSystem
+                allowed = ($inSystem -and $allowList.ContainsKey($dll.ToLowerInvariant())) }
         }
-    }
-    if ($Package -and $null -eq $dumpbin) { $result.not_run = @('pe.dumpbin_agrees: no MSVC tools on this machine') }
-    else { Check 'pe.dumpbin_available' ($null -ne $dumpbin) @{ vswhere = $vswhere } }
-    $result.pe.dumpbin = [Collections.Generic.List[object]]::new()
-    if ($dumpbin) {
-        foreach ($binary in $binaries) {
-            $own = Get-PeImports $binary.FullName
-            $lines = & $dumpbin /nologo /dependents $binary.FullName
-            $code = $LASTEXITCODE
-            $listed = [Collections.Generic.List[string]]::new(); $inside = $false
-            foreach ($line in $lines) {
-                if ($line -match 'has the following (delay load )?dependencies') { $inside = $true; continue }
-                if ($line.Trim() -match '^Summary') { break }
-                if ($inside -and $line.Trim() -match '^[A-Za-z0-9_.-]+\.dll$') { $listed.Add($line.Trim().ToLowerInvariant()) }
+        $inventory = @($inventory | Sort-Object { $_.dll })
+        $result.pe = [ordered]@{ machine = ('0x{0:X4}' -f $pe.Machine); subsystem = $pe.Subsystem; imports = $inventory
+            dependent_load_flags = $pe.DependentLoadFlags }
+        Check 'pe.x64' ($pe.Machine -eq 0x8664) @{ machine = $result.pe.machine }
+        Check 'pe.imports_only_allow_listed_system_dlls' (@($inventory | Where-Object { -not $_.allowed }).Count -eq 0) @{
+            disallowed = @($inventory | Where-Object { -not $_.allowed } | ForEach-Object { $_.dll }) }
+        $binaries = @(Get-ChildItem -LiteralPath $prefix -Recurse -File | Where-Object { $_.Extension -in @('.exe', '.dll') })
+        Check 'pe.only_shipped_binary_is_the_exe' ($binaries.Count -eq 1 -and $binaries[0].Name -eq 'UzAsset3D.exe') @{
+            binaries = @($binaries | ForEach-Object { $_.Name }) }
+        Check 'pe.static_imports_from_system32_only' ($pe.DependentLoadFlags -eq 0x800) @{ dependent_load_flags = $pe.DependentLoadFlags }
+        Check 'pe.imports_SetDefaultDllDirectories' (@($pe.Functions['kernel32.dll']) -contains 'SetDefaultDllDirectories')
+        # Cross-check with dumpbin /dependents from the MSVC tools that built the package (required on the build machine).
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+        $dumpbin = $null
+        if (Test-Path -LiteralPath $vswhere) {
+            $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($vs) {
+                $dumpbin = Get-ChildItem -Path (Join-Path $vs 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe') -ErrorAction SilentlyContinue |
+                    Sort-Object FullName -Descending | Select-Object -First 1 | ForEach-Object { $_.FullName }
             }
-            $parser = @(@($own.Imports) + @($own.DelayImports) | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
-            $theirs = @($listed | Sort-Object -Unique)
-            $result.pe.dumpbin.Add([ordered]@{ tool = $dumpbin; binary = $binary.Name; dependents = $theirs })
-            Check "pe.dumpbin_agrees.$($binary.Name)" ($code -eq 0 -and ($parser -join '|') -eq ($theirs -join '|')) @{ parser = $parser; dumpbin = $theirs }
+        }
+        if ($Package -and $null -eq $dumpbin) { $result.not_run = @('pe.dumpbin_agrees: no MSVC tools on this machine') }
+        else { Check 'pe.dumpbin_available' ($null -ne $dumpbin) @{ vswhere = $vswhere } }
+        $result.pe.dumpbin = [Collections.Generic.List[object]]::new()
+        if ($dumpbin) {
+            foreach ($binary in $binaries) {
+                $own = Get-PeImports $binary.FullName
+                $lines = & $dumpbin /nologo /dependents $binary.FullName
+                $code = $LASTEXITCODE
+                $listed = [Collections.Generic.List[string]]::new(); $inside = $false
+                foreach ($line in $lines) {
+                    if ($line -match 'has the following (delay load )?dependencies') { $inside = $true; continue }
+                    if ($line.Trim() -match '^Summary') { break }
+                    if ($inside -and $line.Trim() -match '^[A-Za-z0-9_.-]+\.dll$') { $listed.Add($line.Trim().ToLowerInvariant()) }
+                }
+                $parser = @(@($own.Imports) + @($own.DelayImports) | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
+                $theirs = @($listed | Sort-Object -Unique)
+                $result.pe.dumpbin.Add([ordered]@{ tool = $dumpbin; binary = $binary.Name; dependents = $theirs })
+                Check "pe.dumpbin_agrees.$($binary.Name)" ($code -eq 0 -and ($parser -join '|') -eq ($theirs -join '|')) @{ parser = $parser; dumpbin = $theirs }
+            }
+        }
+    } else {
+        # ---- ELF import inventory ----
+        # Allow-list: system libraries a program may need, each for a known use. A new one fails this check until it is
+        # reviewed and added here.
+        $allowList = @{ 'libc.so.6' = 'C library'; 'libm.so.6' = 'C library'; 'ld-linux-x86-64.so.2' = 'loader' }
+        $windowList = @{ 'libfontconfig.so.1' = 'workbench fonts'; 'libSDL3.so.0' = 'workbench window' }
+        $binaries = @(Get-ChildItem -LiteralPath $prefix -Recurse -File | Where-Object {
+            $head = [byte[]]::new(4); $file = [IO.File]::OpenRead($_.FullName); $null = $file.Read($head, 0, 4); $file.Dispose()
+            [BitConverter]::ToUInt32($head, 0) -eq 0x464C457F } | Sort-Object Name)
+        $names = @($binaries | ForEach-Object { $_.Name })
+        Check 'elf.only_shipped_binaries_are_the_programs' (($names -join '|') -ceq ((@($exeName) + @($window | Select-Object -First 1)) -join '|')) @{ binaries = $names }
+        $readelf = (Get-Command readelf -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)?.Source
+        if ($Package -and $null -eq $readelf) { $result.not_run = @('elf.readelf_agrees: no binutils on this machine') }
+        else { Check 'elf.readelf_available' ($null -ne $readelf) }
+        $result.elf = [Collections.Generic.List[object]]::new()
+        foreach ($binary in $binaries) {
+            $elf = Get-ElfImports $binary.FullName
+            $result.elf.Add([ordered]@{ binary = $binary.Name; machine = ('0x{0:X4}' -f $elf.Machine); needed = $elf.Needed; run_paths = $elf.RunPaths })
+            Check "elf.x64.$($binary.Name)" ($elf.Machine -eq 62) @{ machine = $elf.Machine }
+            Check "elf.runs.$($binary.Name)" ($binary.UnixFileMode.HasFlag([IO.UnixFileMode]::UserExecute)) @{ mode = "$($binary.UnixFileMode)" }
+            $disallowed = @($elf.Needed | Where-Object { -not $allowList.ContainsKey($_) -and -not ($window -contains $binary.Name -and $windowList.ContainsKey($_)) })
+            Check "elf.needs_only_allow_listed_libraries.$($binary.Name)" ($disallowed.Count -eq 0) @{ disallowed = $disallowed }
+            Check "elf.no_run_path.$($binary.Name)" ($elf.RunPaths.Count -eq 0) @{ run_paths = $elf.RunPaths }
+            if ($readelf) {
+                $theirs = @(& env LC_ALL=C $readelf --dynamic --wide $binary.FullName | Where-Object { $_ -match '\(NEEDED\).*\[(.+)\]' } | ForEach-Object { $Matches[1] })
+                Check "elf.readelf_agrees.$($binary.Name)" ($LASTEXITCODE -eq 0 -and ($elf.Needed -join '|') -ceq ($theirs -join '|')) @{ parser = $elf.Needed; readelf = $theirs }
+            }
         }
     }
 

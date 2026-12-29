@@ -1,7 +1,11 @@
 #include "uzasset/assembly.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include "uzasset/posix.hpp"
+#endif
 #include <nlohmann/json.hpp>
 #include <spng.h>
 
@@ -61,6 +65,7 @@ Vec3 rotate(const Matrix3& r, Vec3 p) {
             r[2][0] * p.x + r[2][1] * p.y + r[2][2] * p.z};
 }
 
+#ifdef _WIN32
 // ---- SHA-256 through Windows BCrypt ----
 class Sha256 {
 public:
@@ -105,6 +110,9 @@ private:
     BCRYPT_ALG_HANDLE alg_{};
     BCRYPT_HASH_HANDLE hash_{};
 };
+#else
+using posix::Sha256;
+#endif
 
 bool is_sha256_hex(const std::string& s) {
     return s.size() == 64 &&

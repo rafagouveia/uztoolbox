@@ -5,15 +5,21 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
-#include <fcntl.h>
 #include <initializer_list>
-#include <io.h>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace uzasset {
 namespace {
@@ -399,17 +405,27 @@ private:
 } // namespace
 
 void run_mcp_stdio(JobService& service) {
+#ifdef _WIN32
     // Binary mode keeps '\n' framing intact; the CRT would otherwise translate CRLF.
     if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)
         throw std::runtime_error("Cannot configure MCP streams");
+    const auto read_input = [](char* out, unsigned size) { return _read(_fileno(stdin), out, size); };
+#else
+    std::signal(SIGPIPE, SIG_IGN);  // a client that went away is a failed write, not the end of this process
+    const auto read_input = [](char* out, unsigned size) {
+        ssize_t count;
+        while ((count = ::read(STDIN_FILENO, out, size)) < 0 && errno == EINTR) {}
+        return static_cast<int>(count);
+    };
+#endif
     Session session(service);
     std::string line;
     line.reserve(kMaxLine);
     bool oversized = false;
     char buffer[4096];
     int count = 0;
-    // _read returns available pipe bytes; fread can wait for a full block and stall requests.
-    while (session.output_ok() && (count = _read(_fileno(stdin), buffer, sizeof buffer)) > 0) {
+    // The read returns available pipe bytes; fread can wait for a full block and stall requests.
+    while (session.output_ok() && (count = read_input(buffer, sizeof buffer)) > 0) {
         for (int i = 0; i < count && session.output_ok(); ++i) {
             const char c = buffer[i];
             if (c == '\n') {

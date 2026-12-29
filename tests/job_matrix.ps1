@@ -15,6 +15,7 @@ param(
 #     source must be unchanged;
 #   - GPU fallback: not applicable while the renderer is an optional external DLL; every measurement above runs
 #     headless without it.
+# On Linux the peak is the resident size, and there is no private one.
 # Loopback only; no window opens. Measurements are of this machine and build, not guarantees.
 
 $ErrorActionPreference = 'Stop'
@@ -26,12 +27,12 @@ $root = Join-Path $work 'root'
 $store = Join-Path $work 'store'
 $token = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 $result = [ordered]@{ schema = 'uzasset.job_matrix/1'; started_utc = $startedUtc.ToString('o'); exe = $Exe
-    exe_sha256 = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash.ToLowerInvariant(); machine = $env:COMPUTERNAME
+    exe_sha256 = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash.ToLowerInvariant(); machine = [Environment]::MachineName
     logical_processors = [Environment]::ProcessorCount; os = [Environment]::OSVersion.VersionString; checks = [Collections.Generic.List[object]]::new() }
 $failures = 0
 $servers = [Collections.Generic.List[object]]::new()
 
-Add-Type -TypeDefinition @'
+if ($IsWindows) { Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class UzMatrixPsapi {
@@ -50,7 +51,20 @@ public static class UzMatrixPsapi {
         return new long[] { (long)c.PeakWorkingSetSize.ToUInt64(), (long)c.PeakPagefileUsage.ToUInt64() };
     }
 }
-'@
+'@ }
+
+# Linux keeps no counters of a process that ended: its peak resident size is read while it runs, every 2 ms. A run about
+# as short can end before it is read, and has none.
+function Wait-Exit([Diagnostics.Process]$Process, [int]$TimeoutSeconds) {
+    if ($IsWindows) { return $Process.WaitForExit($TimeoutSeconds * 1000) }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $script:sampledPeak = $null
+    do {
+        try { $Process.Refresh(); $peak = $Process.PeakWorkingSet64; if ($peak -gt 0) { $script:sampledPeak = $peak } } catch { }
+        if ($Process.WaitForExit(2)) { return $true }
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    return $false
+}
 
 function Check([string]$Name, [bool]$Pass, $Detail = $null) {
     $result.checks.Add([ordered]@{ check = $Name; pass = $Pass; detail = $Detail })
@@ -67,11 +81,12 @@ function Run-Direct([string[]]$Arguments, [int]$TimeoutSeconds = 300) {
     $process = [Diagnostics.Process]::Start($info)
     $handle = $process.SafeHandle
     $out = $process.StandardOutput.ReadToEndAsync(); $err = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) { $process.Kill($true); throw "direct run exceeded $TimeoutSeconds s: $($Arguments -join ' ')" }
+    if (-not (Wait-Exit $process $TimeoutSeconds)) { $process.Kill($true); throw "direct run exceeded $TimeoutSeconds s: $($Arguments -join ' ')" }
     $process.WaitForExit(); $timer.Stop()
-    $peaks = [UzMatrixPsapi]::Peaks($handle.DangerousGetHandle())
+    $peaks = $IsWindows ? [UzMatrixPsapi]::Peaks($handle.DangerousGetHandle()) : @($sampledPeak, $null)
+    $peaks = @($peaks | ForEach-Object { if ($null -eq $_) { $null } else { [Math]::Round($_ / 1MB, 1) } })
     $record = [ordered]@{ exit = $process.ExitCode; wall_ms = [Math]::Round($timer.Elapsed.TotalMilliseconds, 1)
-        peak_working_set_mib = [Math]::Round($peaks[0] / 1MB, 1); peak_private_mib = [Math]::Round($peaks[1] / 1MB, 1)
+        peak_working_set_mib = $peaks[0]; peak_private_mib = $peaks[1]
         stderr = $err.GetAwaiter().GetResult().Trim() }
     $null = $out.GetAwaiter().GetResult()
     $process.Dispose()

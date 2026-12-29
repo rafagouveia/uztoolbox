@@ -87,7 +87,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $Fixtures 'sequence_review_checkpoint') -Destination $linked -Recurse
     $outside = Join-Path $work 'outside-recipes'
     Move-Item -LiteralPath (Join-Path $linked 'recipes') -Destination $outside
-    $null = New-Item -ItemType Junction -Path (Join-Path $linked 'recipes') -Target $outside
+    $null = New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $linked 'recipes') -Target $outside
     $linkedReport = Join-Path $work 'linked-report.json'
     $escape = Op @('production.inspect', '--source', "log=$(Join-Path $linked 'Creatures/Undead/Ghoul/Project/production.json')",
         '--evaluation-unix-s', '1792000000', '--output', $linkedReport)

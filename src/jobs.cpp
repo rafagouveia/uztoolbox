@@ -2,11 +2,22 @@
 #include "uzasset/gltf_import.hpp"
 #include "uzasset/operations.hpp"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include "uzasset/posix.hpp"
+
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -24,9 +35,12 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#ifdef _WIN32
 #pragma comment(lib, "bcrypt.lib")
+#endif
 
 namespace uzasset {
 namespace {
@@ -39,7 +53,7 @@ constexpr std::uint32_t kMaxJsonChunk = 16u << 20;
 constexpr std::uint64_t kMaxReportBytes = 64ull << 20;
 constexpr std::size_t kMaxTreeFiles = 512;              // referenced files per source tree
 constexpr std::uint64_t kMaxTreeBytes = 256ull << 20;   // bytes of the referenced files per source tree
-constexpr DWORD kPollMs = 100;
+constexpr unsigned kPollMs = 100;
 
 const std::set<std::string> kTerminal{"succeeded", "failed", "cancelled"};
 const std::set<std::string> kStates{"queued", "running", "cancel_requested", "succeeded", "failed", "cancelled"};
@@ -53,6 +67,7 @@ std::int64_t now_ms() {
     throw ServiceError(status, code, message);
 }
 
+#ifdef _WIN32
 struct Handle {
     HANDLE h{nullptr};
     Handle() = default;
@@ -68,6 +83,9 @@ struct Handle {
     void reset() { if (h) CloseHandle(h); h = nullptr; }
     explicit operator bool() const { return h != nullptr; }
 };
+#else
+using Handle = posix::Descriptor;
+#endif
 
 std::string hex(const unsigned char* bytes, std::size_t size) {
     static const char* digits = "0123456789abcdef";
@@ -87,6 +105,7 @@ bool is_hex(const std::string& value, std::size_t size) {
 
 bool valid_id(const std::string& id) { return is_hex(id, 32); }
 
+#ifdef _WIN32
 std::string random_id() {
     unsigned char bytes[16];
     if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0)
@@ -128,6 +147,26 @@ bool is_reparse(const fs::path& path) {
     const DWORD attributes = GetFileAttributesW(path.c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT);
 }
+#else
+std::string random_id() {
+    unsigned char bytes[16];
+    posix::random_bytes(bytes, sizeof(bytes));
+    return hex(bytes, sizeof(bytes));
+}
+
+class Sha256 {
+public:
+    void update(const unsigned char* data, std::size_t size) { sha_.update(data, size); }
+    std::string finish() { return sha_.hex(); }
+private:
+    posix::Sha256 sha_;
+};
+
+bool is_reparse(const fs::path& path) {
+    std::error_code ec;
+    return fs::is_symlink(fs::symlink_status(path, ec));
+}
+#endif
 
 // Every existing component below base (inclusive of the target) must be a plain entry.
 bool has_reparse_below(const fs::path& base, const fs::path& relative) {
@@ -144,9 +183,13 @@ bool path_prefix(const fs::path& parent, const fs::path& child, bool include_sam
     auto p = parent.begin(), c = child.begin();
     for (; p != parent.end(); ++p, ++c) {
         if (c == child.end()) return false;
+#ifdef _WIN32
         const auto left = p->wstring(), right = c->wstring();
         if (CompareStringOrdinal(left.c_str(), static_cast<int>(left.size()), right.c_str(),
                                  static_cast<int>(right.size()), TRUE) != CSTR_EQUAL) return false;
+#else
+        if (*p != *c) return false;
+#endif
     }
     return include_same || c != child.end();
 }
@@ -157,11 +200,12 @@ bool same_or_within(const fs::path& parent, const fs::path& child) {
     return path_prefix(parent, child, true);
 }
 
-fs::path final_path(HANDLE handle) {
-    const DWORD size = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+#ifdef _WIN32
+fs::path final_path(const Handle& file) {
+    const DWORD size = GetFinalPathNameByHandleW(file.h, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     if (!size) throw std::runtime_error("Cannot resolve opened path");
     std::wstring path(size, L'\0');
-    const DWORD written = GetFinalPathNameByHandleW(handle, path.data(), size, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    const DWORD written = GetFinalPathNameByHandleW(file.h, path.data(), size, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     if (!written || written >= size) throw std::runtime_error("Cannot resolve opened path");
     path.resize(written);
     return fs::path(path);
@@ -171,8 +215,121 @@ fs::path final_directory(const fs::path& path) {
     Handle directory(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
     if (!directory) throw std::runtime_error("Cannot open configured directory");
-    return final_path(directory.h);
+    return final_path(directory);
 }
+
+// Opens an existing file for reading, a reparse point itself instead of its target. Writers and deletes are refused
+// while the handle lives.
+Handle open_read(const fs::path& path) {
+    return Handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+}
+
+Handle create_new(const fs::path& path) {
+    return Handle(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+}
+
+Handle open_append(const fs::path& path) {
+    return Handle(CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+}
+
+// No other process can open the file while the handle lives.
+Handle lock_file(const fs::path& path) {
+    return Handle(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+}
+
+// The size of a plain file; nullopt for anything else.
+std::optional<std::uint64_t> plain_size(const Handle& file) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file.h, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return std::nullopt;
+    return (std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+}
+
+// Up to 1 MiB; 0 at the end of the file.
+std::size_t read_some(const Handle& file, void* out, std::size_t size) {
+    DWORD got = 0;
+    if (!ReadFile(file.h, out, static_cast<DWORD>(std::min<std::size_t>(size, 1u << 20)), &got, nullptr))
+        throw std::runtime_error("Cannot read file");
+    return got;
+}
+
+void write_all(const Handle& file, const char* data, std::size_t size) {
+    std::size_t done = 0;
+    while (done < size) {
+        DWORD wrote = 0;
+        const DWORD want = static_cast<DWORD>(std::min<std::size_t>(size - done, 1u << 20));
+        if (!WriteFile(file.h, data + done, want, &wrote, nullptr) || wrote == 0)
+            throw std::runtime_error("Cannot write store file");
+        done += wrote;
+    }
+}
+
+bool flush(const Handle& file) { return FlushFileBuffers(file.h) != FALSE; }
+
+// Durable renames: over an existing file, or of a file or folder to a name that must be free.
+bool move_replace(const fs::path& from, const fs::path& to) {
+    return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+}
+bool move_new(const fs::path& from, const fs::path& to) {
+    return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE;
+}
+#else
+fs::path final_path(const Handle& file) { return fs::read_symlink("/proc/self/fd/" + std::to_string(file.get())); }
+
+fs::path final_directory(const fs::path& path) { return fs::canonical(path); }
+
+// O_NONBLOCK: a pipe in the place of a file is refused by plain_size() instead of holding the service.
+// The read-only sharing of the handle on Windows is a read lease here: refused while the file is open for writing; a later
+// writer waits for us (at most /proc/sys/fs/lease-break-time) and we are told by a signal, which SIGURG lets us ignore. A file
+// of another user and some network file systems have no leases: there only the hash of the bytes speaks for the file.
+Handle open_read(const fs::path& path) {
+    Handle file(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    if (file && (::fcntl(file.get(), F_SETSIG, SIGURG) != 0 || (::fcntl(file.get(), F_SETLEASE, F_RDLCK) != 0 && errno == EAGAIN)))
+        file.reset();
+    return file;
+}
+
+Handle create_new(const fs::path& path) { return Handle(::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644)); }
+
+Handle open_append(const fs::path& path) {
+    return Handle(::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0644));
+}
+
+Handle lock_file(const fs::path& path) { return posix::lock_file(path); }
+
+std::optional<std::uint64_t> plain_size(const Handle& file) {
+    struct stat info {};
+    if (::fstat(file.get(), &info) != 0 || !S_ISREG(info.st_mode)) return std::nullopt;
+    return static_cast<std::uint64_t>(info.st_size);
+}
+
+std::size_t read_some(const Handle& file, void* out, std::size_t size) {
+    ssize_t got;
+    while ((got = ::read(file.get(), out, std::min<std::size_t>(size, 1u << 20))) < 0 && errno == EINTR) {}
+    if (got < 0) throw std::runtime_error("Cannot read file");
+    return static_cast<std::size_t>(got);
+}
+
+void write_all(const Handle& file, const char* data, std::size_t size) {
+    for (std::size_t done = 0; done < size;) {
+        const ssize_t wrote = ::write(file.get(), data + done, size - done);
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote <= 0) throw std::runtime_error("Cannot write store file");
+        done += static_cast<std::size_t>(wrote);
+    }
+}
+
+bool flush(const Handle& file) { return ::fsync(file.get()) == 0; }
+
+bool move_replace(const fs::path& from, const fs::path& to) { return posix::move_replace(from, to); }
+bool move_new(const fs::path& from, const fs::path& to) {
+    try {
+        return posix::move_no_replace(from, to);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+#endif
 
 // Nesting is bounded by a linear scan before a plain parse: the parse callback cost 3.2 s of service CPU on the 8 MB
 // report of one asset.inspect job (73 ms without it).
@@ -188,62 +345,48 @@ std::string text_hash(const std::string& text) {
 }
 
 std::string read_small(const fs::path& path, std::uint64_t limit) {
-    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    const Handle file = open_read(path);
     if (!file) throw std::runtime_error("Cannot open store file");
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file.h, &size) || size.QuadPart < 0 || static_cast<std::uint64_t>(size.QuadPart) > limit)
-        throw std::runtime_error("Store file has an invalid size");
-    std::string data(static_cast<std::size_t>(size.QuadPart), '\0');
-    std::size_t done = 0;
-    while (done < data.size()) {
-        DWORD got = 0;
-        const DWORD want = static_cast<DWORD>(std::min<std::size_t>(data.size() - done, 1u << 20));
-        if (!ReadFile(file.h, data.data() + done, want, &got, nullptr) || got == 0)
-            throw std::runtime_error("Cannot read store file");
+    const auto size = plain_size(file);
+    if (!size || *size > limit) throw std::runtime_error("Store file has an invalid size");
+    std::string data(static_cast<std::size_t>(*size), '\0');
+    for (std::size_t done = 0; done < data.size();) {
+        const std::size_t got = read_some(file, data.data() + done, data.size() - done);
+        if (got == 0) throw std::runtime_error("Cannot read store file");
         done += got;
     }
     return data;
-}
-
-void write_all(HANDLE file, const char* data, std::size_t size) {
-    std::size_t done = 0;
-    while (done < size) {
-        DWORD wrote = 0;
-        const DWORD want = static_cast<DWORD>(std::min<std::size_t>(size - done, 1u << 20));
-        if (!WriteFile(file, data + done, want, &wrote, nullptr) || wrote == 0)
-            throw std::runtime_error("Cannot write store file");
-        done += wrote;
-    }
 }
 
 // Durable replace in the same directory: write a new temporary file, flush, then rename over the target.
 void atomic_write(const fs::path& target, const std::string& data) {
     const fs::path temp = target.parent_path() / (target.filename().wstring() + L"." + fs::path(random_id()).wstring() + L".tmp");
     {
-        Handle file(CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        Handle file = create_new(temp);
         if (!file) throw std::runtime_error("Cannot create store file");
         try {
-            write_all(file.h, data.data(), data.size());
-            if (!FlushFileBuffers(file.h)) throw std::runtime_error("Cannot flush store file");
+            write_all(file, data.data(), data.size());
+            if (!flush(file)) throw std::runtime_error("Cannot flush store file");
         } catch (...) {
             file.reset();
-            DeleteFileW(temp.c_str());
+            std::error_code ignore;
+            fs::remove(temp, ignore);
             throw;
         }
     }
-    if (!MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(temp.c_str());
+    if (!move_replace(temp, target)) {
+        std::error_code ignore;
+        fs::remove(temp, ignore);
         throw std::runtime_error("Cannot publish store file");
     }
 }
 
 // Appends one line durably (opened for append only, flushed); used for the store's retention log.
 void append_line(const fs::path& target, const std::string& line) {
-    Handle file(CreateFileW(target.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    const Handle file = open_append(target);
     if (!file) throw std::runtime_error("Cannot open store log");
-    write_all(file.h, line.data(), line.size());
-    if (!FlushFileBuffers(file.h)) throw std::runtime_error("Cannot flush store log");
+    write_all(file, line.data(), line.size());
+    if (!flush(file)) throw std::runtime_error("Cannot flush store log");
 }
 
 // ---- request validation ----
@@ -279,11 +422,19 @@ bool valid_key(const std::string& key) {
 
 std::wstring widen(const std::string& text) {
     if (text.empty()) return {};
+#ifdef _WIN32
     const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
     if (size <= 0) bad(400, "invalid_request", "input is not valid UTF-8");
     std::wstring out(static_cast<std::size_t>(size), L'\0');
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), out.data(), size);
     return out;
+#else
+    try {
+        return fs::path(text).wstring();
+    } catch (const fs::filesystem_error&) {
+        bad(400, "invalid_request", "input is not valid UTF-8");
+    }
+#endif
 }
 
 // Every '/'-separated segment is a plain name: not empty, '.', '..', and without a trailing dot or space.
@@ -332,7 +483,9 @@ const std::string& canonical_input(const Json& value, const std::string& kind) {
 
 // Windows names compare case-insensitively: the key of a path in a tree snapshot ('/' separators).
 std::wstring fold(std::wstring text) {
+#ifdef _WIN32
     CharUpperBuffW(text.data(), static_cast<DWORD>(text.size()));
+#endif
     return text;
 }
 std::wstring fold(const std::string& text) { return fold(widen(text)); }
@@ -355,37 +508,41 @@ struct SourceRef {
     std::wstring snapshot() const { return widen(name) + L"." + widen(kind); }  // input.glb for single-source operations
 };
 
+bool test_fault(const char* step) {
+#ifdef _WIN32
+    wchar_t value[32]{};
+    const DWORD n = GetEnvironmentVariableW(L"UZASSET_TEST_FAULT", value, 32);
+    if (n == 0 || n >= 32) return false;
+    std::wstring wanted(value, n), here;
+    for (const char* c = step; *c; ++c) here.push_back(static_cast<wchar_t>(*c));
+    return wanted == here;
+#else
+    const char* wanted = std::getenv("UZASSET_TEST_FAULT");
+    return wanted && std::strcmp(wanted, step) == 0;
+#endif
+}
+
 // Test hook: UZASSET_TEST_FAULT=after_outputs|after_report ends the service process at that publication step, so
 // the integration tests can prove that recovery withdraws a partial publication. Unset in normal use.
 void fault_point(const char* step) {
-    wchar_t value[32]{};
-    const DWORD n = GetEnvironmentVariableW(L"UZASSET_TEST_FAULT", value, 32);
-    if (n == 0 || n >= 32) return;
-    std::wstring wanted(value, n), here;
-    for (const char* c = step; *c; ++c) here.push_back(static_cast<wchar_t>(*c));
-    if (wanted == here) TerminateProcess(GetCurrentProcess(), 86);
+    if (!test_fault(step)) return;
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), 86);
+#else
+    ::_exit(86);
+#endif
 }
 
 // Test hook: UZASSET_TEST_FAULT=pause_before_publish holds a finished job for 3 s before its revision check, so the
 // tests can change a live source or a referenced file between the snapshot and the publication.
 void fault_pause(const char* step) {
-    wchar_t value[32]{};
-    const DWORD n = GetEnvironmentVariableW(L"UZASSET_TEST_FAULT", value, 32);
-    if (n == 0 || n >= 32) return;
-    std::wstring wanted(value, n), here;
-    for (const char* c = step; *c; ++c) here.push_back(static_cast<wchar_t>(*c));
-    if (wanted == here) Sleep(3000);
+    if (test_fault(step)) std::this_thread::sleep_for(std::chrono::seconds(3));
 }
 
 // Test hook: UZASSET_TEST_FAULT=succeeded_receipt makes the succeeded-receipt commit throw (a failing disk write), so
 // the tests can prove the published outputs and report are withdrawn at once, not only on the next start.
 void fault_throw(const char* step) {
-    wchar_t value[32]{};
-    const DWORD n = GetEnvironmentVariableW(L"UZASSET_TEST_FAULT", value, 32);
-    if (n == 0 || n >= 32) return;
-    std::wstring wanted(value, n), here;
-    for (const char* c = step; *c; ++c) here.push_back(static_cast<wchar_t>(*c));
-    if (wanted == here) throw std::runtime_error("Injected receipt commit failure");
+    if (test_fault(step)) throw std::runtime_error("Injected receipt commit failure");
 }
 
 std::vector<SourceRef> source_refs(const Json& normalized) {
@@ -477,11 +634,10 @@ Json normalize_request(const Json& request) {
 
 // Self-contained GLB: header, bounded JSON chunk, no external buffer or image URIs.
 void check_glb(const fs::path& path, std::uint64_t file_size) {
-    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    const Handle file = open_read(path);
     if (!file) throw std::runtime_error("Cannot open snapshot");
     unsigned char header[20];
-    DWORD got = 0;
-    if (!ReadFile(file.h, header, sizeof(header), &got, nullptr) || got != sizeof(header))
+    if (read_some(file, header, sizeof(header)) != sizeof(header))
         bad(422, "invalid_glb", "Input is not a GLB file");
     auto u32 = [&](int at) {
         return std::uint32_t(header[at]) | std::uint32_t(header[at + 1]) << 8 |
@@ -493,8 +649,11 @@ void check_glb(const fs::path& path, std::uint64_t file_size) {
     if (u32(16) != 0x4E4F534Au || json_size == 0 || json_size > kMaxJsonChunk || 20ull + json_size > file_size)
         bad(422, "invalid_glb", "GLB JSON chunk is missing or out of bounds");
     std::string text(json_size, '\0');
-    if (!ReadFile(file.h, text.data(), json_size, &got, nullptr) || got != json_size)
-        bad(422, "invalid_glb", "Cannot read GLB JSON chunk");
+    for (std::size_t done = 0; done < text.size();) {
+        const std::size_t got = read_some(file, text.data() + done, text.size() - done);
+        if (got == 0) bad(422, "invalid_glb", "Cannot read GLB JSON chunk");
+        done += got;
+    }
     const Json gltf = parse_bounded(text);
     if (gltf.is_discarded() || !gltf.is_object()) bad(422, "invalid_glb", "GLB JSON chunk is not valid JSON");
     for (const char* group : {"buffers", "images"}) {
@@ -515,6 +674,9 @@ void check_json(const fs::path& path, std::uint64_t file_size) {
 
 // ---- process launch ----
 
+enum class Waited { running, ended, failed };
+
+#ifdef _WIN32
 std::wstring quote_arg(const std::wstring& arg) {
     if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
     std::wstring out = L"\"";
@@ -640,6 +802,56 @@ Child launch(const fs::path& exe, const fs::path& spec, const fs::path& staging,
     return child;
 }
 
+std::uint32_t process_id(const Child& child) { return GetProcessId(child.process.h); }
+
+Waited wait_child(const Child& child, unsigned ms) {
+    const DWORD waited = WaitForSingleObject(child.process.h, ms);
+    return waited == WAIT_OBJECT_0 ? Waited::ended : waited == WAIT_FAILED ? Waited::failed : Waited::running;
+}
+
+void kill_child(Child& child, unsigned ms) {
+    TerminateJobObject(child.job.h, 1);
+    WaitForSingleObject(child.process.h, ms);
+}
+
+// The exit code of an ended child; what it left behind is killed.
+std::uint32_t end_child(Child& child, bool& memory_limited) {
+    DWORD code = 1;
+    GetExitCodeProcess(child.process.h, &code);
+    memory_limited = code != 0 && code != 2 && memory_limit_hit(child);
+    child.job.reset();  // kill-on-close removes anything the child left behind
+    return code;
+}
+#else
+struct Child {
+    posix::Process process;
+};
+
+Child launch(const fs::path& exe, const fs::path& spec, const fs::path& staging, const fs::path& cwd,
+             std::uint64_t memory_limit) {
+    posix::Launch launch;
+    launch.argv = {exe.string(), "run-operation", spec.string(), staging.string()};
+    launch.cwd = cwd;
+    launch.hidden = "UZASSET_TOKEN";
+    launch.memory_limit = memory_limit;
+    return Child{posix::Process(launch)};
+}
+
+std::uint32_t process_id(const Child& child) { return static_cast<std::uint32_t>(child.process.id()); }
+
+Waited wait_child(const Child& child, unsigned ms) {
+    return child.process.wait(std::chrono::milliseconds(ms)) ? Waited::ended : Waited::running;
+}
+
+void kill_child(Child& child, unsigned) { child.process = {}; }
+
+std::uint32_t end_child(Child& child, bool& memory_limited) {
+    const int code = child.process.end();
+    memory_limited = code == posix::kMemoryLimitExit;
+    return static_cast<std::uint32_t>(code < 0 ? 128 - code : code);  // a signal reads as in a shell
+}
+#endif
+
 void validate_receipt(const Json& r, const std::string& id) {
     if (!r.is_object()) throw std::runtime_error("Corrupt job receipt");
     for (const char* name : {"id", "state", "revision", "operation", "operation_version", "request",
@@ -682,17 +894,11 @@ void validate_receipt(const Json& r, const std::string& id) {
     }
 }
 
-std::string handle_hash(HANDLE file, std::uint64_t& bytes) {
-    LARGE_INTEGER zero{};
-    if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN)) throw std::runtime_error("Cannot rewind file");
+std::string handle_hash(const Handle& file, std::uint64_t& bytes) {
     Sha256 sha;
     std::vector<unsigned char> buffer(1u << 20);
     bytes = 0;
-    while (true) {
-        DWORD got = 0;
-        if (!ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr))
-            throw std::runtime_error("Cannot read file");
-        if (got == 0) break;
+    while (const std::size_t got = read_some(file, buffer.data(), buffer.size())) {
         bytes += got;
         sha.update(buffer.data(), got);
     }
@@ -707,23 +913,20 @@ struct VerifyLimit : std::runtime_error {
 // budget (optional): the bytes still allowed; checked against the open handle's size and while reading.
 std::string file_hash(const fs::path& path, std::uint64_t& bytes, const std::atomic<bool>* cancel = nullptr,
                       std::uint64_t* budget = nullptr) {
-    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-    if (!file) throw std::runtime_error("Cannot open output file");
+    const Handle file = open_read(path);
+    const auto size = file ? plain_size(file) : std::nullopt;
+    if (!size) throw std::runtime_error("Cannot open output file");
     if (budget) {
-        LARGE_INTEGER size{};
-        if (!GetFileSizeEx(file.h, &size) || size.QuadPart < 0 || static_cast<std::uint64_t>(size.QuadPart) > *budget)
+        if (*size > *budget)
             throw VerifyLimit("output exceeds the remaining verification budget");
     }
     Sha256 sha;
     std::vector<unsigned char> buffer(1u << 20);
     bytes = 0;
     while (true) {
-        DWORD want = static_cast<DWORD>(buffer.size());
-        if (budget) want = static_cast<DWORD>(std::min<std::uint64_t>(want, *budget - bytes + 1));  // never past budget+1
-        DWORD got = 0;
-        if (!ReadFile(file.h, buffer.data(), want, &got, nullptr))
-            throw std::runtime_error("Cannot read output file");
+        std::size_t want = buffer.size();
+        if (budget) want = static_cast<std::size_t>(std::min<std::uint64_t>(want, *budget - bytes + 1));  // never past budget+1
+        const std::size_t got = read_some(file, buffer.data(), want);
         if (got == 0) break;
         bytes += got;
         if (budget && bytes > *budget) throw VerifyLimit("output grew past the remaining verification budget");
@@ -877,7 +1080,12 @@ Json service_contracts_json() {
                             "source and every file recorded in its source tree is opened with read-only sharing (other "
                             "writers and deletes are refused) and re-hashed; any difference, a missing file or a file "
                             "held open for writing fails the job with stale_revision and publishes nothing; the files "
-                            "stay pinned until the succeeded receipt is committed. A dependency that was missing at "
+                            "stay pinned until the succeeded receipt is committed. "
+#ifndef _WIN32
+                            "On Linux a writer waits instead of being refused, and a file replaced or deleted after its "
+                            "hash was checked is not noticed. "
+#endif
+                            "A dependency that was missing at "
                             "submission cannot be held absent, so current refuses it with unpinnable_dependency. The receipt's revision field is the receipt's own "
                             "update counter, not an asset revision."}}}}},
         {"receipt", {
@@ -937,7 +1145,7 @@ struct JobService::Impl {
 
     // Caller holds mutex.
     Json& update(const std::string& id, const std::string& state, const std::string& error = {},
-                 std::optional<DWORD> pid = {}, const std::string& report_sha = {}, const Json& outputs = nullptr) {
+                 std::optional<std::uint32_t> pid = {}, const std::string& report_sha = {}, const Json& outputs = nullptr) {
         Json next = jobs.at(id);
         const std::string from = next.at("state").get<std::string>();
         next["state"] = state;
@@ -1009,7 +1217,7 @@ struct JobService::Impl {
         const Json receipt = jobs.at(id);
         const fs::path tomb = store / L"evicting" / fs::path(id);
         // The rename is the commit point: after it the job is no longer accepted, before it nothing changed.
-        if (!MoveFileExW(job_dir(id).c_str(), tomb.c_str(), MOVEFILE_WRITE_THROUGH))
+        if (!move_new(job_dir(id), tomb))
             throw std::runtime_error("Cannot move the evicted job out of the store");
         by_key.erase(receipt.at("request").at("idempotency_key").get<std::string>());
         jobs.erase(id);
@@ -1128,7 +1336,7 @@ struct JobService::Impl {
 
         const std::string id = random_id();
         const fs::path dir = job_dir(id);
-        if (!CreateDirectoryW(dir.c_str(), nullptr)) throw std::runtime_error("Cannot create job folder");
+        if (!fs::create_directory(dir)) throw std::runtime_error("Cannot create job folder");
         try {
             const ops::Descriptor& descriptor = *ops::find(normalized.at("operation").get<std::string>());
             Json trees = Json::object();
@@ -1184,30 +1392,23 @@ struct JobService::Impl {
                          const std::string& size_message) {
         std::uint64_t size = 0;
         {
-            Handle in(CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+            const Handle in = open_read(source);
             if (!in) bad(422, place_code, what + " cannot be opened");
-            BY_HANDLE_FILE_INFORMATION info{};
-            if (!GetFileInformationByHandle(in.h, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
-                bad(422, place_code, what + " must be a plain file");
-            const auto opened_source = final_path(in.h);
+            const auto declared = plain_size(in);
+            if (!declared) bad(422, place_code, what + " must be a plain file");
+            const auto opened_source = final_path(in);
             if (!within(final_root, opened_source) || same_or_within(final_store, opened_source))
                 bad(422, place_code, "Opened " + what + " is outside the root or inside the job store");
-            const std::uint64_t declared = (std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-            if (declared < minimum || declared > limit) bad(422, size_code, size_message);
-            Handle out(CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+            if (*declared < minimum || *declared > limit) bad(422, size_code, size_message);
+            const Handle out = create_new(target);
             if (!out) throw std::runtime_error("Cannot create snapshot");
             std::vector<char> buffer(1u << 20);
-            while (true) {
-                DWORD got = 0;
-                if (!ReadFile(in.h, buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr))
-                    throw std::runtime_error("Cannot read input");
-                if (got == 0) break;
+            while (const std::size_t got = read_some(in, buffer.data(), buffer.size())) {
                 size += got;
                 if (size > limit) bad(422, size_code, size_message);
-                write_all(out.h, buffer.data(), got);
+                write_all(out, buffer.data(), got);
             }
-            if (!FlushFileBuffers(out.h)) throw std::runtime_error("Cannot flush snapshot");
+            if (!flush(out)) throw std::runtime_error("Cannot flush snapshot");
         }
         if (size < minimum) bad(422, size_code, size_message);
         std::uint64_t read = 0;
@@ -1271,7 +1472,7 @@ struct JobService::Impl {
         const fs::path base = dir / L"tree" / fs::path(widen(ref.name));
         const fs::path source_target = base / fs::path(widen(source_relative)).make_preferred();
         fs::create_directories(source_target.parent_path());
-        if (!MoveFileExW((dir / ref.snapshot()).c_str(), source_target.c_str(), MOVEFILE_WRITE_THROUGH))
+        if (!move_new(dir / ref.snapshot(), source_target))
             throw std::runtime_error("Cannot place the source snapshot in its tree");
         Json files = Json::array();
         std::uint64_t total = 0;
@@ -1362,12 +1563,11 @@ struct JobService::Impl {
     std::optional<Handle> pin_live(const fs::path& relative, const std::string& sha256, std::optional<std::uint64_t> size) {
         if (has_reparse_below(root, relative)) return std::nullopt;
         const fs::path live = (root / relative).lexically_normal();
-        Handle file(CreateFileW(live.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-        if (!file) return std::nullopt;
+        Handle file = open_read(live);
+        if (!file || !plain_size(file)) return std::nullopt;
         try {
             std::uint64_t bytes = 0;
-            if (handle_hash(file.h, bytes) != sha256 || (size && bytes != *size)) return std::nullopt;
+            if (handle_hash(file, bytes) != sha256 || (size && bytes != *size)) return std::nullopt;
         } catch (const std::exception&) {
             return std::nullopt;
         }
@@ -1443,6 +1643,11 @@ struct JobService::Impl {
                 found.push_back({{"name", name}, {"bytes", bytes}, {"sha256", sha}});
             }
             if (found.size() != listed.size()) return std::nullopt;
+#ifndef _WIN32
+            std::sort(found.begin(), found.end(), [](const Json& a, const Json& b) {
+                return posix::listed_before(a.at("name").get_ref<const std::string&>(), b.at("name").get_ref<const std::string&>());
+            });
+#endif
             outputs = std::move(found);
         } else if (descriptor.writes_outputs && report.contains("files") && !report.at("files").empty()) {
             return std::nullopt;
@@ -1452,7 +1657,7 @@ struct JobService::Impl {
         const fs::path published_outputs = dir / L"outputs";
         fs::remove_all(published_outputs, ec);
         if (outputs.is_array() && !outputs.empty() &&
-            !MoveFileExW(staged_outputs.c_str(), published_outputs.c_str(), MOVEFILE_WRITE_THROUGH))
+            !move_new(staged_outputs, published_outputs))
             return std::nullopt;
         fault_point("after_outputs");
         try {
@@ -1494,7 +1699,7 @@ struct JobService::Impl {
         const fs::path staging = dir / L"staging";
         std::error_code ec;
         fs::remove_all(staging, ec);
-        if (!CreateDirectoryW(staging.c_str(), nullptr)) {
+        if (!fs::create_directory(staging, ec)) {
             std::lock_guard guard(mutex);
             update(id, "failed", "internal_error");
             return;
@@ -1521,38 +1726,34 @@ struct JobService::Impl {
                 return;
             }
             try {
-                update(id, "running", {}, GetProcessId(child.process.h));
+                update(id, "running", {}, process_id(child));
             } catch (...) {
-                TerminateJobObject(child.job.h, 1);
-                WaitForSingleObject(child.process.h, 5000);
+                kill_child(child, 5000);
                 throw;
             }
         }
 
         std::string outcome;
         while (true) {
-            const DWORD waited = WaitForSingleObject(child.process.h, kPollMs);
+            const Waited waited = wait_child(child, kPollMs);
             std::lock_guard guard(mutex);
             if (stopping) outcome = "interrupted";
             else if (jobs.at(id).at("state") == "cancel_requested") outcome = "cancelled";
             else if (now_ms() >= deadline) outcome = "timeout";
-            else if (waited == WAIT_FAILED) outcome = "wait_failed";
+            else if (waited == Waited::failed) outcome = "wait_failed";
             if (!outcome.empty()) break;
-            if (waited == WAIT_OBJECT_0) break;
+            if (waited == Waited::ended) break;
         }
         if (!outcome.empty()) {
-            TerminateJobObject(child.job.h, 1);
-            WaitForSingleObject(child.process.h, 10000);
+            kill_child(child, 10000);
             fs::remove_all(staging, ec);
             std::lock_guard guard(mutex);
             if (outcome == "cancelled") update(id, "cancelled");
             else update(id, "failed", outcome);
             return;
         }
-        DWORD code = 1;
-        GetExitCodeProcess(child.process.h, &code);
-        const bool memory_limited = code != 0 && code != 2 && memory_limit_hit(child);
-        child.job.reset();  // kill-on-close removes anything the child left behind
+        bool memory_limited = false;
+        const std::uint32_t code = end_child(child, memory_limited);
         fault_pause("pause_before_publish");
         std::lock_guard guard(mutex);
         if (stopping) outcome = "interrupted";
@@ -1654,8 +1855,7 @@ JobService::JobService(JobConfig config) : impl_(std::make_unique<Impl>()) {
     s.exe = fs::canonical(config.executable);
     s.jobs_dir = s.store / L"jobs";
     s.config = std::move(config);
-    s.lock = Handle(CreateFileW((s.store / L"service.lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    s.lock = lock_file(s.store / L"service.lock");
     if (!s.lock) throw std::runtime_error("Job store is locked by another service");
     s.recover();
     for (std::size_t i = 0; i < s.config.worker_count; ++i) s.workers.emplace_back([&s] { s.worker(); });

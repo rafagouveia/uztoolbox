@@ -5,6 +5,8 @@
 // Object when the client closes) and authenticated loopback Streamable HTTP `/mcp` with an
 // Mcp-Session-Id. Results are UzPainter's `structuredContent` objects ({result, ...} or {error}).
 
+#include "uzasset/posix.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <chrono>
@@ -70,7 +72,8 @@ struct StdioOptions {
     std::filesystem::path executable;
     std::vector<std::wstring> arguments; // after `--mcp`
     TransportLimits limits;
-    // Test seam: replaces AssignProcessToJobObject(job, process). Production leaves it empty.
+    // Test seam: replaces AssignProcessToJobObject(job, process). Production leaves it empty. On Linux the process is in
+    // its group from the start: the seam gets a null job and the process number, and a refusal ends the process.
     std::function<bool(void* job, void* process)> assign_to_job;
 };
 // Spawns `<executable> --mcp <arguments...>` with only its three pipe handles inherited, assigned to a
@@ -140,7 +143,11 @@ public:
     MutationRecord* find(const std::string& key);
 private:
     std::filesystem::path path_;
+#ifdef _WIN32
     void* lock_ = nullptr;
+#else
+    posix::Descriptor lock_;
+#endif
     std::vector<MutationRecord> records_;
 };
 

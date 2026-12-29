@@ -62,11 +62,16 @@ namespace fs = std::filesystem;
 namespace {
 
 std::string env(const char* name, const std::string& fallback = {}) {
+#ifdef _WIN32
     char* value = nullptr;
     std::size_t size = 0;
     if (_dupenv_s(&value, &size, name) || !value) return fallback;
     std::string out(value);
     std::free(value);
+#else
+    const char* value = std::getenv(name);
+    const std::string out = value ? value : "";
+#endif
     return out.empty() ? fallback : out;
 }
 double env_number(const char* name, double fallback) {

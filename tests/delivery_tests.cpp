@@ -8,7 +8,10 @@
 #include <cgltf.h>
 #include <spng.h>
 
+#include <random>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -1094,10 +1097,14 @@ void test_cook_refusals() {
                                         "missing cooker refused before any spawn");
     expect_throw<std::invalid_argument>([&] { cook_uzengine_textures(g_dir / "SKM_Engine.glb", "MI/X", dir / "out", textures, std::chrono::seconds(5)); },
                                         "a set name with a separator refused");
-    // cmd.exe as the cooker: it exits 0 and prints no receipt, so nothing is verified.
+    // cmd.exe (true elsewhere) as the cooker: it exits 0 and prints no receipt, so nothing is verified.
+#ifdef _WIN32
     wchar_t system_dir[MAX_PATH]{};
     GetSystemDirectoryW(system_dir, MAX_PATH);
     const std::filesystem::path cmd = std::filesystem::path(system_dir) / L"cmd.exe";
+#else
+    const std::filesystem::path cmd = "/bin/true";
+#endif
     const CookResult fake = cook_uzengine_textures(cmd, "MI_X", dir / "out", textures, std::chrono::seconds(20));
     check(!fake.verified && !fake.timed_out && fake.receipt.is_null() && !fake.mismatches.empty(), "a cooker without a receipt is not verified");
 }
@@ -1161,7 +1168,7 @@ void test_uzmat_derivation() {
 
 int main() {
     g_dir = std::filesystem::temp_directory_path() /
-            ("uzasset-delivery-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
+            ("uzasset-delivery-" + std::to_string(std::random_device{}()) + "-" + std::to_string(std::random_device{}()));
     std::filesystem::create_directories(g_dir);
     try {
         test_consolidation_appends_without_welding();

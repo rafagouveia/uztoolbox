@@ -229,7 +229,7 @@ try {
         }
     }
     # A referenced part of an assembly changes while the assembly document itself stays the same.
-    $fixture = Join-Path (Split-Path -Parent $Exe) 'ops_assets_fixture.exe'
+    $fixture = Join-Path (Split-Path -Parent $Exe) ('ops_assets_fixture' + [IO.Path]::GetExtension($Exe))
     & $fixture (Join-Path $root 'asm') | Out-Null
     Check ($LASTEXITCODE -eq 0) 'assembly fixture written'
     $assembly = Join-Path $root 'asm/set/assembly.json'
@@ -362,7 +362,7 @@ try {
     [Console]::Error.WriteLine('SECTION Strict current publication refuses a dep')
     $store = Join-Path $root 'store-missing'
     $server = Start-Service $root $store
-    $references = Join-Path (Split-Path -Parent $Exe) 'references_tests.exe'
+    $references = Join-Path (Split-Path -Parent $Exe) ('references_tests' + [IO.Path]::GetExtension($Exe))
     & $references --write-fixture (Join-Path $root 'Creature') | Out-Null
     Check ($LASTEXITCODE -eq 0) 'reference package fixture written'
     $image = Get-ChildItem -LiteralPath (Join-Path $root 'Creature/Concept') -Filter '*.png' | Select-Object -First 1

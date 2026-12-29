@@ -4,8 +4,10 @@
 #include "uzasset/gltf_write.hpp" // inspect_png: chunk walk, limits, row decode
 
 #include <httplib.h>
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#endif
 #include <spng.h>
 
 #include <algorithm>
@@ -20,6 +22,13 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#ifndef _WIN32
+#include <cerrno>
+#include <cwctype>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+#endif
 
 namespace uzasset::uzpainter {
 
@@ -42,6 +51,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+#ifdef _WIN32
 std::string narrow(const std::wstring& wide) {
     if (wide.empty()) return {};
     const int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
@@ -85,15 +95,18 @@ struct Handle {
     }
     explicit operator bool() const { return value != nullptr; }
 };
+#endif
 
+// Rounded up: a wait of the whole milliseconds left would end just before the deadline.
 std::chrono::milliseconds remaining(Clock::time_point deadline) {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+    return std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
 }
 
 // Owned stdio child: newline-delimited JSON-RPC on its pipes, killed with its Job Object on close.
 class StdioTransport final : public Transport {
 public:
     explicit StdioTransport(const StdioOptions& options) : limits_(options.limits) {
+#ifdef _WIN32
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
         HANDLE raw_in_read = nullptr, raw_in_write = nullptr, raw_out_read = nullptr, raw_out_write = nullptr;
         if (!CreatePipe(&raw_in_read, &raw_in_write, &inherit, 0)) throw TransportError("cannot create stdin pipe");
@@ -161,6 +174,31 @@ public:
         // Child ends of the pipes close here (RAII) so EOF is observed when the child exits.
         child_in_read.reset();
         child_out_write.reset();
+#else
+        posix::Pipe in, out;
+        posix::Launch launch;
+        // As CreateProcess: the current folder comes before PATH.
+        const auto& program = options.executable;
+        launch.argv = {(std::filesystem::exists(program) ? std::filesystem::absolute(program) : program).string(), "--mcp"};
+        for (const auto& argument : options.arguments) launch.argv.push_back(std::filesystem::path(argument).string());
+        try {
+            in.open();
+            out.open();
+            stop_reading_.open();
+            launch.in = in.read.get();
+            launch.out = out.write.get();
+            process_ = posix::Process(launch);
+        } catch (const std::system_error& error) {
+            throw TransportError(error.what());
+        }
+        if (options.assign_to_job && !options.assign_to_job(nullptr, reinterpret_cast<void*>(static_cast<std::intptr_t>(process_.id())))) {
+            process_ = {};
+            throw TransportError("cannot assign UzPainter to its job object");
+        }
+        ::fcntl(in.write.get(), F_SETFL, O_NONBLOCK); // our end alone: write() waits with a deadline
+        stdin_write_ = std::move(in.write);
+        stdout_read_ = std::move(out.read);
+#endif
         reader_ = std::thread([this] { read_loop(); });
     }
 
@@ -195,6 +233,7 @@ public:
 
     void close() override {
         stdin_write_.reset();
+#ifdef _WIN32
         if (process_ && WaitForSingleObject(process_.value, static_cast<DWORD>(limits_.close_timeout.count())) != WAIT_OBJECT_0)
             TerminateJobObject(job_.value, 1);
         job_.reset(); // kill-on-close
@@ -205,6 +244,13 @@ public:
         }
         stdout_read_.reset();
         process_.reset();
+#else
+        if (process_) process_.wait(limits_.close_timeout);
+        process_ = {}; // kills what still runs
+        stop_reading_.write.reset();
+        if (reader_.joinable()) reader_.join();
+        stdout_read_.reset();
+#endif
     }
 
 private:
@@ -216,6 +262,7 @@ private:
         if (line.size() > limits_.max_frame_bytes) throw TransportError("request frame exceeds the frame limit");
         if (!stdin_write_) throw TransportError("UzPainter stdin is closed");
         const auto write_deadline = std::min(deadline, Clock::now() + limits_.write_timeout);
+#ifdef _WIN32
         std::mutex done_mutex;
         std::condition_variable done_cv;
         std::atomic<bool> done{false};
@@ -241,20 +288,46 @@ private:
             }
         }
         writer.join();
+#else
+        bool ok = true, timed_out = false; // our end of the pipe never blocks: no helper thread here
+        for (std::size_t sent = 0; sent < line.size();) {
+            const long n = posix::write_quiet(stdin_write_.get(), line.data() + sent, line.size() - sent);
+            if (n > 0) {
+                sent += static_cast<std::size_t>(n);
+            } else if (errno == EAGAIN) {
+                const auto left = std::chrono::ceil<std::chrono::milliseconds>(write_deadline - Clock::now()).count();
+                if ((timed_out = left <= 0)) break;
+                pollfd room{stdin_write_.get(), POLLOUT, 0};
+                ::poll(&room, 1, static_cast<int>(std::min<long long>(left, 1000)));
+            } else if (errno != EINTR) {
+                ok = false;
+                break;
+            }
+        }
+#endif
         if (timed_out) {
             broken_ = true;
             throw TransportTimeout("write to UzPainter stdin did not finish within the deadline");
         }
-        if (!ok.load()) throw TransportError("cannot write to UzPainter stdin");
+        if (!ok) throw TransportError("cannot write to UzPainter stdin");
     }
 
     void read_loop() {
         std::string pending;
         std::array<char, 65536> buffer{};
         for (;;) {
+#ifdef _WIN32
             DWORD read = 0;
             if (!ReadFile(stdout_read_.value, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr) || read == 0) break;
-            pending.append(buffer.data(), read);
+#else
+            std::array<pollfd, 2> events{{{stdout_read_.get(), POLLIN, 0}, {stop_reading_.read.get(), POLLIN, 0}}};
+            if (::poll(events.data(), events.size(), -1) < 0 && errno == EINTR) continue;
+            if (events[0].revents == 0) break; // close(): something outside the group may still hold the child's end
+            const ssize_t read = ::read(stdout_read_.get(), buffer.data(), buffer.size());
+            if (read < 0 && errno == EINTR) continue;
+            if (read <= 0) break;
+#endif
+            pending.append(buffer.data(), static_cast<std::size_t>(read));
             std::lock_guard lock(mutex_);
             size_t newline = 0;
             while ((newline = pending.find('\n')) != std::string::npos) {
@@ -272,10 +345,16 @@ private:
     }
 
     TransportLimits limits_;
+#ifdef _WIN32
     Handle stdin_write_;
     Handle stdout_read_;
     Handle process_;
     Handle job_;
+#else
+    posix::Descriptor stdin_write_, stdout_read_;
+    posix::Pipe stop_reading_; // its closing wakes read_loop()
+    posix::Process process_;
+#endif
     std::thread reader_;
     std::mutex mutex_;
     std::condition_variable cv_;
@@ -299,8 +378,8 @@ public:
         httplib::Headers response_headers;
         const std::string body = post(message, deadline, &response_headers);
         if (message.value("method", "") == "initialize") {
-            for (const auto& [name, value] : response_headers)
-                if (_stricmp(name.c_str(), "Mcp-Session-Id") == 0) session_ = value;
+            const auto session = response_headers.find("Mcp-Session-Id"); // these names compare without case
+            if (session != response_headers.end()) session_ = session->second;
         }
         return find_reply(body, message.at("id"));
     }
@@ -431,8 +510,12 @@ private:
 
 std::string random_key() {
     std::array<unsigned char, 16> bytes{};
+#ifdef _WIN32
     if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
         throw std::runtime_error("BCryptGenRandom failed");
+#else
+    posix::random_bytes(bytes.data(), bytes.size());
+#endif
     static const char* hex = "0123456789abcdef";
     std::string out = "uzasset-";
     for (unsigned char b : bytes) { out.push_back(hex[b >> 4]); out.push_back(hex[b & 15]); }
@@ -710,7 +793,8 @@ MutationRecord MutationRecord::from_json(const Json& value) {
 }
 
 MutationJournal::MutationJournal(std::filesystem::path path) : path_(std::move(path)) {
-    const std::wstring lock_path = path_.wstring() + L".lock";
+    const std::filesystem::path lock_path = path_.wstring() + L".lock";
+#ifdef _WIN32
     HANDLE lock = CreateFileW(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (lock == INVALID_HANDLE_VALUE) {
         const DWORD error = GetLastError();
@@ -719,6 +803,13 @@ MutationJournal::MutationJournal(std::filesystem::path path) : path_(std::move(p
         throw ClientError("journal_invalid", "cannot create the journal lock for " + path_.string());
     }
     lock_ = lock;
+#else
+    lock_ = posix::lock_file(lock_path, true);
+    if (!lock_) {
+        if (errno == EWOULDBLOCK) throw ClientError("journal_locked", "another writer owns " + path_.string());
+        throw ClientError("journal_invalid", "cannot create the journal lock for " + path_.string());
+    }
+#endif
     try {
         std::error_code ec;
         const auto exists = std::filesystem::exists(path_, ec);
@@ -740,14 +831,22 @@ MutationJournal::MutationJournal(std::filesystem::path path) : path_(std::move(p
             records_.push_back(std::move(record));
         }
     } catch (...) {
+#ifdef _WIN32
         CloseHandle(static_cast<HANDLE>(lock_));
         lock_ = nullptr;
+#else
+        posix::unlock_file(lock_path, lock_);
+#endif
         throw;
     }
 }
 
 MutationJournal::~MutationJournal() {
+#ifdef _WIN32
     if (lock_ != nullptr) CloseHandle(static_cast<HANDLE>(lock_));
+#else
+    posix::unlock_file(path_.wstring() + L".lock", lock_);
+#endif
 }
 
 MutationRecord& MutationJournal::add(MutationRecord record) {
@@ -782,7 +881,11 @@ void MutationJournal::save() const {
         out.flush();
         if (!out) throw std::runtime_error("cannot write mutation journal " + temp.string());
     }
+#ifdef _WIN32
     if (!MoveFileExW(temp.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+#else
+    if (!posix::move_replace(temp, path_))
+#endif
         throw std::runtime_error("cannot replace mutation journal " + path_.string());
 }
 
