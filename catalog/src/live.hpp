@@ -13,6 +13,8 @@ namespace catalog {
 struct SetVertex { float at[3]; std::int16_t normal[4]; std::uint16_t uv[2]; std::uint16_t light[4]; std::uint8_t a[4], b[4]; };   // as realtime.py writes it
 static_assert(sizeof(SetVertex) == 40);
 struct SetPart { float rows[12]; float tone = 1, glow = 1, shift = 0, heat = 0; };   // object to world; heat: how bright a prop glows, or flesh is
+struct Soak { std::uint32_t from; float much[3]; };           // a corner whose light comes out at another, by colour; from: counted from the first corner of the creature
+constexpr std::uint32_t kSoaks = 48;                         // of them for every corner
 struct SetPoint { float at[3]; std::uint32_t normal; };       // 10 bits an axis; the highest bit: flesh, light goes a little round it
 
 struct Lamp {
@@ -86,6 +88,9 @@ public:
     std::vector<Batch> batches;
     std::vector<Placed> placed;
     std::vector<SetPoint> points;
+    struct Flesh { std::uint32_t first = 0, count = 0, soaks = 0; float much = 0; };     // of an actor: its points, its first soak; how much of its flesh lets light in
+    std::vector<Flesh> flesh;
+    std::vector<Soak> soaks;
     struct Span { std::uint32_t first = 0, count = 0; };
     std::vector<Span> new_vertices, new_points;   // since the last call of clean()
     void clean() { new_vertices.clear(); new_points.clear(); }

@@ -9,7 +9,9 @@
 #include <fstream>
 #include <future>
 #include <numeric>
+#include <span>
 #include <stdexcept>
+#include <unordered_map>
 
 using namespace DirectX;
 using nlohmann::json;
@@ -17,6 +19,7 @@ using nlohmann::json;
 namespace catalog {
 namespace {
 
+constexpr float kReach = 1;               // of the light in the flesh, for every metre of `inside`
 constexpr float kEdge = .009f;            // how long an edge may be, for every metre to it
 constexpr const char* kKinds[] = {"model", "prop", "rock basalt", "rock stone", "crust", "melt", "standin", "ember", "ash", "fur"};   // as in stage.hlsl
 constexpr unsigned kFur = 9;
@@ -80,6 +83,54 @@ std::uint32_t XM_CALLCONV packed(FXMVECTOR n, bool flesh) {
     XMStoreFloat3(&f, XMVectorClamp(n, XMVectorReplicate(-1), XMVectorReplicate(1)));
     const auto ten = [](float x) { return static_cast<std::uint32_t>(std::lround((x * .5f + .5f) * 1023)); };
     return ten(f.x) | ten(f.y) << 10 | ten(f.z) << 20 | (flesh ? 1u << 31 : 0u);
+}
+
+constexpr float kDeep[3] = {1, .32f, .2f};                   // how far each colour gets in the flesh, the red farthest
+constexpr float kFar = 6;                                    // light farther than this many times `reach` is not counted
+
+// Which corners of a creature give their light to which, through the flesh: Burley's profile over the straight way between them, so that it also goes
+// through a thin leg. `reach`: of the red, in metres of the creature. Where more corners are near than are counted, every so-manieth from the nearest out.
+std::vector<Soak> soaks_of(std::span<const SetVertex> v, const std::vector<float>& area, float reach) {
+    const float far = reach * kFar;
+    const auto cell = [&](const float (&at)[3], int k) { return static_cast<int>(std::floor(at[k] / far)); };
+    const auto key = [](int x, int y, int z) { return (static_cast<std::uint64_t>(x & 0x1fffff) << 42) | (static_cast<std::uint64_t>(y & 0x1fffff) << 21) | static_cast<std::uint64_t>(z & 0x1fffff); };
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> cells;
+    for (std::uint32_t i = 0; i < v.size(); ++i) cells[key(cell(v[i].at, 0), cell(v[i].at, 1), cell(v[i].at, 2))].push_back(i);
+    std::vector<Soak> out(v.size() * kSoaks, Soak{});
+    const auto some = [&](std::uint32_t first, std::uint32_t last) {
+        std::vector<std::pair<float, std::uint32_t>> near_;
+        for (std::uint32_t i = first; i < last; ++i) {
+            near_.clear();
+            for (int n = 0; n < 27; ++n) {
+                const auto in = cells.find(key(cell(v[i].at, 0) + n % 3 - 1, cell(v[i].at, 1) + n / 3 % 3 - 1, cell(v[i].at, 2) + n / 9 - 1));
+                if (in == cells.end()) continue;
+                for (const auto j : in->second) {
+                    const float x = v[j].at[0] - v[i].at[0], y = v[j].at[1] - v[i].at[1], z = v[j].at[2] - v[i].at[2], d = std::sqrt(x * x + y * y + z * z);
+                    if (d < far) near_.push_back({d, j});
+                }
+            }
+            std::sort(near_.begin(), near_.end());
+            const std::size_t count = std::min<std::size_t>(near_.size(), kSoaks);
+            float all[3]{};
+            for (std::size_t k = 0; k < count; ++k) {
+                const auto [d, j] = near_[k * near_.size() / count];
+                auto& o = out[i * std::size_t{kSoaks} + k];
+                o.from = j;
+                const float round = std::sqrt(std::max(area[j], 1e-12f) / XM_PI);     // of the disc a corner stands for
+                for (int c = 0; c < 3; ++c) {
+                    const float s = reach * kDeep[c];
+                    o.much[c] = d < round ? 1 - std::exp(-round / s) / 4 - std::exp(-round / (3 * s)) * 3 / 4 : (std::exp(-d / s) + std::exp(-d / (3 * s))) / (8 * XM_PI * s * d) * area[j];
+                    all[c] += o.much[c];
+                }
+            }
+            for (std::size_t k = 0; k < count; ++k) for (int c = 0; c < 3; ++c) out[i * std::size_t{kSoaks} + k].much[c] /= std::max(all[c], 1e-30f);
+        }
+    };
+    std::vector<std::future<void>> parts;
+    const auto size = static_cast<std::uint32_t>(v.size()), step = size / 8 + 1;
+    for (std::uint32_t i = 0; i < size; i += step) parts.push_back(std::async(std::launch::async, some, i, std::min(i + step, size)));
+    for (auto& p : parts) p.get();
+    return out;
 }
 
 }  // namespace
@@ -286,6 +337,36 @@ std::shared_ptr<Live> Live::read(const json& j, const std::vector<std::uint8_t>&
     s.points.resize(light);
     for (std::size_t a = 0; a < s.actors.size(); ++a) s.place_actor(static_cast<int>(a));
     for (std::uint32_t k = 0; k < s.placed.size(); ++k) if (s.of_piece[s.placed[k].part] >= -1) s.put_points(k);
+    std::map<std::tuple<int, std::string, float, std::vector<char>>, std::uint32_t> soaked;   // those that stand alike have the same
+    for (std::size_t a = 0; a < s.actors.size(); ++a) {
+        const auto& who = s.actors[a];
+        const auto& skins = models.at(who.model);
+        const float much = skins.value("flesh", 0.f), inside = skins.value("inside", 0.f);
+        const auto& own = s.placed_of_[s.body_part_[a]];
+        if (much <= 0 || inside <= 0 || own.empty()) continue;
+        const std::uint32_t base = s.body_[a], count = static_cast<std::uint32_t>((a + 1 < s.body_.size() ? s.body_[a + 1] : s.vertices.size()) - base);
+        const auto [at, fresh] = soaked.try_emplace({who.model, who.clip, who.frame, s.bare_[a]}, static_cast<std::uint32_t>(s.soaks.size()));
+        if (fresh) {
+            const std::span<const SetVertex> v(s.vertices.data() + base, count);
+            std::vector<float> area(count);
+            for (const auto p : own) {
+                const auto& r = s.batches[s.batch_of_[p]].range;
+                for (std::uint32_t k = 0; k < r.count; k += 3) {
+                    std::uint32_t c[3];
+                    XMVECTOR q[3];
+                    for (int n = 0; n < 3; ++n) {
+                        c[n] = s.indices[r.first + k + n] + r.base - base;
+                        q[n] = XMVectorSet(v[c[n]].at[0], v[c[n]].at[1], v[c[n]].at[2], 0);
+                    }
+                    const float third = XMVectorGetX(XMVector3Length(XMVector3Cross(q[1] - q[0], q[2] - q[0]))) / 6;
+                    for (const auto n : c) area[n] += third;
+                }
+            }
+            const auto more = soaks_of(v, area, inside * kReach);
+            s.soaks.insert(s.soaks.end(), more.begin(), more.end());
+        }
+        s.flesh.push_back({s.placed[own.front()].light, count, at->second, much});
+    }
     s.clean();
     return live;
 }

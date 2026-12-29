@@ -27,11 +27,12 @@ cbuffer Draw : BLOCK(1) {
     float drawPad;
 };
 struct Part { float4 r0, r1, r2; float4 tune; };   // object to world; tone, glow of the model, shift, glow of a prop or how bright flesh is
-struct Place { uint part; uint light; int piece; };
+struct Place { uint part; uint light; int piece; uint deep; };   // deep: 1 + where the light inside its flesh begins; 0: none
 struct Gathered { float4 light; float4 way; };     // on a white matt surface; where it comes from, as long as it is bright
 BOUND StructuredBuffer<Part> parts SLOT(0);
 BOUND StructuredBuffer<Place> places SLOT(10);
 BOUND StructuredBuffer<Gathered> gathered SLOT(11);
+BOUND StructuredBuffer<float4> deeps SLOT(19);     // light that went into the flesh beside a corner and comes out at it; how much of the flesh is such
 BOUND Texture2D map0 SLOT(1);
 BOUND Texture2D map1 SLOT(2);
 BOUND Texture2D map2 SLOT(3);
@@ -58,6 +59,7 @@ struct Mid {
     float3 normal : NORMAL0; float3 ownNormal : NORMAL1;
     float2 uv : TEXCOORD0; float3 light : COLOR0; float4 a : COLOR1; float4 b : COLOR2;
     float3 way : COLOR3;
+    float4 deep : COLOR4;
     nointerpolation uint part : PART;
     nointerpolation int piece : PIECE;
 };
@@ -67,6 +69,7 @@ Mid VSSet(In v, uint corner : SV_VertexID, uint copy : SV_InstanceID) {
     uint id = (uint)(v.light.w + .5);
     o.light = v.light.rgb;
     o.way = 0;
+    o.deep = 0;
     o.piece = -1;
     if (live) {
         const Place at = places[firstPlace + copy];
@@ -75,6 +78,7 @@ Mid VSSet(In v, uint corner : SV_VertexID, uint copy : SV_InstanceID) {
         o.light = g.light.rgb * share;
         o.way = g.way.xyz * share;
         o.piece = at.piece;
+        if (at.deep) o.deep = deeps[at.deep - 1 + corner] * float4(share, share, share, 1);
     }
     const Part p = parts[id];
     o.own = v.at;
@@ -157,7 +161,7 @@ float3 laid_slope(Texture2D map, Thrice s, float tile, float white) {   // of it
 }
 float3 to_world(Part p, float3 d) { return float3(dot(p.r0.xyz, d), dot(p.r1.xyz, d), dot(p.r2.xyz, d)); }
 
-struct Skin { float3 colour; float rough; float metal; float3 normal; float3 glow; float open; float coat; float coatRough; };
+struct Skin { float3 colour; float rough; float metal; float3 normal; float3 glow; float open; float coat; float coatRough; float flesh; };
 
 Skin skin_of(Mid i, Part p) {
     Skin s;
@@ -168,6 +172,7 @@ Skin skin_of(Mid i, Part p) {
     s.glow = 0;
     s.open = 1;
     s.coat = 0;
+    s.flesh = 0;
     s.coatRough = .16;
     const float scale = max(length(float3(p.r0.x, p.r1.x, p.r2.x)), 1e-4);
     const Thrice own = thrice(i.own + p.tune.z * float3(13.1, 7.7, 5.3), normalize(i.ownNormal));
@@ -182,6 +187,7 @@ Skin skin_of(Mid i, Part p) {
         s.normal = mapped(i, s.normal, map1);
         s.glow = map3.Sample(tiling, i.uv).rgb * p.tune.y * 1.7;
         s.coat = flesh * .25;
+        s.flesh = flesh;
         s.open = orm.r;
     } else if (kind == PROP) {
         const float3 orm = map2.Sample(tiling, i.uv).rgb;
@@ -277,7 +283,7 @@ float4 piece_of(Mid i) {
         const float bright = length(i.way);
         turned = clamp(max(dot(s.normal, i.way), .03 * bright) / max(dot(plain, i.way), .16 * bright + 1e-9), .05, 3);
     }
-    const float3 light = max(i.light, 0) * turned;
+    const float3 light = lerp(max(i.light, 0) * turned, i.deep.rgb, i.deep.w * s.flesh);
     const float seen = saturate(1.6 * luma(max(i.light, 0)) / luma(base));                     // in the shade the bright things do not mirror either
     const float nv = saturate(abs(dot(s.normal, v)) + 1e-4);
     const float rough = calmer(clamp(s.rough, .06, 1), s.normal), coatRough = calmer(s.coatRough, s.normal);
@@ -398,6 +404,10 @@ BOUND Texture2D<float> shadowMap SLOT(14);
 SamplerComparisonState nearer : register(s6);
 BOUND RWStructuredBuffer<Gathered> sum PLACE_TO(0);
 BOUND RWStructuredBuffer<Cast> castsOut PLACE_TO(1);
+BOUND RWStructuredBuffer<float4> deepsOut PLACE_TO(2);
+struct Soak { uint from; float3 much; };
+BOUND StructuredBuffer<Soak> soaks SLOT(20);
+static const uint SOAKS = 48;           // kSoaks of live.hpp
 
 static const float NEAR = .05, FAR = 60, DEEP = FAR / (FAR - NEAR), FLAT = -NEAR * FAR / (FAR - NEAR);
 
@@ -492,6 +502,18 @@ float3 seen_at(Cast c, int2 texel, out float depth) {
 
 [numthreads(64, 1, 1)] void CSForget(uint id : SV_DispatchThreadID) {
     if (id < count) { sum[id].light = 0; sum[id].way = 0; }
+}
+
+// The light inside the flesh of one creature: at every corner what falls on the corners near it, the red from farthest (soaks_of in live.cpp).
+// which: its first corner in `sum`; side: its first in `deepsOut`; casters: its first in `soaks`; lands.x: how much of the flesh is such
+[numthreads(64, 1, 1)] void CSSoak(uint id : SV_DispatchThreadID) {
+    if (id >= count) return;
+    float3 o = 0;
+    for (uint k = 0; k < SOAKS; ++k) {
+        const Soak s = soaks[casters + id * SOAKS + k];
+        o += sum[which + s.from].light.rgb * s.much;
+    }
+    deepsOut[side + id] = float4(o, lands.x);
 }
 
 // ---- the view all round a live set, for its reflections: six pictures laid on one, the lamps put into it, then rougher and rougher

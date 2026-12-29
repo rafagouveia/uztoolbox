@@ -5,6 +5,7 @@
 
 #include "shaders/CSBounce.hpp"
 #include "shaders/CSForget.hpp"
+#include "shaders/CSSoak.hpp"
 #include "shaders/CSGather.hpp"
 #include "shaders/PSAir.hpp"
 #include "shaders/PSPick.hpp"
@@ -18,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 using namespace DirectX;
 
@@ -34,7 +36,7 @@ struct RoundData { unsigned which = 0, count = 0, side = 0, casters = 0; XMFLOAT
 struct Shining { XMFLOAT3 at; float radius; XMFLOAT3 dir; float edge; XMFLOAT3 colour; float even; };
 struct LookData { XMFLOAT4 middle{}; unsigned shinings = 0; float rough = 0; float pad[2]{}; };
 struct AirData { XMFLOAT3 ahead; float thick; XMFLOAT3 across; unsigned beams; XMFLOAT3 above; unsigned all; };
-struct Place { std::uint32_t part, light; int piece; };
+struct Place { std::uint32_t part, light; int piece; std::uint32_t deep; };
 struct Gathered { XMFLOAT4 light, way; };
 
 float part(double x) { return static_cast<float>(x - std::floor(x)); }
@@ -90,7 +92,7 @@ template <class T> void put(gpu::Context* context, gpu::Buffer* to, std::size_t 
 void Stage::prepare_light() {
 #define SHADER(kind, member, name) member = device_->shader(shader_##name, uz::RHIShaderStages::kind, #name)
     SHADER(Vertex, vs_cast_, VSCast); SHADER(Vertex, vs_cast_cut_, VSCastCut); SHADER(Pixel, ps_cast_cut_, PSCastCut); SHADER(Pixel, ps_sky_, PSOpen);
-    SHADER(Compute, cs_gather_, CSGather); SHADER(Compute, cs_bounce_, CSBounce); SHADER(Compute, cs_forget_, CSForget);
+    SHADER(Compute, cs_gather_, CSGather); SHADER(Compute, cs_bounce_, CSBounce); SHADER(Compute, cs_forget_, CSForget); SHADER(Compute, cs_soak_, CSSoak);
     SHADER(Pixel, ps_round_, PSRound); SHADER(Pixel, ps_smaller_, PSSmaller); SHADER(Pixel, ps_rough_, PSRough); SHADER(Pixel, ps_pick_, PSPick);
     SHADER(Pixel, ps_air_, PSAir);
 #undef SHADER
@@ -102,6 +104,7 @@ void Stage::prepare_light() {
 }
 
 void Stage::forget_light() {
+    deeps_.reset(); soaks_.reset(); deeps_view_.reset(); soaks_view_.reset(); deeps_to_.reset();
     casts_.reset(); places_.reset(); points_.reset(); gathered_.reset(); shining_.reset();
     casts_view_.reset(); places_view_.reset(); points_view_.reset(); gathered_view_.reset(); shining_view_.reset(); sides_view_.reset();
     casts_to_.reset(); gathered_to_.reset();
@@ -128,13 +131,27 @@ void Stage::open_live() {
     vertices_ = device_->buffer(l.vertices.size() * sizeof(SetVertex), uz::RHIBufferUsage::VertexBuffer, l.vertices.data(), 0, "the set");
     indices_ = device_->buffer(l.indices.size() * 4, uz::RHIBufferUsage::IndexBuffer, l.indices.data(), 0, "the set");
     std::vector<Place> at;
-    for (const auto& p : l.placed) at.push_back({p.part, p.light, l.of_piece[p.part]});
+    for (const auto& p : l.placed) {
+        std::uint32_t deep = 0, before = 1;
+        for (const auto& f : l.flesh) {
+            if (p.light >= f.first && p.light < f.first + f.count) deep = before + p.light - f.first;
+            before += f.count;
+        }
+        at.push_back({p.part, p.light, l.of_piece[p.part], deep});
+    }
     constexpr auto both = uz::RHIBufferUsage::StructuredBuffer | uz::RHIBufferUsage::UnorderedAccess;
     parts_ = list(device_, l.parts.size(), l.parts.data());
     places_ = list(device_, at.size(), at.data());
     points_ = list(device_, l.points.size(), l.points.data());
     casts_ = list<Cast>(device_, 2, nullptr, both);
     gathered_ = list<Gathered>(device_, l.points.size(), nullptr, both);
+    if (!l.flesh.empty()) {
+        deeps_ = list<XMFLOAT4>(device_, std::accumulate(l.flesh.begin(), l.flesh.end(), std::size_t{}, [](std::size_t n, const auto& f) { return n + f.count; }), nullptr, both);
+        soaks_ = list(device_, l.soaks.size(), l.soaks.data());
+        deeps_view_ = device_->view(deeps_);
+        soaks_view_ = device_->view(soaks_);
+        deeps_to_ = device_->view(deeps_, gpu::Usage::UnorderedAccess);
+    }
     shining_ = list<Shining>(device_, kMostLamps + 1, nullptr);
     beams_ = list<Cast>(device_, kMostLamps, nullptr);
     parts_view_ = device_->view(parts_);
@@ -365,8 +382,28 @@ void Stage::bounce_daylight(double number, const XMFLOAT3& returns) {   // the l
     context_->no_compute_resources(14, 1);
 }
 
+void Stage::soak() {   // what the flesh of the creatures takes in and gives out again, of the light so far
+    context_->constants(2, {round_data_});
+    context_->compute_resources(20, {soaks_view_});
+    context_->compute_writes(0, {gathered_to_, nullptr, deeps_to_});
+    context_->compute_shader(cs_soak_);
+    RoundData r;
+    for (const auto& f : set_.live->flesh) {
+        r.which = f.first;
+        r.count = f.count;
+        r.casters = f.soaks;
+        r.lands.x = f.much;
+        context_->write(round_data_, &r, sizeof r);
+        context_->dispatch((r.count + 63) / 64, 1, 1);
+        r.side += f.count;
+    }
+    context_->no_compute_writes();
+    context_->no_compute_resources(20, 1);
+}
+
 void Stage::refine(int rounds) {
     if (!is_open() || !set_.live) return;
+    const int before = rounds_;
     for (; rounds > 0 && rounds_ < kRounds; --rounds) {
         if (!rounds_) {
             lamps_ = set_.live->lamps();
@@ -386,6 +423,7 @@ void Stage::refine(int rounds) {
         renderer_.lap("a round of light");
         if (rounds_ == 1 || rounds_ == 8 || rounds_ == 32 || rounds_ == kRounds) look_round();
     }
+    if (rounds_ != before && deeps_) soak();
 }
 
 void Stage::light_beams() {   // which lamps are seen in the air: the held ones with a shadow, then the flames

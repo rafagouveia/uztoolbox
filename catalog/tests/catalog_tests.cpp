@@ -3660,6 +3660,38 @@ void test_day(const fs::path& work) {   // a set under the open sky, hair that i
         more["creatures"][0]["stands"] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
         CHECK(throws([&] { open(stage, "07-short.uzset", more); }));
     }
+    {   // light goes through the flesh of a creature whose material lets it: every corner gathers it from others, of each colour the whole, the red from farther
+        const json stands{{"clip", "idle"}, {"frame", 0}, {"at", {0, -1}}, {"turn", 0}, {"scale", .5}};
+        Stage stage(r);
+        json more = day(0, 1);
+        more["creatures"] = {stands, stands};
+        open(stage, "08-hard.uzset", more);
+        CHECK(stage.live()->soaks.empty() && stage.live()->flesh.empty());
+        more["model"] = {{"maps", {-1, -1, -1, -1}}, {"tools", json::object()}, {"skin_from", 0}, {"flesh", .3}, {"inside", .5}};
+        open(stage, "09-flesh.uzset", more);
+        const auto& live = *stage.live();
+        CHECK(live.flesh.size() == 2 && !live.soaks.empty());
+        if (live.flesh.size() == 2 && !live.soaks.empty()) {
+            const auto& f = live.flesh[0];
+            CHECK(f.soaks == live.flesh[1].soaks && f.first != live.flesh[1].first && about(f.much, .3f));   // they stand alike: one table
+            CHECK(live.soaks.size() == f.count * std::size_t{kSoaks});
+            bool whole = true, wider = true;
+            for (std::uint32_t i = 0; i < f.count; ++i) {
+                const Soak* o = &live.soaks[i * std::size_t{kSoaks}];
+                for (int c = 0; c < 3; ++c) {
+                    float all = 0;
+                    for (std::uint32_t k = 0; k < kSoaks; ++k) {
+                        all += o[k].much[c];
+                        whole = whole && o[k].from < f.count;
+                    }
+                    whole = whole && std::abs(all - 1) < 1e-3f;
+                }
+                wider = wider && o[0].much[0] <= o[0].much[2] + 1e-4f;   // o[0]: the nearest
+            }
+            CHECK(whole);
+            CHECK(wider);
+        }
+    }
     {   // of the saddles the one that the picture names is worn, else the first; a material may have maps of its own, and hair tells how rough it is
         write_changed(work / "red.glb", work / "worn.glb", [&](json& doc) {
             auto part = doc["meshes"][0]["primitives"][0];

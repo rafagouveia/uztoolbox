@@ -87,6 +87,7 @@ private:
     void prepare_light();
     void forget_light();
     void cast(unsigned which, const Shadow& into, bool open = false, const DirectX::XMFLOAT4* sees = nullptr);   // sees: its five planes; what lies outside of them is left out
+    void soak();
     void gather(unsigned which, const Shadow& from);
     void bounce(int lamp, int ray, float all, float reach);
     void one_round();
@@ -111,12 +112,13 @@ private:
     gpu::Ref<gpu::View> dsv_;
 
     gpu::Ref<gpu::Shader> vs_cast_, vs_cast_cut_, ps_cast_cut_, ps_sky_;
-    gpu::Ref<gpu::Shader> cs_gather_, cs_bounce_, cs_forget_;
+    gpu::Ref<gpu::Shader> cs_gather_, cs_bounce_, cs_forget_, cs_soak_;
     gpu::Ref<gpu::Shader> ps_round_, ps_smaller_, ps_rough_, ps_pick_, ps_air_;
     gpu::Ref<gpu::Layout> cast_layout_;
-    gpu::Ref<gpu::Buffer> round_data_, look_data_, casts_, places_, points_, gathered_, shining_, beams_, air_data_;
+    gpu::Ref<gpu::Buffer> round_data_, look_data_, casts_, places_, points_, gathered_, shining_, beams_, air_data_, deeps_, soaks_;
     gpu::Ref<gpu::View> casts_view_, places_view_, points_view_, gathered_view_, shining_view_, sides_view_;
-    gpu::Ref<gpu::View> casts_to_, gathered_to_;
+    gpu::Ref<gpu::View> deeps_view_, soaks_view_;     // of creatures whose flesh lets light in; none: not there
+    gpu::Ref<gpu::View> casts_to_, gathered_to_, deeps_to_;
     Shadow shadow_, small_shadow_, beam_shadows_[4];
     std::vector<DirectX::XMFLOAT4> balls_;   // round everything that stands in the set
     gpu::Ref<gpu::View> beams_view_;

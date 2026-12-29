@@ -349,6 +349,7 @@ void Stage::draw_pieces(const FrameData& f, bool with_model, int chosen, gpu::Sh
     if (set_.live) {
         gpu::View* in[] = {places_view_, gathered_view_};
         context_->resources(10, in);
+        context_->resources(19, {deeps_view_});
         o.live = 1;
         o.share = 1.f / std::max(rounds_, 1);
         o.chosen = chosen;
