@@ -14,7 +14,8 @@ struct SetVertex { float at[3]; std::int16_t normal[4]; std::uint16_t uv[2]; std
 static_assert(sizeof(SetVertex) == 40);
 struct SetPart { float rows[12]; float tone = 1, glow = 1, shift = 0, heat = 0; };   // object to world; heat: how bright a prop glows, or flesh is
 struct Soak { std::uint32_t from; float much[3]; };           // a corner whose light comes out at another, by colour; from: counted from the first corner of the creature
-constexpr std::uint32_t kSoaks = 48;                         // of them for every corner
+constexpr std::uint32_t kSoaks = 64;                         // of them for every corner: those near it, then those of the wide spread of the red
+constexpr std::uint32_t kWideSoaks = 24;
 struct SetPoint { float at[3]; std::uint32_t normal; };       // 10 bits an axis; the highest bit: flesh, light goes a little round it
 
 struct Lamp {

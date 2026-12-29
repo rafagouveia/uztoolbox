@@ -161,6 +161,7 @@ float3 laid_slope(Texture2D map, Thrice s, float tile, float white) {   // of it
 }
 float3 to_world(Part p, float3 d) { return float3(dot(p.r0.xyz, d), dot(p.r1.xyz, d), dot(p.r2.xyz, d)); }
 
+static const float3 SOAKED = float3(2, .5, .4);       // for `flesh`: fitted on the light a path tracer measured; red goes on from flesh to flesh, the others are swallowed
 struct Skin { float3 colour; float rough; float metal; float3 normal; float3 glow; float open; float coat; float coatRough; float flesh; };
 
 Skin skin_of(Mid i, Part p) {
@@ -283,7 +284,7 @@ float4 piece_of(Mid i) {
         const float bright = length(i.way);
         turned = clamp(max(dot(s.normal, i.way), .03 * bright) / max(dot(plain, i.way), .16 * bright + 1e-9), .05, 3);
     }
-    const float3 light = lerp(max(i.light, 0) * turned, i.deep.rgb, i.deep.w * s.flesh);
+    const float3 light = lerp(max(i.light, 0) * turned, i.deep.rgb, saturate(i.deep.w * SOAKED * s.flesh));
     const float seen = saturate(1.6 * luma(max(i.light, 0)) / luma(base));                     // in the shade the bright things do not mirror either
     const float nv = saturate(abs(dot(s.normal, v)) + 1e-4);
     const float rough = calmer(clamp(s.rough, .06, 1), s.normal), coatRough = calmer(s.coatRough, s.normal);
@@ -407,7 +408,7 @@ BOUND RWStructuredBuffer<Cast> castsOut PLACE_TO(1);
 BOUND RWStructuredBuffer<float4> deepsOut PLACE_TO(2);
 struct Soak { uint from; float3 much; };
 BOUND StructuredBuffer<Soak> soaks SLOT(20);
-static const uint SOAKS = 48;           // kSoaks of live.hpp
+static const uint SOAKS = 64;           // kSoaks of live.hpp
 
 static const float NEAR = .05, FAR = 60, DEEP = FAR / (FAR - NEAR), FLAT = -NEAR * FAR / (FAR - NEAR);
 

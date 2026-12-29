@@ -19,7 +19,6 @@ using nlohmann::json;
 namespace catalog {
 namespace {
 
-constexpr float kReach = 1;               // of the light in the flesh, for every metre of `inside`
 constexpr float kEdge = .009f;            // how long an edge may be, for every metre to it
 constexpr const char* kKinds[] = {"model", "prop", "rock basalt", "rock stone", "crust", "melt", "standin", "ember", "ash", "fur"};   // as in stage.hlsl
 constexpr unsigned kFur = 9;
@@ -87,6 +86,9 @@ std::uint32_t XM_CALLCONV packed(FXMVECTOR n, bool flesh) {
 
 constexpr float kDeep[3] = {1, .32f, .2f};                   // how far each colour gets in the flesh, the red farthest
 constexpr float kFar = 6;                                    // light farther than this many times `reach` is not counted
+// Red comes out of the shade much farther from the light than one profile says. Fitted on the light of a path tracer, on two poses of one creature:
+constexpr float kWide = 5, kWidely = 1 / 3.f;                // a second profile, so many times as wide, has this share of the red
+constexpr float kCell = 3.3f;                                // one corner stands for all in a cube of so many times `reach`; the same for every corner, so nothing is grainy
 
 // Which corners of a creature give their light to which, through the flesh: Burley's profile over the straight way between them, so that it also goes
 // through a thin leg. `reach`: of the red, in metres of the creature. Where more corners are near than are counted, every so-manieth from the nearest out.
@@ -97,8 +99,25 @@ std::vector<Soak> soaks_of(std::span<const SetVertex> v, const std::vector<float
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> cells;
     for (std::uint32_t i = 0; i < v.size(); ++i) cells[key(cell(v[i].at, 0), cell(v[i].at, 1), cell(v[i].at, 2))].push_back(i);
     std::vector<Soak> out(v.size() * kSoaks, Soak{});
+    struct Stand { double at[3]{}, area = 0; float best = 1e30f; std::uint32_t corner = 0; };
+    std::map<std::uint64_t, Stand> cubes;                    // in order, so that two runs give the same table
+    const auto cube = [&](std::uint32_t i) { const auto n = [&](int k) { return static_cast<int>(std::floor(v[i].at[k] / (reach * kCell))); }; return key(n(0), n(1), n(2)); };
+    for (std::uint32_t i = 0; i < v.size(); ++i) {
+        auto& c = cubes[cube(i)];
+        const double a = std::max(area[i], 1e-12f);
+        c.area += a;
+        for (int k = 0; k < 3; ++k) c.at[k] += a * v[i].at[k];
+    }
+    for (std::uint32_t i = 0; i < v.size(); ++i) {
+        auto& c = cubes[cube(i)];
+        float d = 0;
+        for (int k = 0; k < 3; ++k) { const float x = v[i].at[k] - static_cast<float>(c.at[k] / c.area); d += x * x; }
+        if (d < c.best) { c.best = d; c.corner = i; }
+    }
+    std::vector<Stand> stands;
+    for (const auto& [k, c] : cubes) stands.push_back(c);
     const auto some = [&](std::uint32_t first, std::uint32_t last) {
-        std::vector<std::pair<float, std::uint32_t>> near_;
+        std::vector<std::pair<float, std::uint32_t>> near_, wide;
         for (std::uint32_t i = first; i < last; ++i) {
             near_.clear();
             for (int n = 0; n < 27; ++n) {
@@ -110,7 +129,7 @@ std::vector<Soak> soaks_of(std::span<const SetVertex> v, const std::vector<float
                 }
             }
             std::sort(near_.begin(), near_.end());
-            const std::size_t count = std::min<std::size_t>(near_.size(), kSoaks);
+            const std::size_t count = std::min<std::size_t>(near_.size(), kSoaks - kWideSoaks);
             float all[3]{};
             for (std::size_t k = 0; k < count; ++k) {
                 const auto [d, j] = near_[k * near_.size() / count];
@@ -123,7 +142,25 @@ std::vector<Soak> soaks_of(std::span<const SetVertex> v, const std::vector<float
                     all[c] += o.much[c];
                 }
             }
-            for (std::size_t k = 0; k < count; ++k) for (int c = 0; c < 3; ++c) out[i * std::size_t{kSoaks} + k].much[c] /= std::max(all[c], 1e-30f);
+            for (std::size_t k = 0; k < count; ++k) for (int c = 0; c < 3; ++c) out[i * std::size_t{kSoaks} + k].much[c] *= (c ? 1 : 1 - kWidely) / std::max(all[c], 1e-30f);
+            wide.clear();
+            for (std::uint32_t k = 0; k < stands.size(); ++k) {
+                const auto& at = v[stands[k].corner].at;
+                wide.push_back({std::hypot(at[0] - v[i].at[0], at[1] - v[i].at[1], at[2] - v[i].at[2]), k});
+            }
+            const std::size_t some_ = std::min<std::size_t>(wide.size(), kWideSoaks);
+            std::partial_sort(wide.begin(), wide.begin() + std::min(some_ + 1, wide.size()), wide.end());
+            const float edge = some_ < wide.size() ? wide[some_].first : 1e30f, s = reach * kWide;
+            float red = 0;
+            for (std::size_t k = 0; k < some_; ++k) {
+                const auto [d, j] = wide[k];
+                auto& o = out[i * std::size_t{kSoaks} + kSoaks - kWideSoaks + k];
+                o.from = stands[j].corner;
+                // 0 for the first that is not counted, so that nothing jumps where another one takes its place
+                o.much[0] = (std::exp(-d / s) + std::exp(-d / (3 * s))) / std::max(d, reach) * static_cast<float>(stands[j].area) * std::max(1 - d * d / (edge * edge), 1e-6f);
+                red += o.much[0];
+            }
+            for (std::size_t k = 0; k < some_; ++k) out[i * std::size_t{kSoaks} + kSoaks - kWideSoaks + k].much[0] *= kWidely / red;
         }
     };
     std::vector<std::future<void>> parts;
@@ -362,7 +399,7 @@ std::shared_ptr<Live> Live::read(const json& j, const std::vector<std::uint8_t>&
                     for (const auto n : c) area[n] += third;
                 }
             }
-            const auto more = soaks_of(v, area, inside * kReach);
+            const auto more = soaks_of(v, area, inside);
             s.soaks.insert(s.soaks.end(), more.begin(), more.end());
         }
         s.flesh.push_back({s.placed[own.front()].light, count, at->second, much});
